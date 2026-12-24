@@ -150,7 +150,7 @@ GET  /preview/{pid}/{path}                    沙箱化静态预览（见 §10�
 ## 9. 智能体编排（claude-agent-sdk）
 
 **公共**（每次 query；各项已对照官方文档/changelog 核实）：
-- `cwd = /data/workspaces/{pid}`；`disallowed_tools=["Bash"]`
+- `cwd = /data/workspaces/{pid}`；`disallowed_tools=["Bash","WebFetch","WebSearch"]`（直接移出工具面，省 turn/token——别让模型白试被拒）
 - `permission_mode="dontAsk"` + **显式 `allowed_tools`**：Team 模式 = `["Read","Write","Edit","Glob","Grep","Agent"]`，Engineer 模式**不含** `Agent`（dontAsk 下未列出的工具一律自动拒绝——既是安全白名单，也是"真单兵"的保证）。两个必配原因：dontAsk 语义；且 **Glob/Grep 在 macOS/Linux 默认不在工具集**（不点名它们，agent 会退化用 Bash 搜索——已被禁，搜索能力归零；点名其一即双双恢复）
 - `env`（options.env，merge 进子进程环境；BYOK 每请求独立、并发安全；服务端 token 兜底）必须带隔离变量：
   - `CLAUDE_CONFIG_DIR=/data/claude-config`——**宿主 `~/.claude`/`~/.claude.json` 持有个人凭据与配置，`setting_sources=[]` 挡不住它们**（官方明示多租户勿依赖默认隔离），必须搬走

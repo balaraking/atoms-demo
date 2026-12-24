@@ -14,7 +14,7 @@
 
 - **钉版**：`claude-agent-sdk` ≥0.2.177，spike 定确切号后写死在 pyproject
 - **凭证**：网关式 `ANTHROPIC_AUTH_TOKEN` + `ANTHROPIC_BASE_URL`；只进 env 与 gitignore 的 `.env`，**绝不落库、绝不进事件流/日志**（options.env 值一律 redact）
-- **权限**：`permission_mode="dontAsk"` + 显式 `allowed_tools`（Team 含 `Agent`，Engineer 不含）；Glob/Grep 必须点名（macOS/Linux 默认缺失）
+- **权限**：`permission_mode="dontAsk"` + 显式 `allowed_tools`（Team 含 `Agent`，Engineer 不含）；Glob/Grep 必须点名（macOS/Linux 默认缺失）；`disallowed_tools=["Bash","WebFetch","WebSearch"]` 直接移出工具面（省 turn/token，别让模型白试被拒）
 - **隔离 env**（每次 query）：`CLAUDE_CONFIG_DIR=<data>/claude-config`、`CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`、`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`、`CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS=1`
 - **并发**：每项目单 turn 锁；全局 `asyncio.Semaphore(2)`
 - **预算**：`ATOMS_DAILY_TOKEN_BUDGET`（token 计，真实）为主保险丝；`max_turns` 每轮
@@ -89,9 +89,9 @@ atoms/
 
 - [ ] **Step 1: 清场**——`git rm --cached` PDF/`.idea/`/`atoms.iml`（staged 未提交，直接移出暂存区）；写 `.gitignore`（`.venv/ .idea/ *.iml node_modules/ dist/ data/ backend/.env __pycache__/ *.pyc docs/*.pdf`）
 - [ ] **Step 2: pyproject**——`[project]` deps: `fastapi`、`uvicorn[standard]`、`claude-agent-sdk>=0.2.177`、`ag-ui-protocol>=0.1.19`；dev: `pytest pytest-asyncio httpx`；`[tool.pytest.ini_options] asyncio_mode="auto"`。`pip install -e .[dev]` 装进 `.venv`（用 `.venv/bin/pip`）
-- [ ] **Step 3: 骨架**——`config.py`：`Settings` dataclass 读 `ANTHROPIC_AUTH_TOKEN/ANTHROPIC_BASE_URL/ATOMS_MODELS/ATOMS_MAX_TURNS(50)/ATOMS_DAILY_TOKEN_BUDGET(2_000_000)/ATOMS_DATA_DIR(./data)/ATOMS_SEMAPHORE(2)`；`main.py`：`create_app()` 注册 `/api/health`（返回 `{"ok":true,"version":...}`），启动时 `db.init()`（Task 5 前可先空实现返回 None）
+- [ ] **Step 3: 骨架**——`config.py`：`Settings` dataclass 读 `ANTHROPIC_AUTH_TOKEN/ANTHROPIC_BASE_URL/ATOMS_MODELS/ATOMS_MAX_TURNS(50)/ATOMS_DAILY_TOKEN_BUDGET(2_000_000)/ATOMS_DATA_DIR(./data)/ATOMS_SEMAPHORE(2)`，并提供 `ensure_dirs()`（mkdir `data/`、`workspaces/`、`snapshots/`、`claude-config/`，启动与 spike 前调用）；`main.py`：`create_app()` 注册 `/api/health`（返回 `{"ok":true,"version":...}`），启动时 `ensure_dirs()` + `db.init()`（Task 5 前可先空实现返回 None）
 - [ ] **Step 4: 验证**——`.venv/bin/uvicorn app.main:create_app --factory --port 8000` 后 `curl /api/health` 返回 200；`pytest` 空跑通过
-- [ ] **Step 5: spike 脚本**——`scripts/spike_sdk.py`：用 Task 3 之前的简化白名单（dontAsk+allowed_tools 含 Glob/Grep/Agent）+ `cwd=./data/spike-ws` 跑一次真实 `query("在当前目录写一个 index.html：标题 hello"）`，打印每条消息类型与最终 result。**凭证由用户自己创建 `backend/.env` 填入（不经过聊天）**；`.env` 未就绪则跳过本步、先做 Task 1，回头补跑
+- [ ] **Step 5: spike 脚本**——`scripts/spike_sdk.py`：用 Task 3 之前的简化白名单（dontAsk+allowed_tools 含 Glob/Grep/Agent）+ `cwd=./data/spike-ws` 跑一次真实 `query("在当前目录写一个 index.html：标题 hello"）`，打印每条消息类型与最终 result。同时真机验证两件事：①**PreToolUse 拒绝格式**——挂一个牢笼钩子，prompt 里要求读工作区外文件，确认 `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":...}}` 生效；该 CLI 版本不认则回退 `{"decision":"block","reason":...}` 并记录结论 ②**`CLAUDE_CONFIG_DIR` 隔离生效**（子进程读不到宿主 `~/.claude`）。**凭证由用户自己创建 `backend/.env` 填入（不经过聊天）**；`.env` 未就绪则跳过本步、先做 Task 1，回头补跑
 - [ ] **Step 6: spike 跑通后钉版**——把 `claude-agent-sdk==<跑通的确切版本>` 写死进 pyproject；记录 `claude --version`（SDK 自带 CLI）。跑不通（网络/网关问题）→ 报告用户并启用降级路径（设计 §16：直调 Anthropic API 手写循环，后续任务结构不变）
 - [ ] **Step 7: Commit**——`git add -A && git commit -m "chore: 清场+后端骨架+SDK spike（钉版）"`
 
@@ -111,11 +111,11 @@ atoms/
 
 **Files:** Create `backend/app/agent/stream.py`、`backend/tests/test_stream.py`
 
-**Interfaces:** Consumes: SDK 消息对象（用假 dataclass 测试）。Produces: `StreamAssembler.process(message: Any) -> list[tuple[str, dict]]`（语义事件，名集见 Task 1）。
+**Interfaces:** Consumes: SDK 消息对象（用假 dataclass 测试）。Produces: `StreamAssembler.process(message: Any) -> list[tuple[str, dict]]`（语义事件，名集见 Task 1）。**subagent 归因**：内部维护 `tool_use_id -> subagent_name` 表——遇到 `Agent`/`Task` 的 ToolUseBlock 记 `block.id → input.subagent_type`；其后 `parent_tool_use_id` 命中的消息，其语义事件 payload 附 `agent: str`（主会话/未命中 → 不带该字段，前端按 mike 渲染）。不做此映射，Team 模式全部输出都会被当成 mike。
 
-- [ ] **Step 1: 失败测试**——假 `StreamEvent`（`event` dict 字段）：`message_start→content_block_start(text)→content_block_delta(text_delta)×2→content_block_stop→message_stop` 产出 `agent.text.start/delta/delta/end`；thinking 块产出 `agent.thinking.*`；**快照去重**：流完文本后收到完整假 `AssistantMessage`（同文本）→ 只出 tool 事件不出文本；**乱序**：delta 无先前 start → 懒开块补 start；`message_stop` 兜底关闭未关块；SystemMessage/HookEventMessage → `[]`
+- [ ] **Step 1: 失败测试**——假 `StreamEvent`（`event` dict 字段）：`message_start→content_block_start(text)→content_block_delta(text_delta)×2→content_block_stop→message_stop` 产出 `agent.text.start/delta/delta/end`；thinking 块产出 `agent.thinking.*`；**快照去重**：流完文本后收到完整假 `AssistantMessage`（同文本）→ 只出 tool 事件不出文本；**乱序**：delta 无先前 start → 懒开块补 start；`message_stop` 兜底关闭未关块；SystemMessage/HookEventMessage → `[]`；**归因**：假 AssistantMessage 含 Agent ToolUseBlock(id=t1, input.subagent_type="alex") → 其后 parent_tool_use_id=t1 的 text/tool 事件 payload 带 `agent="alex"`，未归属的不带
 - [ ] **Step 2:** FAIL 验证
-- [ ] **Step 3: 实现**——逐 turn 状态机（message_id、`_open_blocks` 按 block index、`_streamed` 去重位）；AssistantMessage 处理放 `normalize` 辅助：TextBlock→agent.message、ThinkingBlock→thinking 三连、ToolUseBlock→tool.started、UserMessage 的 ToolResultBlock→tool.completed、ResultMessage→agent.result
+- [ ] **Step 3: 实现**——逐 turn 状态机（message_id、`_open_blocks` 按 block index、`_streamed` 去重位）；AssistantMessage 处理放 `normalize` 辅助：TextBlock→agent.message、ThinkingBlock→thinking 三连、ToolUseBlock→tool.started、UserMessage 的 ToolResultBlock→tool.completed、ResultMessage→agent.result；归因表随 normalize 维护并写入事件 payload
 - [ ] **Step 4:** PASS 验证
 - [ ] **Step 5: Commit**
 
@@ -123,9 +123,9 @@ atoms/
 
 **Files:** Create `backend/app/agent/cage.py`、`backend/tests/test_cage.py`
 
-**Interfaces:** Produces: `resolve_in_workspace(root: Path, p: str) -> Path | None`（越界/空→None）；`build_path_cage(workspace: Path, on_deny: Callable[[str,str],None]) -> HookMatcher`（PreToolUse，matcher=`Read|Write|Edit|MultiEdit|Glob|Grep`，deny 返回 `{"decision":"block","reason":...}`，`on_deny(tool,path)` 供 Terminal 留痕）；`build_file_tracker(publish: Callable[[list[str]], Awaitable[None]]) -> HookMatcher`（PostToolUse，matcher=`Write|Edit|MultiEdit`，取 `tool_input.file_path or .path`，回调 publish）。
+**Interfaces:** Produces: `resolve_in_workspace(root: Path, p: str) -> Path | None`（越界/空→None；Grep/Glob 无 path → root）；`build_path_cage(workspace: Path, on_deny: Callable[[str,str],None]) -> HookMatcher`（PreToolUse，matcher=`Read|Write|Edit|MultiEdit|Glob|Grep`，deny 返回 `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":...}}`——新版格式，**Task 0 spike 真机验证**，不认则回退 `{"decision":"block","reason":...}`；`on_deny(tool,path)` 供 Terminal 留痕）；`build_file_tracker(publish: Callable[[list[str]], Awaitable[None]]) -> HookMatcher`（PostToolUse，matcher=`Write|Edit|MultiEdit`，取 `tool_input.file_path or .path`，回调 publish）。
 
-- [ ] **Step 1: 失败测试**——`resolve_in_workspace`：合法相对 `src/app.js`→Path；`"../x"`、`"/etc/passwd"`、`"/proc/self/environ"`、`"..\\..\\x"`、符号链接目标出界（tmp_path 构造）→ None；Grep/Glob 无 path 参数（cwd 默认）→ 允许（返回 root）。钩子测试：假 hook_input dict 越界 → 返回 block 决策且 `on_deny` 被调；合法 → `{}`；tracker：`file_path` 收集去重并异步 publish
+- [ ] **Step 1: 失败测试**——`resolve_in_workspace`：合法相对 `src/app.js`→Path；`"../x"`、`"/etc/passwd"`、`"/proc/self/environ"`、`"..\\..\\x"`、符号链接目标出界（tmp_path 构造）→ None；Grep/Glob 无 path 参数（cwd 默认）→ 允许（返回 root）。**Glob 的 pattern 同样是越界面**：`pattern="../../**"`或以 `/` 开头 → cage deny（path=None 不放行越界 pattern）。钩子测试：假 hook_input dict 越界 → 返回 deny 决策且 `on_deny` 被调；合法 → `{}`；tracker：`file_path` 收集去重并异步 publish
 - [ ] **Step 2:** FAIL
 - [ ] **Step 3: 实现**——`Path(root)/p` 后 `resolve()`，`is_relative_to(root)` 判定；注意空/None path 的工具语义（Glob/Grep path 缺省=当前目录，合法）
 - [ ] **Step 4:** PASS
@@ -137,7 +137,7 @@ atoms/
 
 **Interfaces:** Produces: `build_options(mode: Literal["engineer","team"], model: str|None, byok: dict|None, workspace: Path) -> ClaudeAgentOptions`；`build_prompt(project_name: str, files: list[str], history: list[dict], message: str, bugfix: bool, error_context: dict|None) -> str`；`personas.py` 导出 `MIKE_PROMPT`、`ALEX_PROMPT`、`TEAM_AGENTS: dict[str, AgentDefinition]`、`BUGFIX_PROMPT_SUFFIX`。
 
-- [ ] **Step 1: 失败测试**——`build_options("team",...)`：`allowed_tools` 含 Agent/Glob/Grep；`"engineer"` 不含 Agent；options.env 含四个隔离变量（CLAUDE_CONFIG_DIR 指向 data 下）；byok 提供时 env 的 `ANTHROPIC_AUTH_TOKEN`/`BASE_URL` 被**覆盖**为 byok 值、未提供时用 Settings 兜底；kwargs 按 dataclass 字段过滤（假 options 类只有部分字段也不炸）；`build_prompt`：包含文件树行、最近对话轮、用户消息原文；bugfix=True 时含错误上下文与 BUGFIX 提示
+- [ ] **Step 1: 失败测试**——`build_options("team",...)`：`allowed_tools` 含 Agent/Glob/Grep；`"engineer"` 不含 Agent；**`disallowed_tools==["Bash","WebFetch","WebSearch"]`**（直接移出工具面）；options.env 含四个隔离变量（CLAUDE_CONFIG_DIR 指向 data 下）；byok 提供时 env 的 `ANTHROPIC_AUTH_TOKEN`/`BASE_URL` 被**覆盖**为 byok 值、未提供时用 Settings 兜底；kwargs 按 dataclass 字段过滤（假 options 类只有部分字段也不炸）；`build_prompt`：包含文件树行、最近对话轮、用户消息原文；bugfix=True 时含错误上下文与 BUGFIX 提示
 - [ ] **Step 2:** FAIL
 - [ ] **Step 3: 实现**——personas 按 spec §9/§11 写：Mike=主控（固定流水线 emma→bob→alex→自检，等每个报告）、Alex=工程师人设+输出契约（spec §11 逐条：index.html 唯一入口/ESM/importmap CDN/禁 npm/发布级视觉/`localStorage try/catch 降级`/README.md）、emma=PM(Read,Glob)、bob=架构师(Read,Glob,Grep)、alex=工程师(Read,Write,Edit,Glob,Grep)；钩子挂接 Task 3 两个 HookMatcher；`CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1`、`CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH=1` 进 env
 - [ ] **Step 4:** PASS
@@ -147,11 +147,11 @@ atoms/
 
 **Files:** Create `backend/app/db.py`、`backend/app/schemas.py`、`backend/app/projects.py`、`backend/app/files.py`、`backend/app/versions.py`；Modify `backend/app/main.py`（注册路由+启动建库）；`backend/tests/test_db_crud.py`
 
-**Interfaces:** Produces: `db.get_conn() -> sqlite3.Connection`（Row factory、WAL、`PRAGMA foreign_keys`）；`db.new_project_id() -> str`（uuid4().hex[:12]）；`db.tokens_of(usage: dict) -> int`（求和 usage 中已知 token 字段，cost=unknown 也有效）；路由：`GET/POST /api/projects`、`GET /api/projects/{id}`（返回 `{project, messages, versions, files, run:{active:bool,turn_id|None}}`）、`GET /api/projects/{id}/files?path=`、`PUT /api/projects/{id}/files`、`POST /api/projects/{id}/versions/{seq}/restore`、`GET /api/projects/{id}/export`、`GET /api/models`（Settings.ATOMS_MODELS 逗号清单 + 默认项）；`versions.snapshot(project_id, source, summary) -> int`、`versions.restore(...) -> int`；工作区创建 `data/workspaces/{pid}/`。
+**Interfaces:** Produces: `db.get_conn() -> sqlite3.Connection`（Row factory、WAL、`PRAGMA foreign_keys`、**`busy_timeout=5000`**——防后台 runner 写库与前端轮询撞 `database is locked`）；`db.new_project_id() -> str`（uuid4().hex[:12]）；`db.tokens_of(usage: dict) -> int`（求和 usage 中已知 token 字段，cost=unknown 也有效）；路由：`GET/POST /api/projects`（body=`{name?, mode, model}`，**无 first_message**——首条消息由前端发 chat，见 Task 8）、`GET /api/projects/{id}`（返回 `{project, messages, versions, files, run:{active:bool,turn_id|None}}`）、`GET /api/projects/{id}/files?path=`、`PUT /api/projects/{id}/files`、`POST /api/projects/{id}/versions/{seq}/restore`、`GET /api/projects/{id}/export`、`GET /api/models`（Settings.ATOMS_MODELS 逗号清单 + 默认项）；`versions.snapshot(project_id, source, summary) -> int`、`versions.restore(...) -> int`；工作区创建 `data/workspaces/{pid}/`。**`files.py` 的 GET/PUT 一律走 `resolve_in_workspace`（复用 Task 3）——REST 面不设牢笼等于公网直读/覆写任意路径（`?path=../../atoms.db`）**。
 
-- [ ] **Step 1: 失败测试**——`test_db_crud.py`（tmp data dir）：建项目→列表含它；写文件→文件树含相对路径、点开头路径被排除；`PUT files` 后产生 `source="edit"` 快照且 seq 递增；restore(v1) 生成新行 `source="restore", summary="回滚至 v1"` 且当前生效=最大 seq；export 返回 zip（TestClient 流）。`GET /api/projects/{id}` 的 run 默认 `{active:false}`
+- [ ] **Step 1: 失败测试**——`test_db_crud.py`（tmp data dir）：建项目→列表含它；写文件→文件树含相对路径、点开头路径被排除；`PUT files` 后产生 `source="edit"` 快照且 seq 递增；restore(v1) 生成新行 `source="restore", summary="回滚至 v1"` 且当前生效=最大 seq；export 返回 zip（TestClient 流）。`GET /api/projects/{id}` 的 run 默认 `{active:false}`；**REST 牢笼**：`GET ?path=../../atoms.db` → 404、`PUT` 越界 path → 4xx
 - [ ] **Step 2:** FAIL
-- [ ] **Step 3: 实现**——schema 按 spec §6（三张表、versions UNIQUE(project_id,seq)）；快照=workspace 全量拷贝到 `data/snapshots/{pid}/v{seq}/`+manifest json（相对路径列表）；restore=拷回+新行
+- [ ] **Step 3: 实现**——schema 按 spec §6（三张表、versions UNIQUE(project_id,seq)）；快照=workspace 全量拷贝到 `data/snapshots/{pid}/v{seq}/`+manifest json（相对路径列表）；restore=拷回+新行；files 路由复用 `resolve_in_workspace`
 - [ ] **Step 4:** PASS
 - [ ] **Step 5: Commit**
 
@@ -161,9 +161,9 @@ atoms/
 
 **Interfaces:** Consumes: Task 5 的 workspace 布局。Produces: `GET/HEAD /preview/{pid}/{path:path}` 静态服务。
 
-- [ ] **Step 1: 失败测试**——`test_preview.py`（TestClient，tmp workspace 放 `index.html`+`src/app.js`+`secret.txt`）：响应头断言——所有响应 `Access-Control-Allow-Origin: *`；`index.html` 响应含 `Content-Security-Policy: sandbox allow-scripts allow-forms allow-pointer-lock` 且 `<head>` 前注入了错误钩子 `<script>`（含 `window.onerror`）；`/preview/{pid}` 无斜杠 → 301 到带斜杠；`/preview/{pid}/../other.db` 与 `/.git/config` → 404；`.js`/`.css`/`.html` MIME 正确；`Cache-Control: no-store`
+- [ ] **Step 1: 失败测试**——`test_preview.py`（TestClient，tmp workspace 放 `index.html`+`src/app.js`+`secret.txt`）：响应头断言——所有响应 `Access-Control-Allow-Origin: *`；`index.html` 响应含 `Content-Security-Policy: sandbox allow-scripts allow-forms allow-pointer-lock` 且**紧跟 `<head[^>]*>` 之后**注入了错误钩子 `<script>`（含 `window.onerror` 与 `window.parent !== window` 守卫）；无 `<head>` 标签的 html → 钩子插在文档最前；`<HEAD>`大写/属性形式（`<head lang="x">`）也能命中（大小写不敏感正则）；`/preview/{pid}` 无斜杠 → 301 到带斜杠；`/preview/{pid}/../other.db` 与 `/.git/config` → 404；`.js`/`.css`/`.html` MIME 正确；`Cache-Control: no-store`
 - [ ] **Step 2:** FAIL
-- [ ] **Step 3: 实现**——路由内 `resolve_in_workspace`（复用 Task 3）校验；点开头路径拒绝；html 注入用字符串替换（`</head>` 前插常量 `ERROR_HOOK_JS`：`onerror/unhandledrejection`→`parent.postMessage({source:"atoms-preview",...},"*")`）；目录请求默认 index.html
+- [ ] **Step 3: 实现**——路由内 `resolve_in_workspace`（复用 Task 3）校验；点开头路径拒绝；html 注入：大小写不敏感正则匹配 `<head[^>]*>`，**在其后插入**常量 `ERROR_HOOK_JS`（`window.parent !== window` 守卫 + `onerror/unhandledrejection` → `parent.postMessage({source:"atoms-preview",...},"*")`），无 `<head>` 则插文档最前——**不要 `</head>` 前插**（漏掉 head 靠前脚本的报错）；目录请求默认 index.html
 - [ ] **Step 4:** PASS
 - [ ] **Step 5: Commit**
 
@@ -175,9 +175,9 @@ atoms/
 
 **SSE 帧**：`data: {json.dumps(frame)}\n\n`；心跳 `: ping\n\n` 每 15s；订阅者在收到 `RUN_FINISHED`/`RUN_ERROR` 后收尾关闭。
 
-- [ ] **Step 1: 失败测试**——`test_chat.py`（假 query_fn 产出流事件序列、含一次 Write 工具调用与 ResultMessage）：①`POST chat` 返回 200 + `text/event-stream`，帧序以 RUN_STARTED 开头、RUN_FINISHED 结尾，`TEXT_MESSAGE_*` 与 `TOOL_CALL_*` 帧可被 `ag_ui` SDK 解析；②user message 行在请求时即落库、assistant 行在结束时有 `events_json=帧列表`、`cost/duration/model`；③**断连不杀 agent**：订阅队列中途丢弃，run 继续，结束后 DB 有完整 events_json（Review Focus #3）；④`files.changed` CUSTOM 帧在 Write 工具后出现；⑤Agent 工具调用 → `stage` CUSTOM 帧；⑥`error_context+bugfix=True` → build_prompt 收到（mock 断言）；⑦并发第二请求 → 409； semaphore 满 → 忙碌 RUN_ERROR；⑧stop：取消后部分事件落库、无版本快照、run.active 归 false（Review Focus #3 附）；⑨**假 usage cost=0（unknown）时日 token 预算仍累计并熔断**（Review Focus #4）——把预算阈值调小，第二个请求返回"演示暂停"态
+- [ ] **Step 1: 失败测试**——`test_chat.py`（假 query_fn 产出流事件序列、含一次 Write 工具调用与 ResultMessage）：①`POST chat` 返回 200 + `text/event-stream`，帧序以 RUN_STARTED 开头、RUN_FINISHED 结尾，`TEXT_MESSAGE_*` 与 `TOOL_CALL_*` 帧可被 `ag_ui` SDK 解析；②user message 行在请求时即落库、assistant 行在结束时有 `events_json=帧列表`、`cost/duration/model`；③**断连不杀 agent**：订阅队列中途丢弃，run 继续，结束后 DB 有完整 events_json（Review Focus #3）；④`files.changed` CUSTOM 帧在 Write 工具后出现；⑤Agent 工具调用 → `stage` CUSTOM 帧；⑥`error_context+bugfix=True` → build_prompt 收到（mock 断言）；⑦并发第二请求 → 409； semaphore 满 → 忙碌 RUN_ERROR；⑧stop：取消后部分事件落库、无版本快照、run.active 归 false（Review Focus #3 附）；⑨**假 usage cost=0（unknown）时日 token 预算仍累计并熔断**（Review Focus #4）——把预算阈值调小，第二个请求返回"演示暂停"态；**byok 请求不受日预算限制也不消耗额度**（熔断后带 byok 的请求仍正常开跑——评审自带 key 不该吃我们服务器的 503）
 - [ ] **Step 2:** FAIL
-- [ ] **Step 3: 实现**——`chat.py`：锁检查→Semaphore try-acquire→建 bus/run 注册（内存 dict `{pid: RunState}`）→`asyncio.create_task(run_turn(...))`→`StreamingResponse`（订阅队列转发+心跳 task+finally 退订）；`runner.py`：`run_turn` 组装 prompt/options→`async for msg in query_fn(...)`→StreamAssembler→AguiEncoder→bus.publish；牢笼 `on_deny` 转发为 Terminal 事件帧（CUSTOM `cage.denied`）；ResultMessage：`db.tokens_of(usage)` 累计日预算（DB 表 `daily_usage(day TEXT, tokens INT, PRIMARY KEY(day))` 原子 upsert，跨进程持久）→ 落库 assistant 行 → 非错误则 `versions.snapshot(source=generate|bugfix)` → RUN_FINISHED；finally：释放 run/semaphore/finished.set。取消路径：CancelledError → 有界 `aclose`（`asyncio.wait` 超时）→ SIGKILL claude 子进程（复刻模式：列直接子进程 cmdline 含 claude 即杀）→ 落库 canceled 行。错误 ResultMessage 在编码前拦截分类（蓝本纪律：429/529/5xx 在未流出内容前可重试一次）
+- [ ] **Step 3: 实现**——`chat.py`：锁检查→Semaphore try-acquire→建 bus/run 注册（内存 dict `{pid: RunState}`）→`asyncio.create_task(run_turn(...))`→`StreamingResponse`（订阅队列转发+心跳 task+finally 退订；**响应头 `Cache-Control: no-cache` + `X-Accel-Buffering: no`**——防隧道/反代把 SSE 攒成一坨）；`runner.py`：`run_turn` 组装 prompt/options→`async for msg in query_fn(...)`→StreamAssembler→AguiEncoder→bus.publish；牢笼 `on_deny` 转发为 Terminal 事件帧（CUSTOM `cage.denied`）；ResultMessage：`db.tokens_of(usage)` 累计日预算（DB 表 `daily_usage(day TEXT, tokens INT, PRIMARY KEY(day))` 原子 upsert，跨进程持久；**byok 请求跳过日预算检查也不计入额度**）→ 落库 assistant 行 → 非错误则 `versions.snapshot(source=generate|bugfix)` → RUN_FINISHED；finally：释放 run/semaphore/finished.set。取消路径：CancelledError → 有界 `aclose`（`asyncio.wait` 超时；SDK ≥0.2.111 自身已把子进程清理屏蔽了取消）→ 兜底 SIGKILL **仅限本项目的 CLI 子进程**：枚举本进程直接子进程并解析各自 cwd（Linux `/proc/{pid}/cwd`、macOS `lsof`），**cwd 落在本项目 workspace 内才杀**——绝不按 cmdline 含 claude 全杀（Semaphore(2) 下两项目并发，全杀必误杀邻居）→ 落库 canceled 行。错误 ResultMessage 在编码前拦截分类（蓝本纪律：429/529/5xx 在未流出内容前可重试一次）
 - [ ] **Step 4:** PASS（含 ③⑨ 两个 Review Focus 测试）
 - [ ] **Step 5: Commit**
 
@@ -189,7 +189,7 @@ atoms/
 
 - [ ] **Step 1: 失败测试**——`sse.test.ts`：构造含心跳注释、多帧、跨 chunk 断裂的 ReadableStream → 逐帧 yield 正确 dict 序列
 - [ ] **Step 2:** FAIL（vitest）
-- [ ] **Step 3: 实现**——vite proxy（`/api`、`/preview` → `:8000`）；首页：项目卡片网格（名称/updated_at/mode 徽章）+ 新建表单（名称+Engineer/Team+模型下拉=`GET /api/models`+首条消息 textarea）→ `POST /api/projects`（带 first_message 存入 project 待发）→ 跳工作台
+- [ ] **Step 3: 实现**——vite proxy（`/api`、`/preview` → `:8000`）；首页：项目卡片网格（名称/updated_at/mode 徽章）+ 新建表单（名称+Engineer/Team+模型下拉=`GET /api/models`+首条消息 textarea）→ `POST /api/projects {name?,mode,model}`（**API 不存首条消息**，避免库里挂一条待发消息、刷新误触发二次发送）→ 首条消息放前端 store（pinia）+ sessionStorage 待发键（防误刷新丢失）→ 跳工作台后立即 `POST /chat`，成功即清除待发键
 - [ ] **Step 4: 浏览器验收**——dev 起前后端，首页可建项目并跳转（此时工作台可空壳）
 - [ ] **Step 5: Commit**
 
@@ -221,7 +221,7 @@ atoms/
 **Interfaces:** Consumes: Task 5/7。Produces: `seed/` 含 1–2 个完整项目（workspace 文件 + messages/events_json + versions 快照，来自 Task 9/10 真实跑录的结果导出）。
 
 - [ ] **Step 1: Auto-Fix 闭环**——错误横幅按钮 → `sendChat({message:"修复以下运行时错误", bugfix:true, error_context:errors})` → 修复轮结束 → 预览刷新；浏览器验收：故意让 seed 项目带一个报错页面（如引用不存在函数），点 Auto-Fix → agent 修复 → 错误消失 → 新版本
-- [ ] **Step 2: 播种**——跑 1–2 个真实项目（贪吃蛇游戏 + 落地页），`seed.py export` 把 DB 行+workspace+快照导出到 `backend/seed/`；启动时 DB 空则 import。验收：清空 data 重启 → 首页即有可点开回放的成品项目
+- [ ] **Step 2: 播种**——跑 1–2 个真实项目（贪吃蛇游戏 + 落地页），`seed.py export` 把 DB 行+workspace+快照导出到 `backend/seed/`；启动时 DB 空则 import。验收：清空 data 重启 → 首页即有可点开回放的成品项目。**只导出修复完成、开箱无报错的成品**（Auto-Fix 测试用的故意报错页留在本地 data，不入 seed/）
 - [ ] **Step 3: Commit**
 
 ### Task 12: Docker + README + 公网冒烟
@@ -230,7 +230,7 @@ atoms/
 
 **Interfaces:** Consumes: 全部。Produces: 单容器（多阶段：node build 前端 → python:3.11-slim + dist + uvicorn）；`docker run -v ./data:/data -e ANTHROPIC_* …` 可跑。
 
-- [ ] **Step 1: Dockerfile**——多阶段（node:20-alpine 构建前端 → python:3.11-slim 安装后端）；`claude --version` 构建期校验；非 root 用户跑 uvicorn（避开 IS_SANDBOX 分支）；Docker 装好后本地 `docker build && docker run -p 8000:8000` 冒烟
+- [ ] **Step 1: Dockerfile**——多阶段（node:20-alpine 构建前端 → python:3.11-slim 安装后端；**最终镜像不含 Node**，Task 13 执行沙箱需要时再调整镜像，两处注释对齐）；`claude --version` 构建期校验；非 root 用户跑 uvicorn（避开 IS_SANDBOX 分支）；Docker 装好后本地 `docker build && docker run -p 8000:8000` 冒烟
 - [ ] **Step 2: README**——按 spec §17：实现思路与关键取舍（含安全设计：牢笼/沙箱头/隔离 env）、完成度清单、扩展优先级（①执行沙箱 ②Atoms Cloud 精简 ③竞赛模式 ④模板社区）、本地运行/Docker/隧道说明；**对外口径**（技术理由，不写个人偏好）
 - [ ] **Step 3: 公网冒烟**——用户启动自有隧道（SSE 兼容：具名 CF Tunnel/frp，不用 Quick Tunnel/ngrok）+ `caffeinate -d`；从公网域名完整跑一轮长任务验证流不断；截图/记录
 - [ ] **Step 4: 提交检查**——确认仓库无 PDF/.idea/.env/data；`git log` 干净
