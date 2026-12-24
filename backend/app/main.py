@@ -7,6 +7,10 @@ from importlib.metadata import PackageNotFoundError, version
 from typing import AsyncIterator
 
 from fastapi import FastAPI
+from starlette.datastructures import Headers
+
+from starlette.staticfiles import StaticFiles
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from .config import get_settings
 
@@ -43,9 +47,35 @@ def create_app() -> FastAPI:
 
     @app.get("/api/health")
     def health() -> dict:
-        return {"ok": True, "version": _app_version()}
+        from . import gateway
+
+        # ok 只表示应用自身存活；gateway 另报，供运维与首页横幅使用（带 TTL 缓存）
+        return {"ok": True, "version": _app_version(), "gateway": gateway.cached_status()}
+
+    # 单容器形态：前端构建产物由 FastAPI 托管（必须挂在所有路由之后——catch-all）。
+    # hash 路由，无需 SPA 回退；Starlette StaticFiles 自带点路径与越界防护。
+    static_dir = get_settings().static_dir
+    if static_dir is not None and static_dir.is_dir():
+        app.mount("/", _NoCacheHtml(StaticFiles(directory=str(static_dir), html=True)), name="spa")
 
     return app
+
+
+class _NoCacheHtml:
+    """入口 HTML 不缓存（避免引用已过期的哈希资源）；只包住静态子应用，不碰 SSE。"""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        async def send_wrapper(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                headers = Headers(scope=message)
+                if headers.get("content-type", "").startswith("text/html") and "cache-control" not in headers:
+                    message["headers"] = [*message.get("headers", []), (b"cache-control", b"no-cache")]
+            await send(message)
+
+        await self.app(scope, receive, send_wrapper)
 
 
 app = create_app()

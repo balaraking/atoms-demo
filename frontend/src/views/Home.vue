@@ -1,14 +1,15 @@
 <script setup lang="ts">
 import { onMounted, ref } from "vue";
 
-import { ApiError, listProjects } from "../api";
-import type { Project } from "../types";
+import { ApiError, getHealth, listProjects } from "../api";
+import type { GatewayStatus, Project } from "../types";
 import NewProjectForm from "../components/NewProjectForm.vue";
 import ProjectGrid from "../components/ProjectGrid.vue";
 
 const projects = ref<Project[]>([]);
 const loading = ref(true);
 const error = ref("");
+const gateway = ref<GatewayStatus | null>(null);
 
 async function refresh() {
   loading.value = true;
@@ -22,11 +23,32 @@ async function refresh() {
   }
 }
 
-onMounted(refresh);
+// 网关配错时（未配置/不可达）首页立刻提示，而不是等用户发起对话后才报错
+async function refreshGateway() {
+  try {
+    gateway.value = (await getHealth()).gateway;
+  } catch {
+    gateway.value = null;
+  }
+}
+
+onMounted(() => {
+  void refresh();
+  void refreshGateway();
+});
 </script>
 
 <template>
   <div class="max-w-6xl mx-auto px-4 py-8 space-y-8">
+    <div
+      v-if="gateway && !gateway.reachable"
+      class="rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-900 px-4 py-3 text-sm text-amber-900 dark:text-amber-200"
+    >
+      <strong>智能体对话暂不可用：</strong>
+      <template v-if="!gateway.configured">未配置模型网关。</template>
+      <template v-else>模型网关不可达——{{ gateway.detail }}。</template>
+      下方的预置项目仍可浏览、回放与回滚。
+    </div>
     <section class="grid lg:grid-cols-[1fr_minmax(340px,420px)] gap-8 items-start">
       <div class="space-y-4">
         <h1 class="text-3xl font-bold tracking-tight">

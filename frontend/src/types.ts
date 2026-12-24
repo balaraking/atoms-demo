@@ -45,6 +45,12 @@ export interface ProjectDetail {
 
 export type AguiFrame = Record<string, any>;
 
+export interface GatewayStatus {
+  configured: boolean;
+  reachable: boolean;
+  detail: string;
+}
+
 export interface PreviewError {
   message: string;
   file: string;

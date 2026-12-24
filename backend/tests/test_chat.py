@@ -71,6 +71,10 @@ def client(tmp_path, monkeypatch):
     get_settings.cache_clear()
     monkeypatch.setattr(runner, "QUERY_FN", make_fake_query(happy_messages()))
     RUNS.clear()
+    # 网关预检永不真的走网络：chat 测试只验证预检之后的逻辑
+    from app import gateway
+
+    monkeypatch.setattr(gateway, "_tcp_connect", lambda address, timeout: None)
     from app.main import create_app
 
     with TestClient(create_app()) as c:

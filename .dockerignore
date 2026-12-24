@@ -1,0 +1,25 @@
+.git
+.superpowers
+.idea
+*.iml
+.DS_Store
+
+# 本机运行时与私密文件（绝不进镜像）
+.venv
+data/
+backend/.env
+
+# 前端依赖与产物（镜像内重新构建）
+frontend/node_modules
+frontend/dist
+
+# 文档与笔试材料
+docs/
+*.pdf
+
+# 本地杂项
+*.log
+*.egg-info
+__pycache__
+.pytest_cache
+scripts/

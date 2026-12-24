@@ -12,6 +12,9 @@ from functools import lru_cache
 from pathlib import Path
 
 _DEFAULT_DATA_DIR = "./data"
+_REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+# 未显式配置时的候选：仓库内构建产物（本地运行）→ 容器内固定路径（Docker）
+_STATIC_CANDIDATES = (_REPO_ROOT / "frontend" / "dist", Path("/app/static"))
 
 
 @dataclass(frozen=True)
@@ -23,6 +26,8 @@ class Settings:
     daily_token_budget: int = 20_000_000
     data_dir: Path = Path(_DEFAULT_DATA_DIR)
     semaphore: int = 2
+    # 前端构建产物目录；None = 不托管（开发期由 Vite dev server 提供页面）
+    static_dir: Path | None = None
 
     @property
     def workspaces_dir(self) -> Path:
@@ -84,4 +89,14 @@ def get_settings() -> Settings:
         # 必须绝对路径：CLI 子进程的 cwd 是 workspace，相对路径会被解析进工作区内部
         data_dir=Path(os.environ.get("ATOMS_DATA_DIR", _DEFAULT_DATA_DIR)).resolve(),
         semaphore=int(os.environ.get("ATOMS_SEMAPHORE", "2")),
+        static_dir=_resolve_static_dir(os.environ.get("ATOMS_STATIC_DIR", "")),
     )
+
+
+def _resolve_static_dir(configured: str) -> Path | None:
+    if configured.strip():
+        return Path(configured.strip()).resolve()
+    for candidate in _STATIC_CANDIDATES:
+        if candidate.is_dir():
+            return candidate
+    return None

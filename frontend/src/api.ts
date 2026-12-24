@@ -1,4 +1,4 @@
-import type { Project, ProjectDetail } from "./types";
+import type { GatewayStatus, Project, ProjectDetail } from "./types";
 
 export class ApiError extends Error {
   status: number;
@@ -22,6 +22,14 @@ async function api<T>(path: string, init?: RequestInit): Promise<T> {
   }
   return undefined as unknown as T;
 }
+
+export interface HealthInfo {
+  ok: boolean;
+  version: string;
+  gateway: GatewayStatus;
+}
+
+export const getHealth = () => api<HealthInfo>("/api/health");
 
 export const listProjects = () => api<Project[]>("/api/projects");
 

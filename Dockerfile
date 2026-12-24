@@ -1,0 +1,79 @@
+# syntax=docker/dockerfile:1
+# Atoms Demo 单容器镜像。
+#
+#   docker build -t atoms-demo .
+#   docker run -d -p 8000:8000 -v atoms-data:/data --env-file backend/.env atoms-demo
+#
+# 三阶段：前端构建（Node）→ Python 依赖（venv）→ 运行时。最终镜像只含
+# Python 运行时与 SDK 自带的 CLI 二进制，不含 Node、源码与缓存。
+# 注：若启用"执行沙箱增量"（在容器内 npm build），需要在运行时阶段加装 Node；
+#     当前零构建契约下不需要。
+
+ARG NODE_IMAGE=node:22-alpine
+ARG PYTHON_IMAGE=python:3.11-slim
+
+# PyPI 较慢的地区可在构建时覆盖：--build-arg PIP_INDEX_URL=<镜像地址>
+ARG PIP_INDEX_URL=https://pypi.org/simple
+
+# ---- 阶段 1：前端 ----
+FROM ${NODE_IMAGE} AS frontend
+WORKDIR /build
+COPY frontend/package.json frontend/package-lock.json ./
+RUN --mount=type=cache,target=/root/.npm npm ci --no-audit --no-fund
+COPY frontend/ ./
+RUN npm run build
+
+# ---- 阶段 2：Python 依赖（独立 venv，便于整体拷贝） ----
+FROM ${PYTHON_IMAGE} AS builder
+ARG PIP_INDEX_URL
+# PIP_DISABLE_PIP_VERSION_CHECK=1
+WORKDIR /build
+COPY pyproject.toml README.md ./
+COPY backend/ backend/
+# BuildKit 缓存挂载：重复构建不必重新下载 SDK 的大 wheel
+RUN --mount=type=cache,target=/root/.cache/pip \
+    python -m venv /opt/venv \
+    && /opt/venv/bin/pip install --quiet --upgrade pip \
+    && /opt/venv/bin/pip install --quiet --index-url "${PIP_INDEX_URL}" .
+
+# ---- 阶段 3：运行时 ----
+FROM ${PYTHON_IMAGE} AS runtime
+COPY --from=builder /opt/venv /opt/venv
+ENV PATH="/opt/venv/bin:$PATH" \
+    PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    HOME=/tmp
+
+# SDK 自带的 CLI 二进制走 HTTPS 访问模型网关
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+COPY --from=frontend /build/dist /app/static
+COPY backend/seed/ /app/seed/
+
+# 构建期校验：SDK 自带的 CLI 能在本镜像里执行（架构/glibc 不匹配会在这里失败）。
+# SDK 0.2.205 自带 Claude Code 2.1.358；升级 SDK 后这里会打印新的版本号。
+RUN CLI="$(python -c "import pathlib, claude_agent_sdk as s; print(pathlib.Path(s.__file__).parent / '_bundled' / 'claude')")" \
+    && test -x "$CLI" \
+    && "$CLI" --version
+
+# 非 root 运行；数据目录交给 volumes（具名卷首次挂载会继承这里的属主）
+RUN useradd --create-home --uid 10001 atoms \
+    && mkdir -p /data \
+    && chown -R atoms:atoms /data /app/static /app/seed
+USER atoms
+
+ENV ATOMS_DATA_DIR=/data \
+    ATOMS_STATIC_DIR=/app/static \
+    ATOMS_SEED_DIR=/app/seed
+VOLUME ["/data"]
+EXPOSE 8000
+
+# /api/health 会顺带探测模型网关（最多 3s，带 30s 缓存），所以超时给足余量；
+# 网关不可达不影响容器存活判定——ok 仍为 true，问题显示在首页横幅上。
+HEALTHCHECK --interval=30s --timeout=8s --start-period=20s --retries=3 \
+    CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=5)" || exit 1
+
+CMD ["uvicorn", "app.main:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--forwarded-allow-ips=*"]

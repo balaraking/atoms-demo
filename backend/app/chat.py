@@ -16,7 +16,7 @@ from uuid import uuid4
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
 
-from . import db, runs
+from . import db, gateway, runs
 from .agent.runner import EventBus, run_turn
 from .config import get_settings
 from .db import get_conn
@@ -56,6 +56,17 @@ def _require_project(pid: str) -> None:
 @router.post("/{pid}/chat")
 async def chat(pid: str, req: ChatRequest):
     _require_project(pid)
+
+    # ⓪ 网关预检：配错时即时给出明确提示（否则 CLI 要按退避重试约 3 分钟才报错）
+    gw = gateway.status(base_url=req.byok.base_url if req.byok else None)
+    if not gw["reachable"]:
+        return _sse_single(
+            {
+                "type": "RUN_ERROR",
+                "message": f"模型网关不可达：{gw['detail']}",
+                "code": "gateway_unreachable",
+            }
+        )
 
     # ① 日 token 预算熔断（BYOK 自带 key 不受服务额度限制）
     if not req.byok:

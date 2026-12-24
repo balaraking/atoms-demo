@@ -1,0 +1,17 @@
+services:
+  atoms-demo:
+    build: .
+    image: atoms-demo:local
+    container_name: atoms-demo
+    ports:
+      - "8000:8000"
+    # 复制 backend/.env.example 为 backend/.env 并填入网关凭证
+    env_file:
+      - backend/.env
+    volumes:
+      - atoms-data:/data
+    # 本机即生产：Docker 重启或机器重启后自动拉起
+    restart: unless-stopped
+
+volumes:
+  atoms-data:

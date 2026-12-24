@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shutil
 import sys
 from pathlib import Path
@@ -23,8 +24,15 @@ from .agent.runner import _scrub_value
 from .config import get_settings
 from .files import list_workspace_files
 
-# backend/seed/（仓库内，随代码分发）
-DEFAULT_SEED_DIR = Path(__file__).resolve().parent.parent / "seed"
+def _default_seed_dir() -> Path:
+    """种子目录：ATOMS_SEED_DIR（容器内 /app/seed）优先，否则仓库内 backend/seed/。"""
+    configured = os.environ.get("ATOMS_SEED_DIR", "").strip()
+    if configured:
+        return Path(configured)
+    return Path(__file__).resolve().parent.parent / "seed"
+
+
+DEFAULT_SEED_DIR = _default_seed_dir()
 
 
 def _rows(conn, sql: str, pid: str) -> list[dict]:
