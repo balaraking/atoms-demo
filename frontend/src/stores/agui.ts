@@ -16,7 +16,10 @@ export interface TerminalEvent {
   label: string;
   detail?: string;
   tone: "normal" | "error" | "muted";
+  /** 显示用时刻 */
   time: string;
+  /** 事件发生的原始时间（AG-UI 帧 timestamp，整数 epoch 毫秒）；回放时据此显示 */
+  epochMs: number | null;
 }
 
 export interface TurnStats {
@@ -26,9 +29,16 @@ export interface TurnStats {
   versionSeq: number | null;
 }
 
-function now(): string {
-  return new Date().toLocaleTimeString("zh-CN", { hour12: false });
+function clockTime(d: Date): string {
+  return d.toLocaleTimeString("zh-CN", { hour12: false });
 }
+
+function now(): string {
+  return clockTime(new Date());
+}
+
+/** 终端里工具结果的显示上限（"File created successfully at: …" 之类很长） */
+const TOOL_RESULT_DETAIL_MAX = 120;
 
 /** 计费当量（与后端 db.tokens_of 同口径）：input×1 + output×5 + cache-read×0.1 + cache-creation×1.25 */
 function tokensOf(usage: Record<string, any> | null | undefined): number | null {
@@ -86,8 +96,15 @@ export const useAguiStore = defineStore("agui", {
       this.turnStats = null;
       this.lastRunError = null;
     },
-    _term(e: Omit<TerminalEvent, "key" | "time">) {
-      this.terminalEvents.push({ ...e, key: ++this._seq, time: now() });
+    _term(e: Omit<TerminalEvent, "key" | "time" | "epochMs">, frame?: AguiFrame) {
+      // 用帧自带的原始时间（整数 epoch 毫秒）：回放历史时显示事件发生的时刻，而非回放时刻
+      const epochMs = typeof frame?.timestamp === "number" ? frame.timestamp : null;
+      this.terminalEvents.push({
+        ...e,
+        key: ++this._seq,
+        epochMs,
+        time: epochMs !== null ? clockTime(new Date(epochMs)) : now(),
+      });
     },
     /** 预览错误上报（PreviewPane 调用；runActive 期间静音不收集） */
     reportPreviewError(err: PreviewError) {
@@ -107,13 +124,15 @@ export const useAguiStore = defineStore("agui", {
       this.reasoningText = "";
     },
     dispatch(frame: AguiFrame) {
+      const term = (e: Omit<TerminalEvent, "key" | "time" | "epochMs">): void =>
+        this._term(e, frame);
       switch (frame.type) {
         case "RUN_STARTED": {
           this.runActive = true;
           this.beginTurn();
           const mode = frame.mode || "";
           const model = frame.model || "";
-          this._term({
+          term({
             kind: "run",
             label: `任务开始 ${mode}${model ? " · " + model : ""}`,
             tone: "muted",
@@ -129,7 +148,7 @@ export const useAguiStore = defineStore("agui", {
             costUsd: typeof r.cost_usd === "number" ? r.cost_usd : null,
             versionSeq: r.version_seq ?? null,
           };
-          this._term({
+          term({
             kind: "stat",
             label: `任务完成${r.version_seq ? " · v" + r.version_seq : ""}${
               this.turnStats.tokens != null ? " · " + this.turnStats.tokens.toLocaleString() + " tokens" : ""
@@ -143,7 +162,7 @@ export const useAguiStore = defineStore("agui", {
         case "RUN_ERROR": {
           this.runActive = false;
           this.lastRunError = frame.message || "执行失败";
-          this._term({ kind: "error", label: `✗ ${frame.message || "执行失败"}`, tone: "error" });
+          term({ kind: "error", label: `✗ ${frame.message || "执行失败"}`, tone: "error" });
           break;
         }
         case "TEXT_MESSAGE_START": {
@@ -156,10 +175,13 @@ export const useAguiStore = defineStore("agui", {
           break;
         }
         case "TEXT_MESSAGE_CONTENT": {
-          const msg = this.messages.find((m) => m.id === frame.messageId);
-          if (msg) {
-            msg.text += frame.delta || "";
+          // 服务端会合成 START；若流里缺失（重连/乱序），懒建消息而不是丢字
+          let msg = this.messages.find((m) => m.id === frame.messageId);
+          if (!msg) {
+            this.messages.push({ id: frame.messageId, agent: frame.agent || "", text: "", done: false });
+            msg = this.messages[this.messages.length - 1];
           }
+          msg.text += frame.delta || "";
           break;
         }
         case "TEXT_MESSAGE_END": {
@@ -192,7 +214,7 @@ export const useAguiStore = defineStore("agui", {
           } catch {
             /* ignore */
           }
-          this._term({
+          term({
             kind: "tool",
             agent: frame.agent,
             label: `⚙ ${frame.toolCallName || "tool"}`,
@@ -202,20 +224,20 @@ export const useAguiStore = defineStore("agui", {
           break;
         }
         case "TOOL_CALL_RESULT": {
-          this._term({
+          term({
             kind: "tool_result",
             label: frame.isError ? "✗ 工具执行失败" : "✓ 完成",
-            detail: typeof frame.content === "string" ? frame.content.slice(0, 160) : "",
+            detail: typeof frame.content === "string" ? frame.content.slice(0, TOOL_RESULT_DETAIL_MAX) : "",
             tone: frame.isError ? "error" : "muted",
           });
           break;
         }
         case "SUBAGENT_STARTED": {
-          this._term({ kind: "stage", agent: frame.name, label: `▶ ${frame.name} 开始`, tone: "muted" });
+          term({ kind: "stage", agent: frame.name, label: `▶ ${frame.name} 开始`, tone: "muted" });
           break;
         }
         case "SUBAGENT_FINISHED": {
-          this._term({ kind: "stage", agent: frame.name, label: `■ ${frame.name} 完成`, tone: "muted" });
+          term({ kind: "stage", agent: frame.name, label: `■ ${frame.name} 完成`, tone: "muted" });
           break;
         }
         default: {
@@ -223,9 +245,9 @@ export const useAguiStore = defineStore("agui", {
             if (frame.name === "files.changed") {
               const changed: string[] = frame.value?.changed || [];
               this.filesChanged = changed;
-              this._term({ kind: "tool", label: "📝 文件更新", detail: changed.join(", "), tone: "muted" });
+              term({ kind: "tool", label: "📝 文件更新", detail: changed.join(", "), tone: "muted" });
             } else if (frame.name === "cage.denied") {
-              this._term({
+              term({
                 kind: "cage",
                 label: `🚫 牢笼拦截 ${frame.value?.tool || ""}`,
                 detail: frame.value?.path || "",

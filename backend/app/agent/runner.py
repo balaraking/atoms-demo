@@ -18,7 +18,7 @@ import signal
 import subprocess
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from .. import db, runs, versions
 from ..config import get_settings
@@ -73,15 +73,49 @@ class EventBus:
             q.put_nowait(frame)
 
 
-def _publish_denials(bus: EventBus):
+def _publish_denials(emit: Callable[[dict], None]):
     """牢笼 on_deny → 即刻发 CUSTOM cage.denied（Terminal 红行留痕）。"""
 
     def on_deny(tool: str, path: str) -> None:
-        bus.publish(
+        emit(
             {"type": "CUSTOM", "name": "cage.denied", "value": {"tool": tool, "path": path}}
         )
 
     return on_deny
+
+
+def _scrub_value(value: Any, replacements: list[tuple[str, str]]) -> Any:
+    """递归替换字符串里的本机路径前缀（不动入参帧）。"""
+    if isinstance(value, str):
+        for old, new in replacements:
+            if old in value:
+                value = value.replace(old, new)
+        return value
+    if isinstance(value, list):
+        return [_scrub_value(v, replacements) for v in value]
+    if isinstance(value, dict):
+        return {k: _scrub_value(v, replacements) for k, v in value.items()}
+    return value
+
+
+def make_emitter(bus: EventBus, prefixes: list[str]) -> Callable[[dict], None]:
+    """run 的唯一出帧口：
+
+    - 打原始时间戳（AG-UI 帧的 timestamp 字段）——回放时前端显示事件发生的时刻，
+      而不是回放时刻；
+    - 抹掉本机绝对路径：Terminal 对公网可见，`/Users/<用户名>/…` 既泄露目录
+      结构与用户名，又冗长难读，统一替换成 `.`（相对形式）。最长前缀优先。
+    """
+    ordered = sorted({p for p in prefixes if p}, key=len, reverse=True)
+    replacements = [(p, ".") for p in ordered]
+
+    def emit(frame: dict) -> None:
+        out = dict(frame)
+        # AG-UI 协议：timestamp 为整数 epoch 毫秒
+        out.setdefault("timestamp", int(time.time() * 1000))
+        bus.publish(_scrub_value(out, replacements))
+
+    return emit
 
 
 _MERGEABLE_DELTAS = frozenset({"TEXT_MESSAGE_CONTENT", "REASONING_MESSAGE_CONTENT"})
@@ -202,8 +236,10 @@ async def run_turn(
         error_context=req.error_context,
     )
     byok_dict = req.byok.model_dump() if req.byok else None
+    # 唯一出帧口：打原始时间戳 + 抹掉本机绝对路径（workspace 前缀最长，优先）
+    emit = make_emitter(bus, [str(ws), str(settings.data_dir)])
     options = build_options(
-        req.mode, req.model, byok_dict, ws, on_deny=_publish_denials(bus)
+        req.mode, req.model, byok_dict, ws, on_deny=_publish_denials(emit)
     )
 
     final_text = ""
@@ -213,7 +249,7 @@ async def run_turn(
     error: dict | None = None
     agen: Any = None
 
-    bus.publish(
+    emit(
         {
             "type": "RUN_STARTED",
             "threadId": project_id,
@@ -239,10 +275,10 @@ async def run_turn(
                 }
             for etype, payload in assembler.process(message):
                 for frame in encoder.encode(etype, payload):
-                    bus.publish(frame)
+                    emit(frame)
                 for extra_type, extra_payload in _extra_semantics(etype, payload, agent_tools):
                     for frame in encoder.encode(extra_type, extra_payload):
-                        bus.publish(frame)
+                        emit(frame)
             if cls == "ResultMessage":
                 final_text = str(getattr(message, "result", "") or "")
                 usage = _to_dict(getattr(message, "usage", None))
@@ -301,7 +337,7 @@ async def run_turn(
                     "cost_usd": cost,
                 },
             }
-        bus.publish(terminal)
+        emit(terminal)
 
         # assistant 行（events_json 含终止帧——回放完整）
         conn = db.get_conn()
@@ -313,7 +349,8 @@ async def run_turn(
                 (
                     project_id,
                     "assistant",
-                    final_text or ("（已取消）" if canceled else ""),
+                    _scrub_value(final_text, [(str(ws), "."), (str(settings.data_dir), ".")])
+                    or ("（已取消）" if canceled else ""),
                     json.dumps(compact_frames(bus.buffer), ensure_ascii=False),
                     cost,
                     duration_ms,

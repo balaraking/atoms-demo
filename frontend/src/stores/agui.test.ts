@@ -1,0 +1,129 @@
+import { beforeEach, describe, expect, it } from "vitest";
+import { createPinia, setActivePinia } from "pinia";
+
+import { useAguiStore } from "./agui";
+
+const T0 = 1760000000000;
+
+function frame(type: string, rest: Record<string, any> = {}): Record<string, any> {
+  return { type, ...rest };
+}
+
+beforeEach(() => {
+  setActivePinia(createPinia());
+});
+
+describe("useAguiStore.dispatch", () => {
+  it("流式文本按 messageId 拼接，并保留 agent 归因", () => {
+    const s = useAguiStore();
+    s.dispatch(frame("TEXT_MESSAGE_START", { messageId: "m1", agent: "alex", timestamp: T0 }));
+    s.dispatch(frame("TEXT_MESSAGE_CONTENT", { messageId: "m1", delta: "写好", timestamp: T0 + 1 }));
+    s.dispatch(frame("TEXT_MESSAGE_CONTENT", { messageId: "m1", delta: "了", timestamp: T0 + 2 }));
+    s.dispatch(frame("TEXT_MESSAGE_END", { messageId: "m1", timestamp: T0 + 3 }));
+    s.dispatch(frame("TEXT_MESSAGE_START", { messageId: "m2", timestamp: T0 + 4 }));
+    s.dispatch(frame("TEXT_MESSAGE_CONTENT", { messageId: "m2", delta: "主会话", timestamp: T0 + 5 }));
+    expect(s.messages.map((m) => [m.id, m.agent, m.text, m.done])).toEqual([
+      ["m1", "alex", "写好了", true],
+      ["m2", "", "主会话", false],
+    ]);
+  });
+
+  it("乱序 delta（未 START 的 messageId）不丢字", () => {
+    const s = useAguiStore();
+    s.dispatch(frame("TEXT_MESSAGE_CONTENT", { messageId: "mx", delta: "孤立增量" }));
+    // 服务端会合成 START；这里只断言内容不会静默丢失
+    expect(JSON.stringify(s.messages.map((m) => m.text))).toContain("孤立增量");
+  });
+
+  it("RUN_STARTED 进入运行态并静音错误收集；RUN_FINISHED 后开启（Review Focus #5）", () => {
+    const s = useAguiStore();
+    s.dispatch(frame("RUN_STARTED"));
+    expect(s.runActive).toBe(true);
+    // 生成中途 index.html 已写、src/app.js 未写：模块 404 是常态，不得弹横幅
+    s.reportPreviewError({ message: "Failed to fetch dynamically imported module", file: "", line: 0 });
+    expect(s.errors).toEqual([]);
+
+    s.dispatch(
+      frame("RUN_FINISHED", {
+        result: {
+          version_seq: 1,
+          duration_ms: 745441,
+          usage: { input_tokens: 116601, cache_read_input_tokens: 3712576, output_tokens: 132774 },
+          cost_usd: 5.7586,
+        },
+      }),
+    );
+    expect(s.runActive).toBe(false);
+    expect(s.turnStats).toEqual({
+      durationMs: 745441,
+      tokens: Math.round(116601 + 132774 * 5 + 3712576 * 0.1),
+      costUsd: 5.7586,
+      versionSeq: 1,
+    });
+    s.reportPreviewError({ message: "x is not defined", file: "src/app.js", line: 12 });
+    expect(s.errors).toEqual([{ message: "x is not defined", file: "src/app.js", line: 12 }]);
+  });
+
+  it("RUN_ERROR 退出运行态并保留错误文案", () => {
+    const s = useAguiStore();
+    s.dispatch(frame("RUN_STARTED"));
+    s.dispatch(frame("RUN_ERROR", { message: "演示暂停：今日 token 预算已用完", code: "daily_budget" }));
+    expect(s.runActive).toBe(false);
+    expect(s.lastRunError).toContain("演示暂停");
+  });
+
+  it("files.changed / SUBAGENT / cage.denied 进终端事件", () => {
+    const s = useAguiStore();
+    s.dispatch(frame("CUSTOM", { name: "files.changed", value: { changed: ["index.html", "src/app.js"] } }));
+    expect(s.filesChanged).toEqual(["index.html", "src/app.js"]);
+    s.dispatch(frame("SUBAGENT_STARTED", { subagentRunId: "s1", name: "alex" }));
+    s.dispatch(frame("SUBAGENT_FINISHED", { subagentRunId: "s1" }));
+    s.dispatch(frame("CUSTOM", { name: "cage.denied", value: { tool: "Read", path: "/etc/passwd" } }));
+    const labels = s.terminalEvents.map((e) => [e.kind, e.tone]);
+    expect(labels).toEqual([
+      ["tool", "muted"],
+      ["stage", "muted"],
+      ["stage", "muted"],
+      ["cage", "error"],
+    ]);
+  });
+
+  it("终端时间用帧的原始时间戳，而不是回放时刻", () => {
+    const s = useAguiStore();
+    s.dispatch(frame("RUN_STARTED", { timestamp: T0 }));
+    s.dispatch(frame("CUSTOM", { name: "files.changed", value: { changed: ["a.js"] } }));
+    expect(s.terminalEvents[0].time).not.toBe(s.terminalEvents[1].time);
+    expect(s.terminalEvents[0].epochMs).toBe(T0);
+    expect(s.terminalEvents[1].epochMs).toBeNull();
+  });
+
+  it("工具结果过长时截断显示", () => {
+    const s = useAguiStore();
+    s.dispatch(frame("TOOL_CALL_RESULT", { messageId: "x", toolCallId: "t", content: "x".repeat(1000) }));
+    expect(s.terminalEvents[0].detail!.length).toBeLessThan(200);
+  });
+
+  it("replayEvents 把历史帧重放进同一状态", () => {
+    const s = useAguiStore();
+    const events = JSON.stringify([
+      frame("RUN_STARTED"),
+      frame("TEXT_MESSAGE_START", { messageId: "m1" }),
+      frame("TEXT_MESSAGE_CONTENT", { messageId: "m1", delta: "历史消息" }),
+      frame("TEXT_MESSAGE_END", { messageId: "m1" }),
+      frame("RUN_FINISHED", { result: { version_seq: 3, duration_ms: 10, usage: { input_tokens: 4 } } }),
+    ]);
+    s.replayEvents(events);
+    expect(s.messages[0].text).toBe("历史消息");
+    expect(s.runActive).toBe(false);
+    expect(s.turnStats?.versionSeq).toBe(3);
+    expect(s.turnStats?.tokens).toBe(4);
+  });
+
+  it("replayEvents 容忍坏数据", () => {
+    const s = useAguiStore();
+    s.replayEvents(null);
+    s.replayEvents("not-json");
+    s.replayEvents("[1, 2]");
+    expect(s.messages).toEqual([]);
+  });
+});

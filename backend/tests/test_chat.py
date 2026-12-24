@@ -258,6 +258,86 @@ def test_run_status_endpoint_is_lightweight(client):
     RUNS.pop(pid, None)
 
 
+# ---- 隐私：日志对公网可见，不得出现服务器本机绝对路径 ----
+
+async def test_frames_never_leak_absolute_workspace_path(tmp_path, monkeypatch):
+    """Terminal 面板对任何访客可见：绝对路径会暴露 /Users/<用户名>/… 与目录结构。"""
+    monkeypatch.setenv("ATOMS_DATA_DIR", str(tmp_path / "data"))
+    get_settings.cache_clear()
+    db.init()
+    pid = db.new_project_id()
+    ws = get_settings().workspace_of(pid)
+    conn = db.get_conn()
+    conn.execute(
+        "INSERT INTO projects(id, name, mode, created_at, updated_at) VALUES (?,?,?,?,?)",
+        (pid, "隐私", "engineer", db.now_iso(), db.now_iso()),
+    )
+    conn.commit()
+    conn.close()
+    abs_index = str(ws / "index.html")
+    abs_other = str(get_settings().data_dir / "atoms.db")
+    messages = [
+        AssistantMessage(content=[ToolUseBlock("t1", "Write", {"file_path": abs_index, "content": "x"})]),
+        UserMessage(content=[ToolResultBlock("t1", f"File created successfully at: {abs_index}")]),
+        ResultMessage(result=f"已写入 {abs_index}；数据库在 {abs_other}", usage={}),
+    ]
+    monkeypatch.setattr(runner, "QUERY_FN", make_fake_query(messages))
+
+    bus = EventBus()
+    from app.schemas import ChatRequest
+
+    await runner.run_turn(pid, "t", ChatRequest(message="hi"), bus)
+
+    wire = json.dumps(bus.buffer, ensure_ascii=False)
+    assert str(get_settings().data_dir) not in wire
+    assert str(ws) not in wire
+    # 仍保留可读的相对形式
+    assert "index.html" in wire and "atoms.db" in wire
+    assert "./index.html" in wire
+
+    row = db_rows(pid, "assistant")[0]
+    assert str(get_settings().data_dir) not in row["content"]
+    assert "./index.html" in row["content"]
+    get_settings.cache_clear()
+
+
+# ---- 回放保真：帧带原始时间，而不是回放时刻 ----
+
+async def test_frames_carry_original_timestamp(tmp_path, monkeypatch):
+    monkeypatch.setenv("ATOMS_DATA_DIR", str(tmp_path / "data"))
+    get_settings.cache_clear()
+    db.init()
+    monkeypatch.setattr(runner, "QUERY_FN", make_fake_query(happy_messages()))
+    pid = db.new_project_id()
+    conn = db.get_conn()
+    conn.execute(
+        "INSERT INTO projects(id, name, mode, created_at, updated_at) VALUES (?,?,?,?,?)",
+        (pid, "时间戳", "engineer", db.now_iso(), db.now_iso()),
+    )
+    conn.commit()
+    conn.close()
+    bus = EventBus()
+    from app.schemas import ChatRequest
+
+    before_ms = int(time.time() * 1000) - 5000
+    await runner.run_turn(pid, "t", ChatRequest(message="hi"), bus)
+    after_ms = int(time.time() * 1000) + 5000
+    assert len(bus.buffer) > 5
+    for frame in bus.buffer:
+        # AG-UI 协议：timestamp 是整数 epoch 毫秒
+        assert isinstance(frame["timestamp"], int)
+        assert before_ms <= frame["timestamp"] <= after_ms
+    # 单调不减
+    stamps = [f["timestamp"] for f in bus.buffer]
+    assert stamps == sorted(stamps)
+    # 逐帧仍过协议模型校验
+    from ag_ui.core import events as E
+
+    E.RunStartedEvent.model_validate(bus.buffer[0])
+    E.RunFinishedEvent.model_validate(bus.buffer[-1])
+    get_settings.cache_clear()
+
+
 # ---- ③ 断连解耦（单元级：无订阅者 run 照常完成并落库） ----
 
 async def test_run_turn_survives_without_subscribers(tmp_path, monkeypatch):
