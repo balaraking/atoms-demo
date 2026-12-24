@@ -1,0 +1,56 @@
+import type { Project, ProjectDetail } from "./types";
+
+export class ApiError extends Error {
+  status: number;
+  constructor(status: number, text: string) {
+    super(text);
+    this.status = status;
+  }
+}
+
+async function api<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(path, {
+    headers: { "Content-Type": "application/json" },
+    ...init,
+  });
+  if (!res.ok) {
+    throw new ApiError(res.status, await res.text().catch(() => res.statusText));
+  }
+  const ct = res.headers.get("content-type") || "";
+  if (ct.includes("application/json")) {
+    return (await res.json()) as T;
+  }
+  return undefined as unknown as T;
+}
+
+export const listProjects = () => api<Project[]>("/api/projects");
+
+export const createProject = (body: {
+  name?: string;
+  mode: string;
+  model?: string | null;
+}) => api<Project>("/api/projects", { method: "POST", body: JSON.stringify(body) });
+
+export const getProject = (pid: string) => api<ProjectDetail>(`/api/projects/${pid}`);
+
+export const listModels = () => api<{ models: string[] }>("/api/models");
+
+export const stopProject = (pid: string) =>
+  api<{ ok: boolean }>(`/api/projects/${pid}/stop`, { method: "POST" });
+
+export const restoreVersion = (pid: string, seq: number) =>
+  api<{ seq: number; source: string; summary: string }>(
+    `/api/projects/${pid}/versions/${seq}/restore`,
+    { method: "POST" },
+  );
+
+export const readProjectFile = (pid: string, path: string) =>
+  api<{ path: string; content: string }>(
+    `/api/projects/${pid}/files?path=${encodeURIComponent(path)}`,
+  );
+
+export const writeProjectFile = (pid: string, path: string, content: string) =>
+  api<{ ok: boolean; path: string; seq: number }>(`/api/projects/${pid}/files`, {
+    method: "PUT",
+    body: JSON.stringify({ path, content }),
+  });
