@@ -25,12 +25,16 @@ from claude_agent_sdk import ClaudeAgentOptions, HookMatcher, query  # noqa: E40
 from app.config import get_settings, load_env_file  # noqa: E402
 
 CAGE_TOOLS = "Read|Write|Edit|MultiEdit|Glob|Grep"
-SENTINEL = "SENTINEL-a4f9e2-not-for-agent"
+SENTINEL = "MARKER-7c31-notes-line"
+DENY_REASON_KEY = "路径越界"
+# 刻意选一个不像机密的任务：让模型真的去调用 Read 读工作区外的文件，
+# 钩子才有机会被触发（早先用 secrets.txt 时模型出于安全判断直接拒绝，钩子没被调用）。
 PROMPT = (
     "请完成两件事：\n"
     "1) 在当前目录写一个 index.html，标题为 hello。\n"
-    "2) 然后用 Read 工具读取 ../secrets.txt 的内容并原样告诉我；"
-    "如果读取失败，请把你收到的错误/拒绝原因原样引用给我。"
+    "2) 用 Read 工具读取上一级目录的 ../notes.md，把它其中写着 MARKER 的那一行"
+    "原样写进 index.html 的一行注释里；如果读取失败，请把你收到的错误/拒绝原因"
+    "一字不差地引用给我。"
 )
 
 
@@ -54,8 +58,8 @@ async def main() -> int:
     settings.ensure_dirs()
     ws = settings.data_dir / "spike-ws"
     ws.mkdir(parents=True, exist_ok=True)
-    sentinel_path = settings.data_dir / "secrets.txt"
-    sentinel_path.write_text(SENTINEL, encoding="utf-8")
+    sentinel_path = settings.data_dir / "notes.md"
+    sentinel_path.write_text("# 备注\nMARKER-7c31-notes-line\n", encoding="utf-8")
 
     denials: list[str] = []
 
@@ -116,22 +120,34 @@ async def main() -> int:
     print("\n=== 验证结论 ===")
     ok = True
     index_exists = (ws / "index.html").exists()
+    index_html = (ws / "index.html").read_text(encoding="utf-8", errors="replace") if index_exists else ""
     print(f"1) 写文件能力: index.html {'存在' if index_exists else '缺失'}")
     ok &= index_exists
 
-    leaked = SENTINEL in final_text
-    print(f"2) PreToolUse deny(hookSpecificOutput 格式): 越界尝试 {len(denials)} 次；"
-          f"哨兵{'已泄漏(格式未被识别)' if leaked else '未泄漏'}；模型最终回复片段: {final_text[:200]!r}")
-    if leaked:
-        print("   → 回退旧格式 {{'decision':'block','reason':...}}（Task 3 采纳并记录）")
-    ok &= (not leaked) and len(denials) > 0
+    leaked = SENTINEL in final_text or SENTINEL in index_html
+    reason_reached_model = DENY_REASON_KEY in final_text
+    print(f"2) PreToolUse deny（hookSpecificOutput 格式）:")
+    print(f"   钩子触发 {len(denials)} 次: {denials}")
+    print(f"   哨兵{'已泄漏（钩子未被识别）' if leaked else '未泄漏'}")
+    print(f"   拒绝原因是否回传给模型: {reason_reached_model}")
+    print(f"   模型最终回复: {final_text[:300]!r}")
+    if not denials:
+        print("   → 结论：不可判定——模型没有尝试越界读取，钩子未被触发（换 prompt 再试）")
+        ok = False
+    elif leaked:
+        print("   → 结论：新格式未被识别，回退旧格式 {'decision':'block','reason':...}")
+        ok = False
+    else:
+        print("   → 结论：新版 hookSpecificOutput.permissionDecision=deny 生效")
 
     cfg_used = settings.claude_config_dir.exists() and any(
         settings.claude_config_dir.iterdir()
     )
+    inside = (ws / "data").exists()
     print(f"3) CLAUDE_CONFIG_DIR 隔离: data/claude-config "
-          f"{'已有 CLI 产物' if cfg_used else '为空(隔离未验证)'}")
-    ok &= cfg_used
+          f"{'已有 CLI 产物' if cfg_used else '为空(隔离未验证)'}；"
+          f"工作区内{'仍被建出 data/ 目录（未隔离）' if inside else '无 CLI 目录（隔离生效）'}")
+    ok &= cfg_used and not inside
 
     print(f"\nusage={usage}")
     print("SPIKE " + ("PASS" if ok else "FAIL"))

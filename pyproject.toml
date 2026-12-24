@@ -7,10 +7,11 @@ requires-python = ">=3.11"
 dependencies = [
     "fastapi>=0.115",
     "uvicorn[standard]>=0.30",
-    # 钉版说明：>=0.2.177 需要 forward_subagent_text(≥0.2.140)/
-    # hooks+后台子代理修复(≥0.2.160)/取消后僵尸CLI修复(≥0.2.111)/
-    # HookMatcher on_failure(≥0.2.177)。spike 跑通后改为 == 确切号。
-    "claude-agent-sdk>=0.2.177",
+    # 钉版：0.2.205 经真机验证（网关 headless / PreToolUse deny 新格式 /
+    # CLAUDE_CONFIG_DIR 隔离 / 完整一轮生成）。下限由来：forward_subagent_text
+    # (≥0.2.140)、hooks+后台子代理修复(≥0.2.160)、取消后僵尸CLI修复(≥0.2.111)、
+    # HookMatcher on_failure(≥0.2.177)。升级需重跑 scripts/spike_sdk.py。
+    "claude-agent-sdk==0.2.205",
     "ag-ui-protocol>=0.1.19",
 ]
 
