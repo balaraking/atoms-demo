@@ -66,9 +66,14 @@ export const useAguiStore = defineStore("agui", {
     collectErrors: false, // run.active 期间静音（生成中途模块 404 是常态）
     turnStats: null as TurnStats | null,
     lastRunError: null as string | null,
+    /** 每次自增都请求预览整体重载（回滚、手改保存后由工作台触发） */
+    previewNonce: 0,
     _seq: 0,
   }),
   actions: {
+    requestPreviewReload() {
+      this.previewNonce++;
+    },
     reset() {
       this.messages = [];
       this.terminalEvents = [];

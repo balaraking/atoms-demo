@@ -4,7 +4,10 @@ import { useRouter } from "vue-router";
 
 import { getProject, getRunStatus, listModels, stopProject } from "../api";
 import ChatPanel from "../components/ChatPanel.vue";
+import EditorPane from "../components/EditorPane.vue";
 import PreviewPane from "../components/PreviewPane.vue";
+import TerminalPane from "../components/TerminalPane.vue";
+import VersionsPane from "../components/VersionsPane.vue";
 import { parseSSEStream } from "../sse";
 import { useAguiStore } from "../stores/agui";
 import { usePendingStore } from "../stores/pending";
@@ -133,6 +136,12 @@ async function onAutofix(errors: PreviewError[]) {
   });
 }
 
+/** 手动保存 / 版本回滚之后：刷新文件树与版本列表，并让预览整体重载 */
+async function onWorkspaceChanged() {
+  await loadDetail();
+  agui.requestPreviewReload();
+}
+
 onMounted(async () => {
   try {
     models.value = (await listModels()).models;
@@ -227,9 +236,21 @@ function fmtTokens(n: number | null): string {
         </div>
         <div class="flex-1 overflow-hidden">
           <PreviewPane v-show="tab === 'preview'" :pid="pid" @autofix="onAutofix" />
-          <div v-if="tab !== 'preview'" class="h-full flex items-center justify-center text-sm text-neutral-400">
-            {{ tab }} 面板（Task 10 实装）
-          </div>
+          <TerminalPane v-show="tab === 'terminal'" />
+          <EditorPane
+            v-show="tab === 'editor'"
+            :pid="pid"
+            :files="detail?.files ?? []"
+            :disabled="agui.runActive"
+            @saved="onWorkspaceChanged"
+          />
+          <VersionsPane
+            v-show="tab === 'versions'"
+            :pid="pid"
+            :versions="detail?.versions ?? []"
+            :disabled="agui.runActive"
+            @restored="onWorkspaceChanged"
+          />
         </div>
       </div>
     </div>

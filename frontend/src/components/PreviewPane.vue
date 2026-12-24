@@ -38,6 +38,12 @@ watch(
   },
 );
 
+// 回滚 / Editor 保存后的整体重载请求
+watch(
+  () => agui.previewNonce,
+  () => reload(),
+);
+
 function onPreviewMessage(event: MessageEvent) {
   const data = event.data;
   if (!data || typeof data !== "object" || data.source !== "atoms-preview") return;
