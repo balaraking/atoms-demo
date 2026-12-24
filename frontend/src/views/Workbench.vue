@@ -1,8 +1,7 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, ref } from "vue";
 import { useRouter } from "vue-router";
 
-import { getProject, getRunStatus, listModels, stopProject } from "../api";
 import { buildAutofixBody, readByok } from "../byok";
 import ApiConfigModal from "../components/ApiConfigModal.vue";
 import ChatPanel from "../components/ChatPanel.vue";
@@ -10,130 +9,46 @@ import EditorPane from "../components/EditorPane.vue";
 import PreviewPane from "../components/PreviewPane.vue";
 import TerminalPane from "../components/TerminalPane.vue";
 import VersionsPane from "../components/VersionsPane.vue";
-import { parseSSEStream } from "../sse";
-import { didTurnStart, useAguiStore } from "../stores/agui";
+import { useProjectRun } from "../composables/useProjectRun";
+import { useAguiStore } from "../stores/agui";
 import { useByokStore } from "../stores/byok";
-import { usePendingStore } from "../stores/pending";
-import type { PreviewError, ProjectDetail } from "../types";
+import type { Mode, PreviewError } from "../types";
 
 const props = defineProps<{ pid: string }>();
 const router = useRouter();
 const agui = useAguiStore();
-const pending = usePendingStore();
 const byok = useByokStore();
 
-const detail = ref<ProjectDetail | null>(null);
-const userEntries = ref<{ key: number; text: string; turn: number }[]>([]);
-const mode = ref<"engineer" | "team">("engineer");
-const model = ref("");
-const models = ref<string[]>([]);
+const hasByok = computed(() => byok.configured);
+
+const {
+  detail,
+  userEntries,
+  mode,
+  model,
+  models,
+  loadError,
+  loadDetail,
+  sendChat,
+  stop,
+} = useProjectRun(props.pid);
 const tab = ref<"preview" | "editor" | "terminal" | "versions">("preview");
-const loadError = ref("");
 const chatCollapsed = ref(false);
 const previewMobile = ref(false);
 const previewReloadTick = ref(0);
 
-let pollTimer: ReturnType<typeof setTimeout> | null = null;
-let userSeq = 0;
-
-const hasByok = computed(() => byok.configured);
-
-async function loadDetail() {
-  const d = await getProject(props.pid);
-  detail.value = d;
-  loadError.value = "";
-  mode.value = (d.project.mode as "engineer" | "team") || "engineer";
-  model.value = d.project.model || "";
-  agui.reset();
-  userEntries.value = d.messages
-    .filter((m) => m.role === "user")
-    .map((m, i) => ({ key: m.id, text: m.content, turn: i + 1 }));
-  for (const m of d.messages) {
-    if (m.role === "assistant") {
-      agui.replayEvents(m.events_json);
-    }
-  }
-  if (d.run.active) {
-    agui.runActive = true;
-    startPolling();
-  }
-}
-
-function startPolling() {
-  stopPolling();
-  pollTimer = setTimeout(async () => {
-    try {
-      const status = await getRunStatus(props.pid);
-      if (!status.active) {
-        await loadDetail();
-        return;
-      }
-    } catch {
-      /* 网络抖动继续轮询 */
-    }
-    startPolling();
-  }, 3000);
-}
-
-function stopPolling() {
-  if (pollTimer) {
-    clearTimeout(pollTimer);
-    pollTimer = null;
-  }
-}
-
-async function sendChat(payload: {
+async function onSend(payload: {
   message: string;
-  mode: "engineer" | "team";
+  mode: Mode;
   model: string | null;
   byok?: any;
-  bugfix?: boolean;
-  error_context?: any;
 }) {
-  userEntries.value.push({
-    key: --userSeq,
-    text: payload.message,
-    turn: agui.turnCount + 1,
-  });
-  const frames: Record<string, any>[] = [];
-  try {
-    const res = await fetch(`/api/projects/${props.pid}/chat`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    });
-    if (!res.ok) {
-      agui.dispatch({
-        type: "RUN_ERROR",
-        message: res.status === 409 ? "该项目已有进行中的任务" : `请求失败（${res.status}）`,
-      });
-      return;
-    }
-    for await (const frame of parseSSEStream(res)) {
-      frames.push(frame);
-      agui.dispatch(frame);
-    }
-  } catch {
-    agui.dispatch({ type: "RUN_ERROR", message: "连接中断" });
-    return;
-  } finally {
-    if (didTurnStart(frames)) {
-      await loadDetail();
-    }
-  }
-}
-
-async function onSend(payload: { message: string; mode: "engineer" | "team"; model: string | null; byok?: any }) {
   mode.value = payload.mode;
   await sendChat(payload);
 }
 
 async function onStop() {
-  try {
-    await stopProject(props.pid);
-  } catch {
-    /* 404 = 已结束 */
-  }
+  await stop();
 }
 
 async function onAutofix(errors: PreviewError[]) {
@@ -144,32 +59,6 @@ async function onWorkspaceChanged() {
   await loadDetail();
   agui.requestPreviewReload();
 }
-
-onMounted(async () => {
-  byok.refresh();
-  try {
-    models.value = (await listModels()).models;
-  } catch {
-    models.value = [];
-  }
-  try {
-    await loadDetail();
-  } catch {
-    loadError.value = "后端暂未连接";
-    return;
-  }
-  const first = pending.take(props.pid);
-  if (first) {
-    await sendChat({
-      message: first,
-      mode: mode.value,
-      model: model.value || null,
-      byok: readByok(),
-    });
-  }
-});
-
-onBeforeUnmount(stopPolling);
 
 function fmtDuration(ms: number | null): string {
   if (ms == null) return "";

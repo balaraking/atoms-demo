@@ -1,4 +1,4 @@
-import type { PreviewError } from "./types";
+import type { Mode, PreviewError } from "./types";
 
 const BYOK_KEY = "atoms:byok";
 
@@ -114,7 +114,7 @@ export function maskApiKey(token: string): string {
 
 export interface ChatBody {
   message: string;
-  mode: "engineer" | "team";
+  mode: Mode;
   model: string | null;
   bugfix?: boolean;
   error_context?: { errors: PreviewError[] };
@@ -123,7 +123,7 @@ export interface ChatBody {
 
 /** Auto-Fix 请求体：与普通发送同构，且必须携带 BYOK（评审 I5）。 */
 export function buildAutofixBody(
-  mode: "engineer" | "team",
+  mode: Mode,
   model: string | null,
   errors: PreviewError[],
   byok: ByokConfig | undefined,

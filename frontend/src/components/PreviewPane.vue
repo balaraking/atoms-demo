@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, toRef } from "vue";
 
 import { useAguiStore } from "../stores/agui";
 import type { PreviewError } from "../types";
+import { usePreviewReload } from "../composables/usePreviewReload";
 
 const props = defineProps<{
   pid: string;
@@ -13,37 +14,7 @@ const props = defineProps<{
 const emit = defineEmits<{ autofix: [errors: PreviewError[]] }>();
 
 const agui = useAguiStore();
-const iframeKey = ref(0);
-const reloadTimer: ReturnType<typeof setTimeout> | null = null;
-
-function reload() {
-  iframeKey.value++;
-}
-
-let debounceTimer: ReturnType<typeof setTimeout> | null = null;
-watch(
-  () => agui.filesChanged,
-  () => {
-    if (agui.filesChanged.length === 0) return;
-    if (debounceTimer) clearTimeout(debounceTimer);
-    debounceTimer = setTimeout(reload, 500);
-  },
-);
-
-watch(
-  () => agui.runActive,
-  (active, was) => {
-    if (was && !active) {
-      if (debounceTimer) clearTimeout(debounceTimer);
-      setTimeout(reload, 300);
-    }
-  },
-);
-
-watch(
-  () => [agui.previewNonce, props.reloadTick],
-  () => reload(),
-);
+const { reloadTick } = usePreviewReload(toRef(props, "reloadTick"));
 
 function onPreviewMessage(event: MessageEvent) {
   const data = event.data;
@@ -56,11 +27,7 @@ function onPreviewMessage(event: MessageEvent) {
 }
 
 onMounted(() => window.addEventListener("message", onPreviewMessage));
-onBeforeUnmount(() => {
-  window.removeEventListener("message", onPreviewMessage);
-  if (debounceTimer) clearTimeout(debounceTimer);
-  if (reloadTimer) clearTimeout(reloadTimer);
-});
+onBeforeUnmount(() => window.removeEventListener("message", onPreviewMessage));
 
 const frameClasses = computed(() =>
   props.mobile
@@ -105,7 +72,7 @@ const frameClasses = computed(() =>
       :class="mobile ? 'bg-[#F4F4F5] px-4' : 'bg-white'"
     >
       <iframe
-        :key="iframeKey"
+        :key="reloadTick"
         :src="`/preview/${pid}/`"
         sandbox="allow-scripts allow-forms allow-pointer-lock"
         :class="frameClasses"

@@ -5,6 +5,7 @@ import { readByok } from "../byok";
 import { buildChatRows } from "../chatRows";
 import { useAguiStore, type ChatMessage } from "../stores/agui";
 import { useByokStore } from "../stores/byok";
+import type { Mode } from "../types";
 import MessageBubble from "./MessageBubble.vue";
 
 const props = defineProps<{
@@ -15,14 +16,14 @@ const props = defineProps<{
   reasoningActive: boolean;
   runActive: boolean;
   lastRunError: string | null;
-  mode: "engineer" | "team";
+  mode: Mode;
   models: string[];
   model: string;
   hasByok: boolean;
 }>();
 
 const emit = defineEmits<{
-  send: [payload: { message: string; mode: "engineer" | "team"; model: string | null; byok?: any }];
+  send: [payload: { message: string; mode: Mode; model: string | null; byok?: any }];
   stop: [];
   update: [payload: { mode?: "engineer" | "team"; model?: string }];
 }>();
