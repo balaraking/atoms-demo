@@ -36,8 +36,8 @@ ROOT 全栈岗位笔试：在 6–8 小时专注开发（收到任务 48 小时�
 
 - 时间盒 6–8 小时专注开发；提交物：公网可访问链接 + public GitHub 仓库 + 简要说明文档（实现思路与取舍 / 完成度 / 扩展优先级）
 - 无需注册，无用户体系 → 无鉴权、无限流
-- LLM：Anthropic 协议（claude-agent-sdk 只走 Anthropic API / 兼容网关）；服务端 key + BYOK 弹窗（仅存浏览器 sessionStorage，不落库）
-- 部署：单容器 Docker（含 Python 3.11 + Node），平台选 Railway / Render / Fly 之一（Docker 部署 + 持久卷）
+- LLM：Anthropic 协议，**走兼容网关**（服务端 `ANTHROPIC_AUTH_TOKEN` + `ANTHROPIC_BASE_URL`，同用户 wormhole runner 模式）；BYOK 弹窗字段与网关同构（Base URL + Token + Model，仅存浏览器 sessionStorage，不落库）
+- 部署：**本地运行 + 内网穿透出公网域名**（用户决定，免平台注册/迁移）；打包仍为单容器 Docker（Python 3.11 + Node），"可移植到任何平台"的故事线保留给提交文档
 - 可选加分：附带 AI 工具账单截图（Claude Code 订阅/充值）
 
 ## 4. 方案选型（approaches 与取舍）
@@ -124,8 +124,8 @@ GET  /preview/{pid}/{path}                    沙箱化静态预览（见 §10�
 
 ## 8. chat 端点与事件协议（AG-UI over SSE）
 
-请求体：`{message, mode, model, bugfix?, error_context?, byok?{base_url, api_key, model}}`
-（byok 也可走自定义请求头 `X-Atoms-Base-Url` / `X-Atoms-Api-Key`；仅本次请求的 env 生效，绝不落库。）
+请求体：`{message, mode, model, bugfix?, error_context?, byok?{base_url, token, model}}`
+（byok 也可走自定义请求头；仅本次请求的 env 生效，绝不落库；字段与服务端网关配置同构。）
 
 传输：POST → SSE 流（`StreamingResponse` 直接桥接 `query()` 异步生成器；每 15s 注释心跳防代理超时）。**线格式采用 AG-UI 协议事件**（https://docs.ag-ui.com，camelCase 字段 + `type` 值），每个 SSE data 帧序列化一个 AG-UI 事件。编码器以用户自有项目 `wormhole-agent-runner/runner/agent_runner/agui.py` 的 `AguiEncoder` 为蓝本移植（该实现已含 messageId 生成、parentMessageId 关联、乱序防护等细节，并有 SDK 模型对拍测试的先例——移植时补同等测试）。
 
@@ -237,14 +237,17 @@ Terminal: 结构化事件日志（角色徽章/工具/文件/阶段），轮末 
 - 模型选择：数据来自 `GET /api/models`（服务端 env 真配置的）；BYOK 弹窗（base URL/key/model，sessionStorage）
 - Agent 徽章/头像：mike/emma/bob/alex 四色；`@` 输入有角色提示
 
-## 14. 部署
+## 14. 部署（本地 + 内网穿透）
 
-- Dockerfile：`python:3.11-slim` + Node 20（多阶段：前端 build → 产物由 FastAPI StaticFiles 托管）；单端口
-- `/data` 持久卷（atoms.db + workspaces + snapshots）
-- 环境变量：`ANTHROPIC_API_KEY`（服务端 key，或网关 `ANTHROPIC_AUTH_TOKEN`+`ANTHROPIC_BASE_URL`，见用户待答）、`ATOMS_MODELS`（可选模型清单）、`ATOMS_MAX_BUDGET_USD`、`ATOMS_DAILY_BUDGET_USD`、`ATOMS_ENABLE_BUILD`（增量开关，默认 0）
-- 平台：Railway / Render / Fly 任一（Docker 部署 + 卷）；提交前完整走通一次部署冒烟
+- 形态：本机运行单容器 Docker（多阶段：`python:3.11-slim`+Node，前端构建产物由 FastAPI StaticFiles 托管，单端口）；内网穿透工具把公网域名映射到本机端口（工具由用户自选，需验证 SSE 流式可穿过不断流）
+- 凭证：网关式 `ANTHROPIC_AUTH_TOKEN` + `ANTHROPIC_BASE_URL`（服务端 env，不进代码不进库）
+- `/data` 本地持久目录（atoms.db + workspaces + snapshots）
+- 环境变量：`ANTHROPIC_AUTH_TOKEN`、`ANTHROPIC_BASE_URL`、`ATOMS_MODELS`（网关实际可用的模型清单）、`ATOMS_MAX_BUDGET_USD`、`ATOMS_DAILY_BUDGET_USD`、`ATOMS_ENABLE_BUILD`（增量开关，默认 0）
+- **保活清单（本机即生产，关键）**：`caffeinate` 防系统睡眠；隧道进程配置自动重连；评审窗口内机器不关机不合盖；提交前**从公网域名**完整冒烟一遍（含长 turn SSE 流式穿过隧道不断）
 
 ## 15. 时间盒与砍线（6–8h）
+
+提交窗口充裕（>36h）：按"先本地开发、最后上线"排序，增量（执行沙箱/模板卡）保留争取空间。
 
 | # | 任务 | 预算 | 砍线 |
 |---|---|---|---|
@@ -262,7 +265,8 @@ Terminal: 结构化事件日志（角色徽章/工具/文件/阶段），轮末 
 - **SDK 版本漂移** → 钉 `claude-agent-sdk==0.2.107`；Dockerfile 构建 `claude --version` 校验
 - **长 turn × SSE 代理超时** → 15s 心跳；平台选流式友好的（Railway/Fly）
 - **成本失控** → `max_budget_usd` + `max_turns`；Terminal 展示真实成本
-- **部署区域访问 Anthropic API** → `ANTHROPIC_BASE_URL` 网关兜底（BYOK 弹窗天然支持）；注意 WebFetch 的 api.anthropic.com preflight 在国内沙箱会 403（我们已禁 WebFetch，无影响）
+- **本机即生产环境**：睡眠/合盖/断网/隧道断线 = 公网链接死（评审可能几天后才点开）→ caffeinate + 隧道自动重连 + 评审窗口内保持开机；提交前公网域名全链路冒烟。这是"演示翻车"反目标最大的现实来源
+- **Anthropic 访问**：网关（`ANTHROPIC_BASE_URL`）已解决区域问题；BYOK 弹窗天然支持换网关
 - **npm 网络（仅增量）** → npmmirror 镜像；增量可整体关闭
 
 ## 17. 交付物清单
