@@ -1,24 +1,27 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, nextTick, onMounted, ref } from "vue";
+import { useRoute, useRouter } from "vue-router";
 
-import { ApiError, getHealth, listModels, listProjects, type BudgetInfo } from "../api";
+import { ApiError, getHealth, listModels, listProjects, setProjectFavorite } from "../api";
 import ApiConfigModal from "../components/ApiConfigModal.vue";
 import ProjectGrid from "../components/ProjectGrid.vue";
+import ProjectsView from "../components/ProjectsView.vue";
 import PromptComposer from "../components/PromptComposer.vue";
+import ScheduledTasksView from "../components/ScheduledTasksView.vue";
 import Sidebar, { type SidebarNavKey } from "../components/Sidebar.vue";
+import SlidesHomeView from "../components/SlidesHomeView.vue";
 import { SHOWCASE_TEMPLATES, type ShowcaseTemplate } from "../data/templates";
-import { useByokStore } from "../stores/byok";
-import { SLIDES_HEADLINE } from "../slides/home";
 import type { GatewayStatus, Project } from "../types";
 
-const byok = useByokStore();
+const route = useRoute();
+const router = useRouter();
 
 const projects = ref<Project[]>([]);
 const models = ref<string[]>([]);
 const loading = ref(true);
 const error = ref("");
+const favoriteError = ref("");
 const gateway = ref<GatewayStatus | null>(null);
-const budget = ref<BudgetInfo | null>(null);
 
 const sidebarCollapsed = ref(false);
 const mobileDrawerOpen = ref(false);
@@ -27,9 +30,10 @@ const showcaseTab = ref<"discover" | "projects" | "templates">("discover");
 const showAll = ref(false);
 
 const composerRef = ref<InstanceType<typeof PromptComposer> | null>(null);
-const slidesActive = ref(false);
 const showcaseEl = ref<HTMLElement | null>(null);
 const mainScrollEl = ref<HTMLElement | null>(null);
+
+const isSlidesPage = computed(() => route.name === "slides-home");
 
 const visibleProjects = computed(() =>
   showAll.value ? projects.value : projects.value.slice(0, 6),
@@ -57,10 +61,8 @@ async function refreshGateway() {
   try {
     const health = await getHealth();
     gateway.value = health.gateway;
-    budget.value = health.budget;
   } catch {
     gateway.value = null;
-    budget.value = null;
   }
 }
 
@@ -72,16 +74,62 @@ async function refreshModels() {
   }
 }
 
+async function handleToggleFavorite(projectId: string, nextFavorited: boolean) {
+  favoriteError.value = "";
+  const prev = projects.value.find((p) => p.id === projectId)?.favorited;
+  projects.value = projects.value.map((p) =>
+    p.id === projectId ? { ...p, favorited: nextFavorited } : p,
+  );
+  try {
+    const updated = await setProjectFavorite(projectId, nextFavorited);
+    projects.value = projects.value.map((p) => (p.id === projectId ? updated : p));
+  } catch (e) {
+    projects.value = projects.value.map((p) =>
+      p.id === projectId ? { ...p, favorited: Boolean(prev) } : p,
+    );
+    favoriteError.value =
+      e instanceof ApiError
+        ? `保存收藏状态失败（${e.status}），请确认后端服务已启动`
+        : "无法连接服务端保存收藏状态，请稍后重试";
+  }
+}
+
+function openSlidesPage() {
+  activeNav.value = "home";
+  router.push({ name: "slides-home" });
+  mainScrollEl.value?.scrollTo({ top: 0 });
+}
+
+function exitSlidesPage() {
+  activeNav.value = "home";
+  router.push({ name: "home" });
+  nextTick(() => {
+    mainScrollEl.value?.scrollTo({ top: 0 });
+    composerRef.value?.focusInput();
+  });
+}
+
 function handleNavigate(key: SidebarNavKey) {
   activeNav.value = key;
-  if (key === "home") {
-    mainScrollEl.value?.scrollTo({ top: 0, behavior: "smooth" });
-    composerRef.value?.focusInput();
+  if (isSlidesPage.value) {
+    router.push({ name: "home" });
+  }
+  if (key === "projects" || key === "schedules") {
+    mainScrollEl.value?.scrollTo({ top: 0 });
     return;
   }
-  showcaseTab.value = key === "projects" ? "projects" : "templates";
+  if (key === "home") {
+    nextTick(() => {
+      mainScrollEl.value?.scrollTo({ top: 0, behavior: "smooth" });
+      composerRef.value?.focusInput();
+    });
+    return;
+  }
+  showcaseTab.value = "templates";
   showAll.value = true;
-  showcaseEl.value?.scrollIntoView({ behavior: "smooth", block: "start" });
+  nextTick(() => {
+    showcaseEl.value?.scrollIntoView({ behavior: "smooth", block: "start" });
+  });
 }
 
 function useTemplate(tpl: ShowcaseTemplate) {
@@ -141,8 +189,11 @@ onMounted(() => {
 
     <!-- Main Canvas -->
     <main ref="mainScrollEl" class="flex-1 min-w-0 h-full overflow-y-auto bg-[#FAFAFA] flex flex-col">
-      <!-- Subtle Top Bar (matches reference top-right balance without login/pricing clutter) -->
-      <header class="sticky top-0 z-20 flex items-center justify-between gap-4 px-4 sm:px-7 py-3.5 bg-[#FAFAFA]/85 backdrop-blur-sm">
+      <!-- Compact Top Bar (mobile drawer trigger + desktop reopen sidebar when collapsed) -->
+      <header
+        class="sticky top-0 z-20 items-center justify-between gap-4 px-4 sm:px-7 py-3 bg-[#FAFAFA]/85 backdrop-blur-sm"
+        :class="sidebarCollapsed ? 'flex' : 'flex md:hidden'"
+      >
         <div class="flex items-center gap-2">
           <!-- Mobile menu trigger -->
           <button
@@ -171,74 +222,73 @@ onMounted(() => {
             <span>Atoms</span>
           </button>
         </div>
-
-        <!-- Top-Right API & Key Action (replaces Pro / Credits) -->
-        <div class="flex items-center gap-2.5">
-          <button
-            type="button"
-            class="inline-flex items-center gap-2 h-9 px-3.5 rounded-full bg-white border border-[#E6E6EA] hover:border-[#CFCFD8] text-[13px] font-medium text-[#27272A] shadow-[0_1px_3px_rgba(0,0,0,0.02)] transition whitespace-nowrap"
-            @click="byok.openModal()"
-          >
-            <svg
-              class="w-3.5 h-3.5 shrink-0"
-              :class="byok.configured ? 'text-[#15803D]' : 'text-[#52525B]'"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="2"
-            >
-              <path stroke-linecap="round" stroke-linejoin="round" d="M15 7a4 4 0 11-7.54 1.88L3 13.34V17h3.66l1.34-1.34V14h1.66l1.52-1.52A4 4 0 0115 7z" />
-            </svg>
-            <span v-if="byok.configured" class="max-w-[180px] truncate">
-              已配置 · {{ byok.hostLabel }}
-            </span>
-            <span v-else>配置 API 与 Key</span>
-          </button>
-        </div>
       </header>
 
-      <!-- Centered Hero Section -->
-      <section class="w-full max-w-[1060px] mx-auto px-4 sm:px-8 pt-10 sm:pt-16 pb-10 flex flex-col items-center">
-        <!-- Minimalist Atoms Geometric Centerpiece Motif -->
-        <div class="mb-5 flex items-center justify-center" aria-hidden="true">
-          <svg class="w-[152px] h-[54px]" viewBox="0 0 152 54" fill="none">
-            <rect x="49" y="10" width="54" height="34" rx="10" fill="#FFFFFF" stroke="#E4E4E7" stroke-width="1.4" />
-            <circle cx="66" cy="27" r="6.5" fill="#171717" />
-            <circle cx="80.5" cy="22" r="3.2" fill="#2563EB" />
-            <circle cx="84.5" cy="31.5" r="4.2" fill="#E4E4E7" />
-            <path d="M22 27h19M111 27h19" stroke="#E4E4E7" stroke-width="1.4" stroke-linecap="round" stroke-dasharray="3 4" />
-            <rect x="10" y="21" width="12" height="12" rx="4" fill="#FFFFFF" stroke="#E4E4E7" stroke-width="1.3" />
-            <rect x="130" y="21" width="12" height="12" rx="4" fill="#FFFFFF" stroke="#E4E4E7" stroke-width="1.3" />
-          </svg>
-        </div>
+      <!-- Dedicated Light-Themed Slides Landing View (/slides) -->
+      <SlidesHomeView
+        v-if="isSlidesPage"
+        :models="models"
+        @created="refresh"
+        @exit-slides="exitSlidesPage"
+      />
 
-        <!-- Reference Headline -->
-        <h1
-          class="text-[24px] sm:text-[36px] font-semibold tracking-[-0.025em] text-[#171717] text-center leading-[1.3] mb-7"
-          style="text-wrap: balance"
-        >
-          <span v-if="slidesActive" class="inline-block">{{ SLIDES_HEADLINE }}</span>
-          <template v-else>
+      <!-- Dedicated Historical Projects View -->
+      <ProjectsView
+        v-else-if="activeNav === 'projects'"
+        :projects="projects"
+        :loading="loading"
+        :error="error"
+        :favorite-error="favoriteError"
+        @refresh="refresh"
+        @go-home="handleNavigate('home')"
+        @toggle-favorite="handleToggleFavorite"
+      />
+
+      <!-- Dedicated Scheduled Tasks View -->
+      <ScheduledTasksView
+        v-else-if="activeNav === 'schedules'"
+        :projects="projects"
+      />
+
+      <!-- Home / Templates Canvas -->
+      <template v-else>
+        <!-- Centered Hero Section -->
+        <section class="w-full max-w-[1060px] mx-auto px-4 sm:px-8 pt-10 sm:pt-20 pb-10 flex flex-col items-center">
+          <!-- Minimalist Atoms Geometric Centerpiece Motif -->
+          <div class="mb-5 flex items-center justify-center" aria-hidden="true">
+            <svg class="w-[152px] h-[54px]" viewBox="0 0 152 54" fill="none">
+              <rect x="49" y="10" width="54" height="34" rx="10" fill="#FFFFFF" stroke="#E4E4E7" stroke-width="1.4" />
+              <circle cx="66" cy="27" r="6.5" fill="#171717" />
+              <circle cx="80.5" cy="22" r="3.2" fill="#2563EB" />
+              <circle cx="84.5" cy="31.5" r="4.2" fill="#E4E4E7" />
+              <path d="M22 27h19M111 27h19" stroke="#E4E4E7" stroke-width="1.4" stroke-linecap="round" stroke-dasharray="3 4" />
+              <rect x="10" y="21" width="12" height="12" rx="4" fill="#FFFFFF" stroke="#E4E4E7" stroke-width="1.3" />
+              <rect x="130" y="21" width="12" height="12" rx="4" fill="#FFFFFF" stroke="#E4E4E7" stroke-width="1.3" />
+            </svg>
+          </div>
+
+          <!-- Reference Headline -->
+          <h1
+            class="text-[24px] sm:text-[36px] font-semibold tracking-[-0.025em] text-[#171717] text-center leading-[1.3] mb-7"
+            style="text-wrap: balance"
+          >
             <span class="inline-block">输入想法，产出产品。</span><span class="inline-block">开始构建吧。</span>
-          </template>
-        </h1>
+          </h1>
 
-        <!-- Signature Composer Card + Sub-Bar + Starter Chips -->
-        <PromptComposer
-          ref="composerRef"
-          :models="models"
-          :gateway="gateway"
-          :budget="budget"
-          @created="refresh"
-          @slides="slidesActive = $event"
-        />
-      </section>
+          <!-- Signature Composer Card + Starter Chips -->
+          <PromptComposer
+            ref="composerRef"
+            :models="models"
+            @created="refresh"
+            @open-slides="openSlidesPage"
+          />
+        </section>
 
-      <!-- Bottom Elevated White Showcase Sheet (mirrors reference 发现 / 项目 / 模板 + 查看全部 >) -->
-      <section
-        ref="showcaseEl"
-        class="mt-auto w-full max-w-[1140px] mx-auto px-3 sm:px-6 pt-4 pb-8"
-      >
+        <!-- Bottom Elevated White Showcase Sheet (mirrors reference 发现 / 项目 / 模板 + 查看全部 >) -->
+        <section
+          ref="showcaseEl"
+          class="mt-auto w-full max-w-[1140px] mx-auto px-3 sm:px-6 pt-4 pb-8"
+        >
         <div class="rounded-[24px] bg-white border border-[#ECECEF] shadow-[0_2px_16px_rgba(0,0,0,0.02)] p-5 sm:p-6">
           <!-- Sheet Header -->
           <div class="flex flex-wrap items-center justify-between gap-3 mb-5">
@@ -410,6 +460,7 @@ onMounted(() => {
           </div>
         </div>
       </section>
+      </template>
     </main>
 
     <!-- Global API & Key Configuration Modal -->

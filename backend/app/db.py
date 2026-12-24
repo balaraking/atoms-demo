@@ -19,6 +19,7 @@ CREATE TABLE IF NOT EXISTS projects(
   name TEXT NOT NULL,
   mode TEXT NOT NULL DEFAULT 'engineer',
   model TEXT,
+  favorited INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
@@ -85,6 +86,9 @@ def init() -> None:
     conn = get_conn()
     try:
         conn.executescript(SCHEMA)
+        cols = {row["name"] for row in conn.execute("PRAGMA table_info(projects)").fetchall()}
+        if "favorited" not in cols:
+            conn.execute("ALTER TABLE projects ADD COLUMN favorited INTEGER NOT NULL DEFAULT 0")
         conn.commit()
     finally:
         conn.close()

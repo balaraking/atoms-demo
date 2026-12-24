@@ -41,7 +41,15 @@ def ws(tmp_path):
 def test_team_whitelist_contains_agent_and_glob_grep(ws):
     opts = build_options("team", None, None, ws)
     assert set(opts.allowed_tools) >= {"Read", "Write", "Edit", "Glob", "Grep", "Agent"}
-    assert opts.agents is not None and set(opts.agents) == {"emma", "bob", "alex"}
+    assert opts.agents is not None and set(opts.agents) == {
+        "emma",
+        "bob",
+        "alex",
+        "david",
+        "sarah",
+        "adrian",
+        "iris",
+    }
 
 
 def test_engineer_whitelist_excludes_agent(ws):
@@ -73,6 +81,8 @@ def test_env_isolation_variables(ws, tmp_path):
     assert env["CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS"] == "1"
     assert env["CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"] == "1"
     assert env["CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH"] == "1"
+    assert env["CLAUDE_CODE_EFFORT_LEVEL"] == "medium"
+    assert env["MAX_THINKING_TOKENS"] == "4096"
 
 
 def test_server_credentials_from_settings(ws):
@@ -196,12 +206,17 @@ def test_build_prompt_empty_history_and_files():
 # ---- personas 契约 ----
 
 def test_team_agents_definitions():
-    assert set(TEAM_AGENTS) == {"emma", "bob", "alex"}
+    expected = {"emma", "bob", "alex", "david", "sarah", "adrian", "iris"}
+    assert set(TEAM_AGENTS) == expected
     assert TEAM_AGENTS["emma"].tools == ["Read", "Glob"]
     assert TEAM_AGENTS["bob"].tools == ["Read", "Glob", "Grep"]
     assert set(TEAM_AGENTS["alex"].tools) == {"Read", "Write", "Edit", "Glob", "Grep"}
+    for readonly_agent in ("emma", "bob", "david", "sarah", "adrian", "iris"):
+        tools = set(TEAM_AGENTS[readonly_agent].tools)
+        assert "Write" not in tools and "Edit" not in tools, f"{readonly_agent} 不得拥有写工具"
     for name, d in TEAM_AGENTS.items():
         assert d.description and d.prompt, f"{name} 缺人设"
+        assert "{{SHARED_CONTRACT}}" not in d.prompt, f"{name} 存在未展开的模板占位符"
 
 
 def test_alex_prompt_pins_output_contract():
@@ -210,9 +225,10 @@ def test_alex_prompt_pins_output_contract():
     assert "npm" in ALEX_PROMPT  # 禁令须明说
 
 
-def test_mike_prompt_pins_pipeline():
-    for name in ("emma", "bob", "alex"):
-        assert name in MIKE_PROMPT
+def test_mike_prompt_pins_all_team_members():
+    for name in ("emma", "bob", "alex", "david", "sarah", "adrian", "iris"):
+        assert name in MIKE_PROMPT, f"Mike 提示词未包含成员 {name}"
+    assert "{{SHARED_CONTRACT}}" not in MIKE_PROMPT
 
 
 def test_bugfix_prompt_is_minimal_change_oriented():

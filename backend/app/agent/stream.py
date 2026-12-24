@@ -26,16 +26,34 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 from uuid import uuid4
 
 # 忽略的控制帧（SDK init/status/hook 事件：非内容）
 _IGNORED_CLASSES = frozenset({"SystemMessage", "HookEventMessage"})
 _SUBAGENT_TOOLS = frozenset({"Agent", "Task"})
+# 从流式 input_json_delta 里尽早提取目标字段（如 file_path），写大文件时不必等 25s 完整消息才看到文件名
+_PARTIAL_HINT_RE = re.compile(
+    r'"(?P<key>file_path|path|pattern|subagent_type|url|query)"\s*:\s*"(?P<val>(?:[^"\\]|\\.)*)"'
+)
 
 
 def _new_message_id() -> str:
     return uuid4().hex
+
+
+def _extract_partial_hint(buf: str) -> dict[str, str] | None:
+    m = _PARTIAL_HINT_RE.search(buf)
+    if not m:
+        return None
+    try:
+        val = json.loads(f'"{m.group("val")}"')
+    except (TypeError, ValueError):
+        val = m.group("val")
+    if isinstance(val, str) and val:
+        return {m.group("key"): val}
+    return None
 
 
 def _as_text(value: Any) -> str:
@@ -71,7 +89,8 @@ class StreamAssembler:
     def __init__(self) -> None:
         self._text_msg_ids: dict[int, str] = {}  # 文本块 index -> messageId
         self._message_id: str | None = None  # 最近打开的文本块 id（乱序 stop 兜底）
-        self._open_blocks: dict[int, str] = {}  # index -> "text" | "thinking" | "other"
+        self._open_blocks: dict[int, str] = {}  # index -> "text" | "thinking" | "tool" | "other"
+        self._tool_blocks: dict[int, dict[str, Any]] = {}  # index -> {id, name, buf, hinted}
         self._streamed = False
         self._agent_map: dict[str, str] = {}  # tool_use_id -> subagent_type
 
@@ -104,8 +123,10 @@ class StreamAssembler:
         if etype == "message_start":
             # 新流式 turn：在此（而非 message_stop）重置状态，晚到的上一轮
             # block stop 不会孤儿化。
+            self._text_msg_ids = {}
             self._message_id = _new_message_id()
             self._open_blocks = {}
+            self._tool_blocks = {}
             self._streamed = False
             return []
 
@@ -143,7 +164,23 @@ class StreamAssembler:
                 "agent.text.start",
                 {"message_id": self._open_text(index), "role": "assistant"},
             )]
-        self._open_blocks[index] = "other"  # tool_use 等由完整消息处理
+        if kind == "tool_use":
+            tool_use_id = str(block.get("id") or "")
+            tool_name = str(block.get("name") or "tool")
+            self._open_blocks[index] = "tool"
+            if tool_use_id:
+                self._tool_blocks[index] = {
+                    "id": tool_use_id,
+                    "name": tool_name,
+                    "buf": "",
+                    "hinted": False,
+                }
+                return [(
+                    "tool.streaming.start",
+                    {"tool_use_id": tool_use_id, "tool_name": tool_name},
+                )]
+            return []
+        self._open_blocks[index] = "other"
         return []
 
     def _on_block_delta(self, event: dict) -> list[tuple[str, dict]]:
@@ -179,6 +216,20 @@ class StreamAssembler:
             out.append(("agent.text.delta", {"message_id": message_id, "delta": text}))
             return out
 
+        if delta_type == "input_json_delta" and kind == "tool":
+            tb = self._tool_blocks.get(index)
+            partial = delta.get("partial_json")
+            if tb and not tb["hinted"] and isinstance(partial, str) and partial:
+                tb["buf"] = (tb["buf"] + partial)[:1024]
+                hint = _extract_partial_hint(tb["buf"])
+                if hint:
+                    tb["hinted"] = True
+                    return [(
+                        "tool.streaming.args",
+                        {"tool_use_id": tb["id"], "tool_input": hint},
+                    )]
+            return []
+
         return []
 
     def _on_block_stop(self, event: dict) -> list[tuple[str, dict]]:
@@ -190,6 +241,9 @@ class StreamAssembler:
             return [("agent.text.end", {"message_id": message_id})]
         if kind == "thinking":
             return [("agent.thinking.end", {})]
+        if kind == "tool":
+            self._tool_blocks.pop(index, None)
+            return []
         return []
 
     def _close_open_blocks(self) -> list[tuple[str, dict]]:

@@ -9,6 +9,7 @@ export const router = createRouter({
   history: createWebHashHistory(),
   routes: [
     { path: "/", name: "home", component: Home },
+    { path: "/slides", name: "slides-home", component: Home },
     { path: "/w/:pid", name: "workbench", component: Workbench, props: true },
     { path: "/s/:pid", name: "slides", component: SlidesWorkbench, props: true },
   ],

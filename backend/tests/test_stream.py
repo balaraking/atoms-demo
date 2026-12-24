@@ -285,3 +285,23 @@ def test_two_text_blocks_in_one_api_message_get_distinct_ids():
     assert first and second and first != second
     assert texts[1][1] == first and texts[2][1] == first
     assert texts[4][1] == second
+
+
+def test_tool_use_streams_start_and_early_file_path_hint():
+    """写大文件时在流式 input_json_delta 刚出现 file_path 就发出提示，避免长时间停在'思考中'。"""
+    a = StreamAssembler()
+    out: list[tuple[str, dict]] = []
+    for m in [
+        se("message_start"),
+        se("content_block_start", index=0, content_block={"type": "tool_use", "id": "tu_1", "name": "Write", "input": {}}),
+        se("content_block_delta", index=0, delta={"type": "input_json_delta", "partial_json": '{"file_path": "./index.'}),
+        se("content_block_delta", index=0, delta={"type": "input_json_delta", "partial_json": 'html", "content": "<html>...'}),
+        se("content_block_delta", index=0, delta={"type": "input_json_delta", "partial_json": '</html>"}'}),
+        se("content_block_stop", index=0),
+        se("message_stop"),
+    ]:
+        out += a.process(m)
+    assert evtypes(out) == ["tool.streaming.start", "tool.streaming.args"]
+    assert out[0][1] == {"tool_use_id": "tu_1", "tool_name": "Write"}
+    assert out[1][1] == {"tool_use_id": "tu_1", "tool_input": {"file_path": "./index.html"}}
+

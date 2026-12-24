@@ -26,6 +26,9 @@ class Settings:
     daily_token_budget: int = 20_000_000
     data_dir: Path = Path(_DEFAULT_DATA_DIR)
     semaphore: int = 2
+    # 推理深度与单步思考上限：避免推理模型在首个工具调用前长时间思考导致截断
+    effort: str = "medium"
+    max_thinking_tokens: int = 4096
     # 前端构建产物目录；None = 不托管（开发期由 Vite dev server 提供页面）
     static_dir: Path | None = None
 
@@ -89,6 +92,8 @@ def get_settings() -> Settings:
         # 必须绝对路径：CLI 子进程的 cwd 是 workspace，相对路径会被解析进工作区内部
         data_dir=Path(os.environ.get("ATOMS_DATA_DIR", _DEFAULT_DATA_DIR)).resolve(),
         semaphore=int(os.environ.get("ATOMS_SEMAPHORE", "2")),
+        effort=os.environ.get("ATOMS_EFFORT", "medium").strip() or "medium",
+        max_thinking_tokens=int(os.environ.get("ATOMS_MAX_THINKING_TOKENS", "4096")),
         static_dir=_resolve_static_dir(os.environ.get("ATOMS_STATIC_DIR", "")),
     )
 

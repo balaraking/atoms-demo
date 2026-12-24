@@ -5,7 +5,7 @@ import { projectPath } from "../projectPath";
 import { useByokStore } from "../stores/byok";
 import type { GatewayStatus, Project } from "../types";
 
-export type SidebarNavKey = "home" | "projects" | "templates";
+export type SidebarNavKey = "home" | "projects" | "templates" | "schedules";
 
 defineProps<{
   activeNav: SidebarNavKey;
@@ -157,14 +157,19 @@ function onNavClick(key: SidebarNavKey) {
 
         <button
           type="button"
-          class="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-[14px] text-[#3F3F46] hover:bg-[#EFEFF2] hover:text-[#171717] transition whitespace-nowrap"
-          @click="byok.openModal()"
+          class="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-[14px] transition whitespace-nowrap"
+          :class="
+            activeNav === 'schedules'
+              ? 'bg-[#E9E9EC] text-[#171717] font-medium'
+              : 'text-[#3F3F46] hover:bg-[#EFEFF2] hover:text-[#171717]'
+          "
+          @click="onNavClick('schedules')"
         >
           <svg class="w-[17px] h-[17px] shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
-            <path stroke-linecap="round" stroke-linejoin="round" d="M15 7a4 4 0 11-7.54 1.88L3 13.34V17h3.66l1.34-1.34V14h1.66l1.52-1.52A4 4 0 0115 7z" />
-            <circle cx="15.5" cy="6.5" r="1" fill="currentColor" />
+            <circle cx="12" cy="12" r="9" />
+            <path stroke-linecap="round" stroke-linejoin="round" d="M12 7v5l3.2 2" />
           </svg>
-          <span>API 与 Key</span>
+          <span>定时任务</span>
         </button>
       </nav>
 

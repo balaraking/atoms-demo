@@ -4,24 +4,45 @@ import type { AguiFrame, PreviewError } from "../types";
 
 export interface ChatMessage {
   id: string;
-  agent: string; // mike / emma / bob / alex / ""（未知按 mike）
+  agent: string; // mike / emma / bob / alex / ""（未知按默认角色）
   text: string;
   done: boolean;
   /** 所属轮次（1 起；RUN_STARTED 自增）——聊天分组不能按下标配对（评审 I4） */
   turn: number;
 }
 
-/** 对话时间线的一项：一句说明，或紧随其后的一组操作（工具调用/子代理阶段） */
-export interface ActivityItem {
-  key: number;
+export interface ReasoningBlock {
+  id: string;
   turn: number;
-  kind: "text" | "steps";
-  /** kind === "text"：对应的 ChatMessage.id */
-  messageId?: string;
-  /** kind === "steps"：TerminalEvent.key 列表（保持发生顺序） */
-  eventKeys: number[];
-  epochMs: number | null;
+  text: string;
+  done: boolean;
+  startedMs: number | null;
+  endedMs: number | null;
 }
+
+/** 对话时间线的一项：一段思考、一句说明，或紧随其后的一组操作（工具调用/子代理阶段） */
+export type ActivityItem =
+  | {
+      key: number;
+      turn: number;
+      kind: "text";
+      messageId: string;
+      epochMs: number | null;
+    }
+  | {
+      key: number;
+      turn: number;
+      kind: "steps";
+      eventKeys: number[];
+      epochMs: number | null;
+    }
+  | {
+      key: number;
+      turn: number;
+      kind: "reasoning";
+      reasoningId: string;
+      epochMs: number | null;
+    };
 
 /** 这批帧里是否有"真的开跑"的 RUN_STARTED（预检拒绝只有单帧 RUN_ERROR，不会落库） */
 export function didTurnStart(frames: AguiFrame[]): boolean {
@@ -34,6 +55,7 @@ export interface TerminalEvent {
   agent?: string;
   label: string;
   detail?: string;
+  tone?: "normal" | "muted" | "error";
   toolCallId?: string;
   /** 原始工具名（Write / Read / …）：时间线据此显示"写入文件 / 读取文件" */
   toolName?: string;
@@ -73,6 +95,31 @@ function now(): string {
 /** 终端里工具结果的显示上限（"File created successfully at: …" 之类很长） */
 const TOOL_RESULT_DETAIL_MAX = 120;
 
+/** 从工具入参 JSON 中提取最有信息量的目标字段（如 file_path） */
+function extractToolDetail(raw: unknown): string {
+  if (typeof raw !== "string" || !raw.trim()) return "";
+  try {
+    const input = JSON.parse(raw);
+    if (!input || typeof input !== "object") return "";
+    const preferred = ["file_path", "path", "pattern", "subagent_type", "url", "query"];
+    for (const k of preferred) {
+      const v = (input as Record<string, unknown>)[k];
+      if (typeof v === "string" && v.trim()) {
+        return v.trim().slice(0, TOOL_RESULT_DETAIL_MAX);
+      }
+    }
+    const first = Object.values(input as Record<string, unknown>).find(
+      (v) => typeof v === "string" && v.trim().length > 0 && v.length < 200,
+    );
+    if (typeof first === "string") {
+      return first.trim().slice(0, TOOL_RESULT_DETAIL_MAX);
+    }
+  } catch {
+    /* 非完整 JSON 增量：忽略 */
+  }
+  return "";
+}
+
 /** 计费当量（与后端 db.tokens_of 同口径）：input×1 + output×5 + cache-read×0.1 + cache-creation×1.25 */
 function tokensOf(usage: Record<string, any> | null | undefined): number | null {
   if (!usage || typeof usage !== "object") return null;
@@ -101,8 +148,10 @@ export const useAguiStore = defineStore("agui", {
   state: () => ({
     messages: [] as ChatMessage[],
     terminalEvents: [] as TerminalEvent[],
-    /** 单一时间线：按发生顺序交错"说了什么"与"做了什么" */
+    /** 单一时间线：按发生顺序交错"思考""说了什么"与"做了什么" */
     activity: [] as ActivityItem[],
+    /** 分段思考记录：每次思考独立保存并按轮次/顺序挂入时间线 */
+    reasonings: [] as ReasoningBlock[],
     reasoningText: "",
     reasoningActive: false,
     filesChanged: [] as string[],
@@ -127,6 +176,7 @@ export const useAguiStore = defineStore("agui", {
       this.messages = [];
       this.terminalEvents = [];
       this.activity = [];
+      this.reasonings = [];
       this.reasoningText = "";
       this.reasoningActive = false;
       this.filesChanged = [];
@@ -172,6 +222,65 @@ export const useAguiStore = defineStore("agui", {
       const epochMs = typeof frame?.timestamp === "number" ? frame.timestamp : null;
       this.activity.push({ key: ++this._seq, turn: this.turnCount, kind: "text", messageId, epochMs });
     },
+    _openReasoning(frame?: AguiFrame): ReasoningBlock {
+      const epochMs = typeof frame?.timestamp === "number" ? frame.timestamp : null;
+      const rawId = typeof frame?.messageId === "string" && frame.messageId ? frame.messageId : "";
+      if (rawId) {
+        const existing = this.reasonings.find((r) => r.id === rawId);
+        if (existing) {
+          return existing;
+        }
+      }
+      const last = this.reasonings[this.reasonings.length - 1];
+      if (last && !last.done && last.turn === this.turnCount && !rawId) {
+        return last;
+      }
+      const id = rawId || `r-${++this._seq}`;
+      const block: ReasoningBlock = {
+        id,
+        turn: this.turnCount,
+        text: "",
+        done: false,
+        startedMs: epochMs,
+        endedMs: null,
+      };
+      this.reasonings.push(block);
+      this.activity.push({
+        key: ++this._seq,
+        turn: this.turnCount,
+        kind: "reasoning",
+        reasoningId: id,
+        epochMs,
+      });
+      return block;
+    },
+    _closeOpenReasoning(frame?: AguiFrame) {
+      const epochMs = typeof frame?.timestamp === "number" ? frame.timestamp : null;
+      for (let i = this.reasonings.length - 1; i >= 0; i--) {
+        const r = this.reasonings[i];
+        if (!r.done) {
+          r.done = true;
+          if (r.endedMs === null) r.endedMs = epochMs;
+        }
+      }
+      this.reasoningActive = false;
+    },
+    _settleTurnInFlight(failed: boolean, frame?: AguiFrame) {
+      this._closeOpenReasoning(frame);
+      for (const m of this.messages) {
+        if (m.turn === this.turnCount && !m.done) {
+          m.done = true;
+        }
+      }
+      for (const ev of this.terminalEvents) {
+        if (ev.turn === this.turnCount && ev.kind === "tool" && ev.status === "running") {
+          ev.status = failed ? "error" : "ok";
+          if (failed) {
+            ev.tone = "error";
+          }
+        }
+      }
+    },
     /** 预览错误上报（PreviewPane 调用；runActive 期间静音不收集） */
     reportPreviewError(err: PreviewError) {
       if (!this.collectErrors) return;
@@ -188,6 +297,7 @@ export const useAguiStore = defineStore("agui", {
       this.turnStats = null;
       this.lastRunError = null;
       this.reasoningText = "";
+      this.reasoningActive = false;
     },
     dispatch(frame: AguiFrame) {
       const term = (e: TermInput): void => {
@@ -209,6 +319,7 @@ export const useAguiStore = defineStore("agui", {
         }
         case "RUN_FINISHED": {
           this.runActive = false;
+          this._settleTurnInFlight(false, frame);
           const r = frame.result || {};
           this.turnStats = {
             durationMs: r.duration_ms ?? null,
@@ -229,11 +340,13 @@ export const useAguiStore = defineStore("agui", {
         }
         case "RUN_ERROR": {
           this.runActive = false;
+          this._settleTurnInFlight(true, frame);
           this.lastRunError = frame.message || "执行失败";
           term({ kind: "error", label: `✗ ${frame.message || "执行失败"}`, tone: "error" });
           break;
         }
         case "TEXT_MESSAGE_START": {
+          this._closeOpenReasoning(frame);
           // 同一 messageId 的重复 START（旧后端数据的空文本块）不得多出一条空消息
           if (this.messages.some((m) => m.id === frame.messageId)) {
             break;
@@ -249,6 +362,7 @@ export const useAguiStore = defineStore("agui", {
           break;
         }
         case "TEXT_MESSAGE_CONTENT": {
+          this._closeOpenReasoning(frame);
           // 服务端会合成 START；若流里缺失（重连/乱序），懒建消息而不是丢字
           let msg = this.messages.find((m) => m.id === frame.messageId);
           if (!msg) {
@@ -272,28 +386,52 @@ export const useAguiStore = defineStore("agui", {
         }
         case "REASONING_START":
         case "REASONING_MESSAGE_START": {
+          const isNew =
+            !frame.messageId || !this.reasonings.some((r) => r.id === frame.messageId);
+          if (isNew && this.reasoningText && !this.reasoningText.endsWith("\n")) {
+            this.reasoningText += "\n\n";
+          }
+          this._openReasoning(frame);
           this.reasoningActive = true;
           break;
         }
         case "REASONING_MESSAGE_CONTENT": {
-          this.reasoningText += frame.delta || "";
+          const delta = typeof frame.delta === "string" ? frame.delta : "";
+          if (!delta) break;
+          const block = this._openReasoning(frame);
+          block.text += delta;
+          this.reasoningText += delta;
+          this.reasoningActive = true;
           break;
         }
         case "REASONING_MESSAGE_END":
         case "REASONING_END": {
-          this.reasoningActive = false;
+          const rawId = typeof frame.messageId === "string" ? frame.messageId : "";
+          const epochMs = typeof frame.timestamp === "number" ? frame.timestamp : null;
+          if (rawId) {
+            const block = this.reasonings.find((r) => r.id === rawId);
+            if (block) {
+              block.done = true;
+              if (block.endedMs === null) block.endedMs = epochMs;
+            }
+          } else {
+            this._closeOpenReasoning(frame);
+          }
+          this.reasoningActive = this.reasonings.some((r) => r.turn === this.turnCount && !r.done);
           break;
         }
         case "TOOL_CALL_START": {
-          let detail = "";
-          try {
-            const input = JSON.parse(frame.delta || "{}");
-            if (typeof input === "object" && input) {
-              const first: any = Object.values(input)[0];
-              if (typeof first === "string" && first.length < 200) detail = first;
+          this._closeOpenReasoning(frame);
+          const detail = extractToolDetail(frame.delta);
+          // 流式提前发出的 TOOL_CALL_START 与完整快照去重
+          if (frame.toolCallId) {
+            const existing = [...this.terminalEvents]
+              .reverse()
+              .find((e) => e.kind === "tool" && e.toolCallId === frame.toolCallId);
+            if (existing) {
+              if (detail && !existing.detail) existing.detail = detail;
+              break;
             }
-          } catch {
-            /* ignore */
           }
           term({
             kind: "tool",
@@ -309,33 +447,13 @@ export const useAguiStore = defineStore("agui", {
         }
         case "TOOL_CALL_ARGS": {
           // 编码器把 tool_input JSON 放在 ARGS 帧的 delta 里（评审 I8）——
-          // 取首选字符串字段填进对应的终端行，Terminal 才看得到文件路径
+          // 取首选字符串字段填进对应的终端行，Terminal 与时间线才看得到文件路径
           const ev = [...this.terminalEvents]
             .reverse()
             .find((e) => e.kind === "tool" && e.toolCallId === frame.toolCallId);
-          if (ev && typeof frame.delta === "string") {
-            try {
-              const input = JSON.parse(frame.delta);
-              if (input && typeof input === "object") {
-                const preferred = ["file_path", "path", "pattern", "url", "query"];
-                let picked = "";
-                for (const k of preferred) {
-                  if (typeof input[k] === "string" && input[k]) {
-                    picked = input[k];
-                    break;
-                  }
-                }
-                if (!picked) {
-                  const first = Object.values(input).find(
-                    (v) => typeof v === "string" && (v as string).length < 200,
-                  );
-                  if (typeof first === "string") picked = first;
-                }
-                if (picked) ev.detail = picked.slice(0, TOOL_RESULT_DETAIL_MAX);
-              }
-            } catch {
-              /* 非 JSON 增量：忽略 */
-            }
+          if (ev) {
+            const picked = extractToolDetail(frame.delta);
+            if (picked) ev.detail = picked;
           }
           break;
         }
@@ -362,6 +480,7 @@ export const useAguiStore = defineStore("agui", {
           break;
         }
         case "SUBAGENT_STARTED": {
+          this._closeOpenReasoning(frame);
           if (frame.subagentRunId && frame.name) {
             this._subagents[frame.subagentRunId] = frame.name;
           }

@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { ref } from "vue";
+import { computed, ref } from "vue";
 
+import { renderMarkdown } from "../markdown";
 import AgentBadge from "./AgentBadge.vue";
 
 const props = defineProps<{
@@ -8,9 +9,13 @@ const props = defineProps<{
   agent?: string;
   text: string;
   streaming?: boolean;
+  /** 由外层轮次容器统一渲染角色头时设为 true，避免重复出现多个 Alex 头 */
+  hideHeader?: boolean;
 }>();
 
 const copied = ref(false);
+
+const renderedHtml = computed(() => (props.role === "assistant" ? renderMarkdown(props.text) : ""));
 
 async function copyText() {
   try {
@@ -49,13 +54,18 @@ async function copyText() {
     </div>
   </div>
 
-  <!-- Assistant Message: clean left-aligned editorial prose with Agent header -->
+  <!-- Assistant Message: clean left-aligned editorial Markdown prose -->
   <div v-else class="group flex flex-col items-start gap-2">
-    <AgentBadge :agent="agent || 'alex'" />
+    <AgentBadge v-if="!hideHeader" :agent="agent || 'alex'" />
 
-    <div class="pl-8 w-full min-w-0">
-      <div class="text-[14px] leading-[1.7] text-[#171717] whitespace-pre-wrap break-words">
-        {{ text }}<span v-if="streaming" class="inline-block w-1.5 h-4 align-text-bottom bg-[#2563EB] animate-pulse ml-0.5 rounded-xs"></span>
+    <div class="w-full min-w-0" :class="hideHeader ? '' : 'pl-8'">
+      <div class="atoms-md">
+        <!-- renderMarkdown 先整体转义 HTML 再做受控子集替换 -->
+        <div v-html="renderedHtml"></div>
+        <span
+          v-if="streaming"
+          class="inline-block w-1.5 h-4 align-text-bottom bg-[#2563EB] animate-pulse mt-0.5 rounded-xs"
+        ></span>
       </div>
 
       <div class="mt-1.5 flex items-center gap-2 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition">

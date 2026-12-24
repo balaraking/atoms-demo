@@ -214,3 +214,20 @@ def test_stage_done_carries_name_extra():
     assert frame["type"] == "SUBAGENT_FINISHED"
     assert frame["name"] == "alex"
     valid(frame)  # 附加属性不影响协议模型校验
+
+
+def test_tool_streaming_then_tool_started_does_not_duplicate_start():
+    e = enc()
+    f1 = e.encode("tool.streaming.start", {"tool_use_id": "tu1", "tool_name": "Write"})
+    f2 = e.encode("tool.streaming.args", {"tool_use_id": "tu1", "tool_input": {"file_path": "index.html"}})
+    f3 = e.encode("tool.started", {"tool_use_id": "tu1", "tool_name": "Write", "tool_input": {"file_path": "index.html", "content": "<html/>"}})
+    all_frames = f1 + f2 + f3
+    assert [f["type"] for f in all_frames] == [
+        "TOOL_CALL_START",
+        "TOOL_CALL_ARGS",
+        "TOOL_CALL_ARGS",
+        "TOOL_CALL_END",
+    ]
+    for f in all_frames:
+        valid(f)
+

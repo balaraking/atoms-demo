@@ -205,14 +205,22 @@ describe("activity timeline", () => {
     s.dispatch(frame("TOOL_CALL_START", { toolCallId: "t2", toolCallName: "Write", timestamp: T0 + 30 }));
     s.dispatch(frame("TOOL_CALL_START", { toolCallId: "t3", toolCallName: "Write", timestamp: T0 + 31 }));
 
+    const byKey = new Map(s.terminalEvents.map((e) => [e.key, e]));
     expect(
-      s.activity.map((a) => (a.kind === "text" ? `text:${a.messageId}` : `steps:${a.eventKeys.join(",")}`)),
-    ).toEqual(["text:m1", "steps:1", "text:m2", "steps:4,5"]);
-    // 「文件更新」与 Write 卡片重复：留在运行日志里，但不进时间线
+      s.activity.map((a) =>
+        a.kind === "text"
+          ? `text:${a.messageId}`
+          : a.kind === "steps"
+            ? `steps:${a.eventKeys.map((k) => byKey.get(k)?.toolCallId).join(",")}`
+            : `reasoning:${a.reasoningId}`,
+      ),
+    ).toEqual(["text:m1", "steps:t1", "text:m2", "steps:t2,t3"]);
+    // 「文件更新」与工具结果不进时间线，只进运行日志
     expect(s.terminalEvents.map((e) => [e.kind, e.inTimeline])).toEqual([
       ["run", false],
       ["tool", true],
       ["tool", false],
+      ["tool_result", false],
       ["tool", true],
       ["tool", true],
     ]);
@@ -243,6 +251,23 @@ describe("activity timeline", () => {
     expect(s.activity).toHaveLength(1);
   });
 
+  it("重复的 TOOL_CALL_START（同 toolCallId）去重，思考块按段挂入时间线并在正文/工具开始时自动闭合", () => {
+    const s = useAguiStore();
+    s.dispatch(frame("RUN_STARTED", { timestamp: T0 }));
+    s.dispatch(frame("REASONING_START", { messageId: "r1", timestamp: T0 + 1 }));
+    s.dispatch(frame("REASONING_MESSAGE_START", { messageId: "r1", timestamp: T0 + 1 }));
+    s.dispatch(frame("REASONING_MESSAGE_CONTENT", { messageId: "r1", delta: "先写入口", timestamp: T0 + 2 }));
+    expect(s.reasoningActive).toBe(true);
+    s.dispatch(frame("TOOL_CALL_START", { toolCallId: "t1", toolCallName: "Write", timestamp: T0 + 5 }));
+    s.dispatch(frame("TOOL_CALL_START", { toolCallId: "t1", toolCallName: "Write", timestamp: T0 + 6 }));
+    s.dispatch(frame("TOOL_CALL_ARGS", { toolCallId: "t1", delta: JSON.stringify({ file_path: "index.html" }) }));
+    expect(s.reasoningActive).toBe(false);
+    expect(s.reasonings).toHaveLength(1);
+    expect(s.reasonings[0].done).toBe(true);
+    expect(s.terminalEvents.filter((e) => e.toolCallId === "t1")).toHaveLength(1);
+    expect(s.activity.map((a) => a.kind)).toEqual(["reasoning", "steps"]);
+  });
+
   it("时间线按轮次归属；reset 清空", () => {
     const s = useAguiStore();
     s.dispatch(frame("RUN_STARTED"));
@@ -256,5 +281,6 @@ describe("activity timeline", () => {
     ]);
     s.reset();
     expect(s.activity).toEqual([]);
+    expect(s.reasonings).toEqual([]);
   });
 });

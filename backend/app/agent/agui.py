@@ -89,6 +89,7 @@ class AguiEncoder:
         self.last_message_id: str | None = None
         self.reasoning_message_id: str | None = None
         self._active_text_ids: set[str] = set()
+        self._started_tool_ids: set[str] = set()
         self._subagent_run_ids: dict[str, str] = {}
 
     def encode(self, semantic_type: str, payload: dict[str, Any]) -> list[dict]:
@@ -213,8 +214,11 @@ class AguiEncoder:
 
     # ---- 工具调用 ----
 
-    def _on_tool_started(self, payload: dict[str, Any]) -> list[dict]:
+    def _on_tool_streaming_start(self, payload: dict[str, Any]) -> list[dict]:
         tool_call_id = str(payload.get("tool_use_id") or new_id())
+        if tool_call_id in self._started_tool_ids:
+            return []
+        self._started_tool_ids.add(tool_call_id)
         tool_name = str(payload.get("tool_name") or "tool")
         start = _frame(
             TOOL_CALL_START,
@@ -225,11 +229,37 @@ class AguiEncoder:
             start["parentMessageId"] = self.last_message_id
         if "agent" in payload:
             start["agent"] = payload["agent"]
+        return [start]
+
+    def _on_tool_streaming_args(self, payload: dict[str, Any]) -> list[dict]:
+        tool_call_id = str(payload.get("tool_use_id") or "")
+        if not tool_call_id:
+            return []
         return [
-            start,
             _frame(TOOL_CALL_ARGS, toolCallId=tool_call_id, delta=_as_json(payload.get("tool_input"))),
-            _frame(TOOL_CALL_END, toolCallId=tool_call_id),
         ]
+
+    def _on_tool_started(self, payload: dict[str, Any]) -> list[dict]:
+        tool_call_id = str(payload.get("tool_use_id") or new_id())
+        tool_name = str(payload.get("tool_name") or "tool")
+        frames: list[dict] = []
+        if tool_call_id not in self._started_tool_ids:
+            self._started_tool_ids.add(tool_call_id)
+            start = _frame(
+                TOOL_CALL_START,
+                toolCallId=tool_call_id,
+                toolCallName=tool_name,
+            )
+            if self.last_message_id:
+                start["parentMessageId"] = self.last_message_id
+            if "agent" in payload:
+                start["agent"] = payload["agent"]
+            frames.append(start)
+        frames.append(
+            _frame(TOOL_CALL_ARGS, toolCallId=tool_call_id, delta=_as_json(payload.get("tool_input")))
+        )
+        frames.append(_frame(TOOL_CALL_END, toolCallId=tool_call_id))
+        return frames
 
     def _on_tool_completed(self, payload: dict[str, Any]) -> list[dict]:
         tool_call_id = str(payload.get("tool_use_id") or new_id())

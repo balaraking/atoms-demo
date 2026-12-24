@@ -64,10 +64,14 @@ def build_options(
         "CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS": "1",
         "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1",
         "CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH": "1",
+        # 控制单步推理深度，促使模型边做边说而非在首个工具调用前过度思考
+        "CLAUDE_CODE_EFFORT_LEVEL": settings.effort,
         # 只进子进程 env，绝不落库/进事件流
         "ANTHROPIC_AUTH_TOKEN": cred_token,
         "ANTHROPIC_BASE_URL": cred_base,
     }
+    if settings.max_thinking_tokens > 0:
+        env["MAX_THINKING_TOKENS"] = str(settings.max_thinking_tokens)
 
     allowed_tools = list(_BASE_TOOLS)
     agents: dict | None = None
@@ -98,6 +102,8 @@ def build_options(
         "system_prompt": system_prompt,
         "setting_sources": [],
         "max_turns": settings.max_turns,
+        "effort": settings.effort,
+        "max_thinking_tokens": settings.max_thinking_tokens if settings.max_thinking_tokens > 0 else None,
         "include_partial_messages": True,
         "forward_subagent_text": True,
         "include_hook_events": True,

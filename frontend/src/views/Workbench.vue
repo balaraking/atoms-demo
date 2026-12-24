@@ -147,6 +147,8 @@ function fmtDuration(ms: number | null): string {
           <button
             type="button"
             role="tab"
+            aria-label="预览"
+            title="预览"
             :aria-selected="tab === 'preview'"
             class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[13px] transition whitespace-nowrap"
             :class="
@@ -166,6 +168,8 @@ function fmtDuration(ms: number | null): string {
           <button
             type="button"
             role="tab"
+            aria-label="代码"
+            title="代码"
             :aria-selected="tab === 'editor'"
             class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[13px] transition whitespace-nowrap"
             :class="
@@ -184,6 +188,8 @@ function fmtDuration(ms: number | null): string {
           <button
             type="button"
             role="tab"
+            aria-label="终端"
+            title="终端"
             :aria-selected="tab === 'terminal'"
             class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[13px] transition whitespace-nowrap"
             :class="
@@ -204,6 +210,8 @@ function fmtDuration(ms: number | null): string {
           <button
             type="button"
             role="tab"
+            aria-label="版本"
+            title="版本"
             :aria-selected="tab === 'versions'"
             class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[13px] transition whitespace-nowrap"
             :class="

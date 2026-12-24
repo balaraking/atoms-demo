@@ -74,6 +74,64 @@ def test_project_detail_404(client):
     assert client.get("/api/projects/nope123").status_code == 404
 
 
+def test_project_favorite_persists_in_db(client):
+    p = make_project(client, "收藏测试项目")
+    assert p["favorited"] is False
+
+    r_on = client.patch(f"/api/projects/{p['id']}/favorite", json={"favorited": True})
+    assert r_on.status_code == 200
+    assert r_on.json()["favorited"] is True
+
+    # 列表与详情均从数据库读出已收藏状态
+    listed = next(row for row in client.get("/api/projects").json() if row["id"] == p["id"])
+    assert listed["favorited"] is True
+    detail = client.get(f"/api/projects/{p['id']}").json()
+    assert detail["project"]["favorited"] is True
+
+    r_off = client.patch(f"/api/projects/{p['id']}/favorite", json={"favorited": False})
+    assert r_off.status_code == 200
+    assert r_off.json()["favorited"] is False
+    listed_after = next(row for row in client.get("/api/projects").json() if row["id"] == p["id"])
+    assert listed_after["favorited"] is False
+
+
+def test_project_favorite_404(client):
+    r = client.patch("/api/projects/nope123/favorite", json={"favorited": True})
+    assert r.status_code == 404
+
+
+def test_init_migrates_legacy_projects_table_without_favorited(tmp_path, monkeypatch):
+    monkeypatch.setenv("ATOMS_DATA_DIR", str(tmp_path / "legacy"))
+    get_settings.cache_clear()
+    get_settings().ensure_dirs()
+    conn = db.get_conn()
+    conn.execute(
+        """
+        CREATE TABLE projects(
+          id TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          mode TEXT NOT NULL DEFAULT 'engineer',
+          model TEXT,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        "INSERT INTO projects(id, name, mode, model, created_at, updated_at)"
+        " VALUES ('legacy000001', '旧项目', 'engineer', NULL, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')"
+    )
+    conn.commit()
+    conn.close()
+
+    db.init()
+    conn = db.get_conn()
+    row = conn.execute("SELECT favorited FROM projects WHERE id = 'legacy000001'").fetchone()
+    conn.close()
+    assert row["favorited"] == 0
+    get_settings.cache_clear()
+
+
 # ---- 文件读写与牢笼 ----
 
 def test_read_file_content(client):

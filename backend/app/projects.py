@@ -12,7 +12,7 @@ from . import db, runs, versions
 from .config import get_settings
 from .db import get_conn
 from .files import list_workspace_files
-from .schemas import ProjectCreate
+from .schemas import ProjectCreate, ProjectFavoriteUpdate
 
 router = APIRouter(prefix="/api", tags=["projects"])
 
@@ -30,6 +30,7 @@ def _project_dict(row) -> dict:
         "name": row["name"],
         "mode": row["mode"],
         "model": row["model"],
+        "favorited": bool(row["favorited"]),
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
     }
@@ -68,8 +69,24 @@ def create_project(body: ProjectCreate):
     get_settings().workspace_of(pid).mkdir(parents=True, exist_ok=True)
     return {
         "id": pid, "name": name, "mode": body.mode, "model": body.model,
-        "created_at": now, "updated_at": now,
+        "favorited": False, "created_at": now, "updated_at": now,
     }
+
+
+@router.patch("/projects/{pid}/favorite")
+def update_project_favorite(pid: str, body: ProjectFavoriteUpdate):
+    conn = get_conn()
+    try:
+        _project_row(conn, pid)
+        conn.execute(
+            "UPDATE projects SET favorited = ? WHERE id = ?",
+            (1 if body.favorited else 0, pid),
+        )
+        conn.commit()
+        row = _project_row(conn, pid)
+    finally:
+        conn.close()
+    return _project_dict(row)
 
 
 @router.get("/projects/{pid}")

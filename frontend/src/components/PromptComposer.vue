@@ -1,31 +1,25 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 
-import { ApiError, createProject, type BudgetInfo } from "../api";
+import { ApiError, createProject } from "../api";
+import type { AgentProfile } from "../data/agents";
 import { STARTER_CHIPS, type StarterChip } from "../data/templates";
+import { applyMention, filterMentionAgents, findActiveMention, type ActiveMention } from "../mentions";
 import { projectPath } from "../projectPath";
-import {
-  SLIDES_PLACEHOLDER,
-  SLIDE_STYLES,
-  VIDEO_NOTICE,
-  buildSlidesFirstMessage,
-  type SlideStyleId,
-} from "../slides/home";
+import { VIDEO_NOTICE } from "../slides/home";
 import { useByokStore } from "../stores/byok";
 import { usePendingStore } from "../stores/pending";
-import type { GatewayStatus, Mode } from "../types";
+import type { Mode } from "../types";
+import MentionPicker from "./MentionPicker.vue";
 
 const props = defineProps<{
   models: string[];
-  gateway: GatewayStatus | null;
-  budget: BudgetInfo | null;
 }>();
 
 const emit = defineEmits<{
   created: [];
-  /** 首页是否处于幻灯片状态（每次变化时发出，首页据此切换标题） */
-  slides: [active: boolean];
+  openSlides: [];
 }>();
 
 const router = useRouter();
@@ -38,19 +32,87 @@ const showNameRow = ref(false);
 const mode = ref<Mode>("engineer");
 const model = ref("");
 const modeMenuOpen = ref(false);
-const subBarDismissed = ref(false);
 const submitting = ref(false);
 const error = ref("");
 const textareaEl = ref<HTMLTextAreaElement | null>(null);
 const modeMenuEl = ref<HTMLElement | null>(null);
-const slidesActive = ref(false);
-const slidesStyle = ref<SlideStyleId | null>(null);
 const notice = ref("");
+const activeMention = ref<ActiveMention | null>(null);
+const mentionIndex = ref(0);
 let noticeTimer: ReturnType<typeof setTimeout> | null = null;
 
-const NOTICE_MS = 3000;
+const mentionEnabled = computed(() => mode.value === "team");
+const mentionCandidates = computed(() =>
+  activeMention.value ? filterMentionAgents(activeMention.value.query) : [],
+);
+const mentionOpen = computed(() => mentionEnabled.value && activeMention.value !== null);
 
-watch(slidesActive, (active) => emit("slides", active));
+function syncMention() {
+  if (!mentionEnabled.value) {
+    activeMention.value = null;
+    return;
+  }
+  const el = textareaEl.value;
+  const caret = el?.selectionStart ?? prompt.value.length;
+  const found = findActiveMention(prompt.value, caret);
+  const queryChanged = found?.query !== activeMention.value?.query;
+  activeMention.value = found;
+  if (queryChanged || !found) {
+    mentionIndex.value = 0;
+  }
+}
+
+function onPromptKeyup(e: KeyboardEvent) {
+  if (["ArrowDown", "ArrowUp", "Enter", "Tab", "Escape"].includes(e.key)) return;
+  syncMention();
+}
+
+function selectMention(agent: AgentProfile) {
+  if (!activeMention.value) return;
+  const res = applyMention(prompt.value, activeMention.value, agent.id);
+  prompt.value = res.text;
+  activeMention.value = null;
+  mentionIndex.value = 0;
+  nextTick(() => {
+    const el = textareaEl.value;
+    if (el) {
+      el.focus();
+      el.setSelectionRange(res.caret, res.caret);
+    }
+  });
+}
+
+function onPromptKeydown(e: KeyboardEvent) {
+  if (mentionOpen.value) {
+    const count = mentionCandidates.value.length;
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      if (count > 0) mentionIndex.value = (mentionIndex.value + 1) % count;
+      return;
+    }
+    if (e.key === "ArrowUp") {
+      e.preventDefault();
+      if (count > 0) mentionIndex.value = (mentionIndex.value - 1 + count) % count;
+      return;
+    }
+    if ((e.key === "Enter" || e.key === "Tab") && count > 0) {
+      e.preventDefault();
+      selectMention(mentionCandidates.value[mentionIndex.value]);
+      return;
+    }
+    if (e.key === "Escape") {
+      e.preventDefault();
+      activeMention.value = null;
+      return;
+    }
+  }
+  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+    e.preventDefault();
+    submit();
+  }
+}
+
+const NOTICE_MS = 3000;
 
 watch(
   () => props.models,
@@ -68,42 +130,16 @@ const effectiveModelLabel = computed(() => {
   return "默认模型";
 });
 
-const needsApiAttention = computed(() => {
-  if (byok.configured) return false;
-  if (props.budget?.exhausted) return true;
-  if (props.gateway && !props.gateway.reachable) return true;
-  return false;
-});
-
-const subBarText = computed(() => {
-  if (byok.configured) {
-    const modelSuffix = byok.config?.model ? ` · ${byok.config.model}` : "";
-    return `已连接自定义 API · ${byok.hostLabel}${modelSuffix}`;
-  }
-  if (props.budget?.exhausted) {
-    return "今日默认额度已用完，请配置你自己的 API 与 Key 继续构建";
-  }
-  if (props.gateway && !props.gateway.reachable) {
-    return props.gateway.configured
-      ? `默认网关暂不可达，请配置你的 API 与 Key`
-      : "配置你的 API 地址与 Key，无需登录即可开始构建";
-  }
-  return "配置你的 API 网关与 Key（支持 Anthropic 兼容协议）";
-});
-
 function setPromptText(text: string, targetMode?: Mode) {
   prompt.value = text;
   if (targetMode) mode.value = targetMode;
-  slidesActive.value = false;
   error.value = "";
   textareaEl.value?.focus();
 }
 
 function applyChip(chip: StarterChip) {
   if (chip.icon === "slides") {
-    slidesActive.value = !slidesActive.value;
-    error.value = "";
-    textareaEl.value?.focus();
+    emit("openSlides");
     return;
   }
   if (chip.icon === "video") {
@@ -117,13 +153,10 @@ function applyChip(chip: StarterChip) {
   setPromptText(chip.prompt, chip.mode);
 }
 
-function toggleSlidesStyle(id: SlideStyleId) {
-  slidesStyle.value = slidesStyle.value === id ? null : id;
-}
-
 function selectMode(nextMode: Mode) {
   mode.value = nextMode;
   modeMenuOpen.value = false;
+  activeMention.value = null;
 }
 
 function onDocClick(ev: MouseEvent) {
@@ -144,17 +177,13 @@ async function submit() {
   submitting.value = true;
   error.value = "";
   try {
-    const isSlides = slidesActive.value;
     const selectedModel = byok.configured && byok.config?.model ? byok.config.model : model.value || null;
     const project = await createProject({
       name: projectName.value.trim() || message.slice(0, 20),
-      mode: isSlides ? "slides" : mode.value,
+      mode: mode.value,
       model: selectedModel,
     });
-    pending.set(
-      project.id,
-      isSlides ? buildSlidesFirstMessage(message, slidesStyle.value) : message,
-    );
+    pending.set(project.id, message);
     emit("created");
     router.push(projectPath(project));
   } catch (e) {
@@ -177,6 +206,15 @@ defineExpose({
       class="relative z-10 rounded-[22px] bg-white border border-[#E6E6EA] shadow-[0_4px_24px_rgba(0,0,0,0.03)] focus-within:border-[#CFCFD8] focus-within:shadow-[0_8px_32px_rgba(0,0,0,0.05)] transition"
       @submit.prevent="submit"
     >
+      <div v-if="mentionOpen" class="absolute left-3 right-3 top-full mt-2 z-40">
+        <MentionPicker
+          :agents="mentionCandidates"
+          :active-index="mentionIndex"
+          @hover="mentionIndex = $event"
+          @select="selectMention"
+        />
+      </div>
+
       <div class="px-5 pt-4 pb-2">
         <textarea
           ref="textareaEl"
@@ -185,13 +223,15 @@ defineExpose({
           aria-label="输入应用构建想法"
           class="w-full resize-none bg-transparent text-[15px] leading-[1.6] text-[#171717] placeholder:text-[#9CA3AF] focus:outline-none min-h-[86px]"
           :placeholder="
-            slidesActive
-              ? SLIDES_PLACEHOLDER
-              : mode === 'team'
-                ? '请智能体团队协作构建一个 Web 应用。'
-                : '请Alex构建一个Web应用。'
+            mode === 'team'
+              ? '告诉 Mike 你的目标，或输入 @ 指定团队成员（如 @iris 调研竞品、@emma 梳理 PRD）。'
+              : '请Alex构建一个Web应用。'
           "
-          @keydown.enter.exact.prevent="submit"
+          @input="syncMention"
+          @click="syncMention"
+          @keyup="onPromptKeyup"
+          @blur="activeMention = null"
+          @keydown="onPromptKeydown"
         />
 
         <!-- Optional Project Name Inline Row -->
@@ -266,8 +306,8 @@ defineExpose({
             <span class="truncate">{{ effectiveModelLabel }}</span>
           </button>
 
-          <!-- Mode Dropdown (mirrors 构建 v)；幻灯片状态固定为幻灯片模式，不显示 -->
-          <div v-if="!slidesActive" ref="modeMenuEl" class="relative">
+          <!-- Mode Dropdown (mirrors 构建 v) -->
+          <div ref="modeMenuEl" class="relative">
             <button
               type="button"
               aria-haspopup="menu"
@@ -318,7 +358,7 @@ defineExpose({
               >
                 <div>
                   <div class="text-[13px] font-semibold text-[#171717]">团队构建 · Team</div>
-                  <div class="text-[12px] text-[#71717A] mt-0.5">Mike / Emma / Bob / Alex 协作</div>
+                  <div class="text-[12px] text-[#71717A] mt-0.5">Mike 统筹 8 位专家协作（支持 @ 选人）</div>
                 </div>
                 <svg
                   v-if="mode === 'team'"
@@ -376,78 +416,6 @@ defineExpose({
       </div>
     </form>
 
-    <!-- Connected Sub-Bar directly under Composer (mirrors "将你的工具连接到 Atoms") -->
-    <div
-      v-if="!subBarDismissed"
-      class="mx-auto max-w-[710px] -mt-[1px] rounded-b-[18px] border border-t-0 px-4 py-2.5 flex items-center justify-between gap-3 transition"
-      :class="
-        needsApiAttention
-          ? 'bg-[#FFFBEB] border-[#FDE68A]'
-          : 'bg-white/85 border-[#ECECEF]'
-      "
-    >
-      <button
-        type="button"
-        class="flex items-center gap-2.5 min-w-0 flex-1 text-left group"
-        @click="byok.openModal()"
-      >
-        <svg
-          class="w-4 h-4 shrink-0"
-          :class="
-            byok.configured
-              ? 'text-[#15803D]'
-              : needsApiAttention
-                ? 'text-[#B45309]'
-                : 'text-[#52525B]'
-          "
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.8"
-        >
-          <path stroke-linecap="round" stroke-linejoin="round" d="M12 22v-5M9 8V2M15 8V2M18 8v5a6 6 0 01-12 0V8h12z" />
-        </svg>
-        <span
-          class="text-[13px] truncate"
-          :class="
-            needsApiAttention
-              ? 'text-[#92400E] font-medium'
-              : 'text-[#52525B] group-hover:text-[#171717]'
-          "
-        >
-          {{ subBarText }}
-        </span>
-      </button>
-
-      <div class="flex items-center gap-2 shrink-0">
-        <button
-          type="button"
-          class="text-[12px] font-medium px-2.5 py-1 rounded-lg transition whitespace-nowrap"
-          :class="
-            byok.configured
-              ? 'text-[#15803D] bg-[#ECFDF5] hover:bg-[#DCFCE7]'
-              : needsApiAttention
-                ? 'text-[#92400E] bg-[#FEF3C7] hover:bg-[#FDE68A]'
-                : 'text-[#27272A] bg-[#F4F4F5] hover:bg-[#E4E4E7]'
-          "
-          @click="byok.openModal()"
-        >
-          {{ byok.configured ? "修改配置" : "配置 API" }}
-        </button>
-
-        <button
-          type="button"
-          aria-label="隐藏 API 提示条"
-          class="h-6 w-6 rounded-md flex items-center justify-center text-[#A1A1AA] hover:text-[#52525B] hover:bg-black/5 transition"
-          @click="subBarDismissed = true"
-        >
-          <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
-          </svg>
-        </button>
-      </div>
-    </div>
-
     <!-- Error feedback if creation fails -->
     <div
       v-if="error"
@@ -463,13 +431,7 @@ defineExpose({
         v-for="chip in STARTER_CHIPS"
         :key="chip.id"
         type="button"
-        :aria-pressed="chip.icon === 'slides' && slidesActive"
-        class="inline-flex items-center gap-2 px-4 py-2 rounded-full border text-[13px] font-medium transition whitespace-nowrap"
-        :class="
-          chip.icon === 'slides' && slidesActive
-            ? 'bg-[#EEF2FF] border-[#BFDBFE] text-[#2563EB]'
-            : 'bg-white border-[#ECECEF] text-[#3F3F46] hover:border-[#D4D4D8] hover:text-[#171717] hover:bg-[#FCFCFD] shadow-[0_1px_2px_rgba(0,0,0,0.02)]'
-        "
+        class="inline-flex items-center gap-2 px-4 py-2 rounded-full border border-[#ECECEF] bg-white text-[13px] font-medium text-[#3F3F46] hover:border-[#D4D4D8] hover:text-[#171717] hover:bg-[#FCFCFD] shadow-[0_1px_2px_rgba(0,0,0,0.02)] transition whitespace-nowrap"
         @click="applyChip(chip)"
       >
         <!-- Slides icon -->
@@ -488,26 +450,6 @@ defineExpose({
           <path stroke-linecap="round" stroke-linejoin="round" d="M10 9.2v5.6l4.8-2.8z" />
         </svg>
         <span>{{ chip.label }}</span>
-      </button>
-    </div>
-
-    <!-- 幻灯片状态：可选的视觉风格（单选，可取消） -->
-    <div v-if="slidesActive" class="mt-3 flex flex-wrap items-center justify-center gap-2">
-      <span class="text-[13px] text-[#71717A]">风格：</span>
-      <button
-        v-for="style in SLIDE_STYLES"
-        :key="style.id"
-        type="button"
-        :aria-pressed="slidesStyle === style.id"
-        class="px-3 py-1 rounded-full border text-[12px] font-medium transition"
-        :class="
-          slidesStyle === style.id
-            ? 'bg-[#171717] border-[#171717] text-white'
-            : 'bg-white border-[#ECECEF] text-[#52525B] hover:border-[#D4D4D8] hover:text-[#171717]'
-        "
-        @click="toggleSlidesStyle(style.id)"
-      >
-        {{ style.label }}
       </button>
     </div>
 

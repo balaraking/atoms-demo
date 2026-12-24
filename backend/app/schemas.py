@@ -15,6 +15,10 @@ class ProjectCreate(BaseModel):
     model: str | None = None
 
 
+class ProjectFavoriteUpdate(BaseModel):
+    favorited: bool
+
+
 class FileWrite(BaseModel):
     path: str
     content: str
