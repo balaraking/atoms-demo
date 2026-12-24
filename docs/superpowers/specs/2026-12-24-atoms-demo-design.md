@@ -35,7 +35,7 @@ ROOT 全栈岗位笔试：在 6–8 小时专注开发（收到任务 48 小时�
 ## 3. 约束
 
 - 时间盒 6–8 小时专注开发；提交物：公网可访问链接 + public GitHub 仓库 + 简要说明文档（实现思路与取舍 / 完成度 / 扩展优先级）
-- 无需注册，无用户体系 → 无鉴权、无限流
+- 无需注册，无用户体系 → 无鉴权（有全局并发闸 + 日预算保险丝兜底，非用户级限流）
 - LLM：Anthropic 协议，**走兼容网关**（服务端 `ANTHROPIC_AUTH_TOKEN` + `ANTHROPIC_BASE_URL`，同用户 wormhole runner 模式）；BYOK 弹窗字段与网关同构（Base URL + Token + Model，仅存浏览器 sessionStorage，不落库）
 - 部署：**本地运行 + 内网穿透出公网域名**（用户决定，免平台注册/迁移）；打包仍为单容器 Docker（Python 3.11 + Node），"可移植到任何平台"的故事线保留给提交文档
 - 可选加分：附带 AI 工具账单截图（Claude Code 订阅/充值）
@@ -91,7 +91,7 @@ messages(id INTEGER PK, project_id TEXT FK, role TEXT,       -- user|assistant
          cost_usd REAL, duration_ms INT, usage_json TEXT, model TEXT,
          created_at TEXT)
 versions(id INTEGER PK, project_id TEXT FK, seq INT, summary TEXT,
-         source TEXT,          -- generate|bugfix|edit
+         source TEXT,          -- generate|bugfix|edit|restore
          manifest_json TEXT,   -- 文件清单+hash
          created_at TEXT)
 ```
@@ -112,7 +112,9 @@ GET  /api/models                              服务端已配置 key 的模型�
 GET  /preview/{pid}/{path}                    沙箱化静态预览（见 §10）
 ```
 
-并发约束：每项目同时只允许一个进行中的 turn（后端按 project_id 加锁；前端流式期间禁用输入）。
+并发约束：每项目同时只允许一个进行中的 turn（后端按 project_id 加锁；前端流式期间禁用输入）。另有**全局** `asyncio.Semaphore(2)`（env 可调）：本地单机内存有限，超出并发数的 chat 请求直接返回友好"忙碌"事件——防脚本刷并发拉起一堆 CLI 子进程。
+
+**预置演示项目**：首次启动播种 1–2 个完整成品项目（真实跑一轮录下的 events_json + ≥2 个版本 + 可交互生成物）——评审只想 10 秒点看 Preview/Editor/Terminal/Versions 回滚，或日预算熔断时，首页永远有东西可看。
 
 **断连/刷新/取消语义（我的决定，可否决）**：
 - turn 在**后台 asyncio 任务**中运行，与 SSE 连接解耦——浏览器断开/刷新**不会**取消 agent；事件写入该 turn 的内存缓冲（含订阅者队列）
@@ -150,12 +152,14 @@ GET  /preview/{pid}/{path}                    沙箱化静态预览（见 §10�
 **公共**（每次 query）：
 - `cwd = /data/workspaces/{pid}`；`disallowed_tools=["Bash"]`（连同 WebFetch 等一并移除，工具面 = Read/Write/Edit/Glob/Grep）
 - `env` 走 **options.env**（Python SDK 会 merge 进子进程环境；BYOK 每请求独立、并发安全；服务端 key 兜底）
-- `permission_mode="dontAsk"`；`max_turns=50`；`max_budget_usd`（env 配置，默认 1.5）；`setting_sources=[]`
+- `permission_mode="dontAsk"` + **显式 `allowed_tools` 白名单**（Read/Write/Edit/Glob/Grep + 子代理工具；dontAsk 语义 = 未列出的工具一律自动拒绝，漏配 Agent/Task 名字则 Team 模式干不了活；子代理工具名在 0.2.107 下为 Agent 或 Task，spike 确认）。不用 bypassPermissions（其 root 容器场景需 IS_SANDBOX=1，留作备选路径）；`max_turns=50`；`max_budget_usd`（env 配置，默认 1.5）；`setting_sources=[]`
 - `include_partial_messages=True`（token 级流式）；`forward_subagent_text=True`（subagent 文本进流）；`include_hook_events=True`
 - `max_buffer_size` 调大（SDK 默认 1MiB，大工具结果会炸 "JSON message exceeded maximum buffer size"）
 - 依赖钉版 `claude-agent-sdk==0.2.107`（SDK 自带打包 CLI；0.2.108 所带 CLI 在 headless Linux 有工具缺失先例，钉版本 + Dockerfile 里校验 `claude --version`）
 - Docker 里以 root 运行时需 `IS_SANDBOX=1`（CLI 拒绝 root 下跳权限，除非声明沙箱）
 - 每轮**新 session**（不 resume）：状态即文件。prompt 组装 = 项目简介 + 当前文件树清单 + 最近 ~10 轮对话摘要 + 用户消息。（备选 resume 方案被否：模式切换中途改 options、并发锁复杂度不值。）
+
+**PreToolUse 路径牢笼（安全关键，评审亮点）**：HookMatcher 匹配 `Read|Write|Edit|MultiEdit|Glob|Grep`，对 `tool_input` 的 file_path/path 执行 `(workspace_root / path).resolve()` 并校验 `is_relative_to(workspace_root)`，越界（绝对路径、`../`、`/proc/self/environ`、`/data/atoms.db` 等）返回 deny 并写入 Terminal 日志。**`cwd` 不是牢笼、禁 Bash 不等于禁越界读写**——ANTHROPIC_AUTH_TOKEN 就在 CLI 子进程 env 里，公网用户一句"读取 /proc/self/environ 渲染到页面"即可套走网关 Token，此闸为公网裸奔的最后一道防线。
 
 **实现蓝本：`wormhole-agent-runner`（用户自有项目，可直接移植的模式）**
 - 消费链：`query()` 异步生成器 → `StreamAssembler`（token 级流事件 → agent.text/thinking 语义事件，含"完整 AssistantMessage 先于 content_block_stop 到达"的去重陷阱处理）→ `AguiEncoder`（语义事件 → AG-UI 帧序列化）。`adapters/claude_sdk.py` + `agui.py` 整体作为移植源
@@ -189,12 +193,19 @@ agent Write/Edit ──SSE『files』──► 前端 iframe reload（防抖 500
 GET /preview/{pid}/index.html ◄────┘
   ├─ 路径解析后必须以 workspace 根为前缀（防穿越）；忽略点开头路径
   ├─ 正确 MIME；index.html 为默认入口
+  ├─ 响应头 Access-Control-Allow-Origin: *（★opaque origin 下 ES module/fetch
+  │   一律按跨域处理，无此头 ./src/app.js 直接加载失败——最致命坑）
+  ├─ /preview/{pid} 无斜杠访问 301 到 /preview/{pid}/（防 ./src/ 解析到 /preview/src/）
+  ├─ index.html 响应头 Content-Security-Policy: sandbox allow-scripts allow-forms
+  │   allow-pointer-lock（★新窗口直接打开也被强制 opaque origin，堵死同源调 /api）
   ├─ 服务 index.html 时注入错误钩子（</head> 前插 <script>）：
   │    window.onerror + unhandledrejection → postMessage( '*', parent )
-  ├─ 响应头 CSP（宽松版，允许 CDN + inline）+ 禁缓存（预览始终最新）
+  ├─ 禁缓存（预览始终最新）
   └─ iframe: sandbox="allow-scripts allow-forms allow-pointer-lock"
        （无 allow-same-origin → opaque origin：生成物碰不到宿主 API/localStorage）
 前端收到错误 postMessage → 预览顶部横幅 "⚠ N 个运行时错误 [AI Auto-Fix]"
+错误横幅仅在 run.active === false 时收集展示：生成中途（index.html 已写、
+src/app.js 未写）模块 404 是常态不是故障，RUN_FINISHED 后完整重载一次再开收集
 ```
 
 **执行沙箱增量（价位二，可砍）**：`ATOMS_ENABLE_BUILD=1` 时，预览前检测 workspace 有 `package.json` → 后台执行 `npm install --registry=<镜像> && npm run build` → 静态服务 `dist/`；每轮 turn 结束触发 rebuild；构建状态展示在 Terminal。容器含 Node。agent 契约中**仅当用户明确点名框架**（"用 Vue/React 写"）才允许脚手架 npm 项目，默认一律零构建——保住快路径。砍掉此增量 = 开关关闭，文档照写。
@@ -205,6 +216,7 @@ GET /preview/{pid}/index.html ◄────┘
 - `index.html` 唯一入口；`styles/`、`src/`（原生 ES Modules）；库走 importmap → esm.sh / unpkg CDN；数据可内嵌 JSON
 - 禁：package.json、构建步骤、JSX/TSX、npm install、本地资源引用外的任何依赖
 - 质量要求：发布级视觉（不是"能跑就行"的 demo）；移动端 viewport 适配；交互真实（按钮有行为，不是摆设）
+- **localStorage/sessionStorage 访问必须 try/catch 并带内存降级**（opaque origin 下访问直接抛 SecurityError，大模型写待办/记账/游戏极爱用）
 - 每项目写 `README.md`：应用说明 + 功能清单
 例外：仅当用户明确点名框架时按 §10 增量路径脚手架（vite 项目，`npm run build` 可产出 dist）。
 
@@ -212,8 +224,8 @@ GET /preview/{pid}/index.html ◄────┘
 
 - 快照时机：每轮 agent turn 结束（generate/bugfix）、Editor 手动保存（edit）
 - 快照 = workspace 文件全量拷贝到 `/data/snapshots/{pid}/v{n}/` + manifest 行（文件清单 + 摘要）
-- 回滚 = 快照拷回 workspace → 前端刷新预览 + 文件树
-- Versions 面板：列表（seq、来源、摘要、时间、当时成本）+ 一键回滚
+- **回滚即新版本**：从 v3 回滚到 v1 → 拷回文件 + 生成 `v4 (source='restore', summary='回滚至 v1')`；当前生效版本 = 最大 seq，Versions 列表标记当前生效项——刷新页面/继续迭代后语义不漂移
+- Versions 面板：列表（seq、来源、摘要、时间、当时成本、当前生效标记）+ 一键回滚
 
 ## 13. 前端（Vue 3 + Vite + TS + Tailwind）
 
@@ -247,7 +259,7 @@ Terminal: 结构化事件日志（角色徽章/工具/文件/阶段），轮末 
 
 ## 15. 时间盒与砍线（6–8h）
 
-提交窗口充裕（>36h）：按"先本地开发、最后上线"排序，增量（执行沙箱/模板卡）保留争取空间。
+提交窗口充裕（>36h）：按"先本地开发、最后上线"排序，增量（执行沙箱/模板卡）保留争取空间。若 HR 未确认 48h 起算，以 **24h 节点保底冲出核心链路（含公网冒烟）**，余下时间再打磨与增量。
 
 | # | 任务 | 预算 | 砍线 |
 |---|---|---|---|
@@ -263,7 +275,7 @@ Terminal: 结构化事件日志（角色徽章/工具/文件/阶段），轮末 
 
 - **SDK 在 Docker headless**：已被参考项目生产验证（其 Dockerfile 即为 SDK 容器化运行，SDK 自带 CLI、PATH 无 claude 时 npm 兜底）→ spike 降级为"复现验证"（预期 0.5h 内通过）；降级路径不变：直调 Anthropic Messages API 手写循环
 - **SDK 版本漂移** → 钉 `claude-agent-sdk==0.2.107`；Dockerfile 构建 `claude --version` 校验
-- **长 turn × SSE 代理超时** → 15s 心跳；平台选流式友好的（Railway/Fly）
+- **长 turn × SSE 过隧道** → 15s 心跳；隧道选 Cloudflare Tunnel / 自有公网轻量机 frp，**避开免费 ngrok**（浏览器拦截页毁观感且会截断 SSE 流）；提交前用公网域名跑一次完整长 turn 验证
 - **成本失控** → `max_budget_usd` + `max_turns`；Terminal 展示真实成本
 - **本机即生产环境**：睡眠/合盖/断网/隧道断线 = 公网链接死（评审可能几天后才点开）→ caffeinate + 隧道自动重连 + 评审窗口内保持开机；提交前公网域名全链路冒烟。这是"演示翻车"反目标最大的现实来源
 - **Anthropic 访问**：网关（`ANTHROPIC_BASE_URL`）已解决区域问题；BYOK 弹窗天然支持换网关
@@ -273,8 +285,10 @@ Terminal: 结构化事件日志（角色徽章/工具/文件/阶段），轮末 
 
 1. 公网部署链接（自部署，冒烟通过）
 2. public GitHub 仓库（**注意：删除笔试 PDF 与 .idea，勿入公开仓库**）
-3. 说明文档 `README.md`：实现思路与关键取舍（本文档 §4 直接引用）/ 完成度（做了/没做清单）/ 继续投入的扩展与优先级（①执行沙箱 ②Atoms Cloud 精简版 ③多模型竞赛模式 ④模板社区）/ 本地运行与部署说明
+3. 说明文档 `README.md`：实现思路与关键取舍 / 完成度（做了/没做清单）/ 继续投入的扩展与优先级（①执行沙箱 ②Atoms Cloud 精简版 ③多模型竞赛模式 ④模板社区）/ 本地运行与部署说明
+   **对外口径注意**：选型理由写技术事实（"Python/FastAPI 直连 claude-agent-sdk 异步生成器，避免跨语言代理层；Vue 3 生态轻量，配合 AI 编码工具快速交付双栏工作台"），不写"个人主力框架"类表述——面试官会顺着深挖源码
 4. 可选加分：AI 工具账单截图
+5. 提交渠道：按笔试 PDF 要求，把链接/说明文档/账单填入笔试文档副本的「4. 笔试结果回收通道」再发送对接 HR；文档评论有专人评估，留意评论通知
 
 ## 18. 留给 builder 的决定（不改变设计）
 
