@@ -13,7 +13,8 @@ from dataclasses import dataclass
 class RunState:
     project_id: str
     turn_id: str
-    task: object | None = None  # asyncio.Task（Task 7 注入）
+    task: object | None = None  # asyncio.Task（chat 端点注入）
+    bus: object | None = None  # EventBus（stop 等待完成用）
 
 
 RUNS: dict[str, RunState] = {}

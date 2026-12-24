@@ -1,0 +1,395 @@
+"""后台 turn 任务：query() 消费链 → AG-UI 帧 → EventBus；落库/快照/日预算/取消。
+
+关键设计（spec §7/§9/§16）：
+- run 在后台 asyncio 任务中运行，与 SSE 连接解耦——浏览器断开不取消 agent
+- 取消路径：有界 aclose + 仅按 cwd 匹配本项目 workspace 的 SIGKILL
+  （Semaphore(2) 下两项目并发，绝不能按 cmdline 含 claude 全杀）
+- 错误 ResultMessage 在编码前拦截：429/529/5xx 且尚未流出内容时重试一次
+- 日 token 预算按 ResultMessage.usage 真实计数累计（USD 估算在网关模型下不可信）
+- 凭证 redact：usage/事件里不带 env 值
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import signal
+import subprocess
+import time
+from pathlib import Path
+from typing import Any
+
+from .. import db, runs, versions
+from ..config import get_settings
+from ..schemas import ChatRequest
+from .agui import AguiEncoder
+from .options import build_options, build_prompt
+from .stream import StreamAssembler
+
+QUERY_FN: Any = None  # 测试注入点；None = 真实 claude_agent_sdk.query
+
+_WRITE_TOOLS = frozenset({"Write", "Edit", "MultiEdit"})
+_SUBAGENT_TOOLS = frozenset({"Agent", "Task"})
+_RETRYABLE_STATUS = frozenset({429, 500, 502, 503, 529})
+_CLOSE_TIMEOUT_SECONDS = 5.0
+_MAX_HISTORY_TURNS = 10
+
+
+def _real_query():
+    from claude_agent_sdk import query
+
+    return query
+
+
+def _query_fn() -> Any:
+    return QUERY_FN or _real_query()
+
+
+class EventBus:
+    """每 turn 一条：帧缓冲（落库/晚订阅重放）+ 订阅者队列 + 完成事件。"""
+
+    def __init__(self) -> None:
+        self.buffer: list[dict] = []
+        self._subscribers: list[asyncio.Queue] = []
+        self.finished = asyncio.Event()
+
+    def subscribe(self) -> asyncio.Queue:
+        q: asyncio.Queue = asyncio.Queue()
+        for frame in self.buffer:  # 晚订阅者重放全部历史
+            q.put_nowait(frame)
+        self._subscribers.append(q)
+        return q
+
+    def unsubscribe(self, q: asyncio.Queue) -> None:
+        try:
+            self._subscribers.remove(q)
+        except ValueError:
+            pass
+
+    def publish(self, frame: dict) -> None:
+        self.buffer.append(frame)
+        for q in list(self._subscribers):
+            q.put_nowait(frame)
+
+
+def _publish_denials(bus: EventBus):
+    """牢笼 on_deny → 即刻发 CUSTOM cage.denied（Terminal 红行留痕）。"""
+
+    def on_deny(tool: str, path: str) -> None:
+        bus.publish(
+            {"type": "CUSTOM", "name": "cage.denied", "value": {"tool": tool, "path": path}}
+        )
+
+    return on_deny
+
+
+def _history(pid: str, before_id: int | None) -> list[dict]:
+    conn = db.get_conn()
+    try:
+        if before_id is not None:
+            rows = conn.execute(
+                "SELECT role, content FROM messages WHERE project_id=? AND id<?"
+                " ORDER BY id DESC LIMIT ?",
+                (pid, before_id, _MAX_HISTORY_TURNS),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT role, content FROM messages WHERE project_id=?"
+                " ORDER BY id DESC LIMIT ?",
+                (pid, _MAX_HISTORY_TURNS),
+            ).fetchall()
+    finally:
+        conn.close()
+    return [{"role": r["role"], "content": r["content"]} for r in reversed(rows)]
+
+
+def _to_dict(value: Any) -> dict:
+    if isinstance(value, dict):
+        return value
+    if value is None:
+        return {}
+    try:
+        d = json.loads(json.dumps(value, default=str))
+        return d if isinstance(d, dict) else {}
+    except (TypeError, ValueError):
+        return {}
+
+
+def _extra_semantics(etype: str, payload: dict, agent_tools: dict[str, str]):
+    """主语义事件之外派生的事件（files.changed / stage）。"""
+    if etype == "tool.started":
+        name = payload.get("tool_name")
+        tool_input = payload.get("tool_input") or {}
+        if name in _WRITE_TOOLS:
+            fp = tool_input.get("file_path") or tool_input.get("path")
+            if isinstance(fp, str) and fp:
+                yield ("files.changed", {"changed": [fp]})
+        if name in _SUBAGENT_TOOLS:
+            subagent = tool_input.get("subagent_type")
+            if subagent:
+                agent_tools[str(payload.get("tool_use_id") or "")] = str(subagent)
+                yield ("stage", {"agent": str(subagent), "stage": "start"})
+    elif etype == "tool.completed":
+        tid = str(payload.get("tool_use_id") or "")
+        if tid in agent_tools:
+            yield ("stage", {"agent": agent_tools[tid], "stage": "done"})
+
+
+async def run_turn(
+    project_id: str,
+    turn_id: str,
+    req: ChatRequest,
+    bus: EventBus,
+    *,
+    user_message_id: int | None = None,
+    query_fn: Any = None,
+    semaphore: asyncio.Semaphore | None = None,
+) -> None:
+    started = time.monotonic()
+    q_fn = query_fn or _query_fn()
+    settings = get_settings()
+    ws = settings.workspace_of(project_id)
+
+    from ..files import list_workspace_files
+
+    conn = db.get_conn()
+    try:
+        row = conn.execute("SELECT name FROM projects WHERE id=?", (project_id,)).fetchone()
+        name = row["name"] if row else project_id
+        model_note = req.model or (req.byok.model if req.byok else None)
+        conn.execute(
+            "UPDATE projects SET mode=?, model=?, updated_at=? WHERE id=?",
+            (req.mode, model_note, db.now_iso(), project_id),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    files = list_workspace_files(ws) if ws.is_dir() else []
+    history = _history(project_id, user_message_id)
+    prompt = build_prompt(
+        project_name=name,
+        files=files,
+        history=history,
+        message=req.message,
+        bugfix=req.bugfix,
+        error_context=req.error_context,
+    )
+    byok_dict = req.byok.model_dump() if req.byok else None
+    options = build_options(
+        req.mode, req.model, byok_dict, ws, on_deny=_publish_denials(bus)
+    )
+
+    final_text = ""
+    usage: dict = {}
+    cost: float | None = None
+    canceled = False
+    error: dict | None = None
+    agen: Any = None
+
+    bus.publish(
+        {
+            "type": "RUN_STARTED",
+            "threadId": project_id,
+            "runId": turn_id,
+            "mode": req.mode,
+            "model": model_note or "",
+        }
+    )
+
+    async def _consume_once() -> dict | None:
+        """消费一轮 query()。返回错误 dict（已编码前拦截）或 None（成功/未出错）。"""
+        nonlocal agen, final_text, usage, cost
+        agent_tools: dict[str, str] = {}
+        assembler = StreamAssembler()
+        encoder = AguiEncoder(thread_id=project_id, run_id=turn_id)
+        agen = q_fn(prompt=prompt, options=options)
+        async for message in agen:
+            cls = type(message).__name__
+            if cls == "ResultMessage" and getattr(message, "is_error", False):
+                return {
+                    "message": str(getattr(message, "result", "") or "执行失败"),
+                    "status": getattr(message, "api_error_status", None),
+                }
+            for etype, payload in assembler.process(message):
+                for frame in encoder.encode(etype, payload):
+                    bus.publish(frame)
+                for extra_type, extra_payload in _extra_semantics(etype, payload, agent_tools):
+                    for frame in encoder.encode(extra_type, extra_payload):
+                        bus.publish(frame)
+            if cls == "ResultMessage":
+                final_text = str(getattr(message, "result", "") or "")
+                usage = _to_dict(getattr(message, "usage", None))
+                cost = getattr(message, "total_cost_usd", None)
+        return None
+
+    try:
+        for attempt in (1, 2):
+            error = await _consume_once()
+            if error is None:
+                break
+            retryable = (
+                error.get("status") in _RETRYABLE_STATUS
+                and attempt == 1
+                and len(bus.buffer) <= 1  # 尚未流出任何内容，重试不重复事件
+            )
+            if retryable:
+                await _bounded_aclose(agen)
+                agen = None
+                continue
+            break
+    except asyncio.CancelledError:
+        canceled = True
+        await _bounded_aclose(agen)
+        _kill_claude_children_for(ws)
+        raise
+    finally:
+        # finally 里禁止 await（取消路径重入）——全部同步操作
+        duration_ms = int((time.monotonic() - started) * 1000)
+        version_seq: int | None = None
+        if not canceled and error is None:
+            version_seq = versions.snapshot(
+                project_id,
+                "bugfix" if req.bugfix else "generate",
+                (final_text or "完成")[:120],
+            )
+
+        if error is not None:
+            terminal = {
+                "type": "RUN_ERROR",
+                "message": error.get("message") or "执行失败",
+                "code": str(error.get("status") or ""),
+            }
+        elif canceled:
+            terminal = {"type": "RUN_ERROR", "message": "任务已被用户取消", "code": "canceled"}
+        else:
+            terminal = {
+                "type": "RUN_FINISHED",
+                "threadId": project_id,
+                "runId": turn_id,
+                "result": {
+                    "summary": final_text[:200],
+                    "version_seq": version_seq,
+                    "duration_ms": duration_ms,
+                    "usage": usage,
+                    "cost_usd": cost,
+                },
+            }
+        bus.publish(terminal)
+
+        # assistant 行（events_json 含终止帧——回放完整）
+        conn = db.get_conn()
+        try:
+            conn.execute(
+                "INSERT INTO messages(project_id, role, content, events_json, cost_usd,"
+                " duration_ms, usage_json, model, created_at)"
+                " VALUES (?,?,?,?,?,?,?,?,?)",
+                (
+                    project_id,
+                    "assistant",
+                    final_text or ("（已取消）" if canceled else ""),
+                    json.dumps(bus.buffer, ensure_ascii=False),
+                    cost,
+                    duration_ms,
+                    json.dumps(usage, ensure_ascii=False) if usage else None,
+                    model_note,
+                    db.now_iso(),
+                ),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        # 日 token 预算：真实计数；BYOK 不消耗额度
+        tokens = db.tokens_of(usage)
+        if not req.byok and tokens > 0:
+            db.add_daily_tokens(db.today(), tokens)
+
+        bus.finished.set()
+        runs.RUNS.pop(project_id, None)
+        if semaphore is not None:
+            semaphore.release()
+
+
+async def _bounded_aclose(agen: Any, timeout: float = _CLOSE_TIMEOUT_SECONDS) -> None:
+    """有界关闭 query() 异步生成器（SDK ≥0.2.111 已屏蔽取消并清理子进程）。"""
+    if agen is None or not hasattr(agen, "aclose"):
+        return
+    closer = asyncio.ensure_future(agen.aclose())
+    done, _ = await asyncio.wait({closer}, timeout=timeout)
+    if not done:
+        closer.cancel()  # 放弃等待；子进程交由 _kill_claude_children_for 兜底
+
+
+def _child_cwds() -> list[tuple[int, Path | None]]:
+    """本进程直接子进程及其 cwd（尽力而为，跨平台）。"""
+    out: list[tuple[int, Path | None]] = []
+    proc = Path("/proc")
+    if proc.is_dir():  # Linux（Docker）
+        for entry in os.listdir("/proc"):
+            if not entry.isdigit():
+                continue
+            pid = int(entry)
+            try:
+                status = (proc / entry / "status").read_text(
+                    encoding="utf-8", errors="replace"
+                )
+                ppid = next(
+                    int(line.split(":", 1)[1])
+                    for line in status.splitlines()
+                    if line.startswith("PPid:")
+                )
+                if ppid != os.getpid():
+                    continue
+                cwd = os.readlink(f"/proc/{pid}/cwd")
+            except (OSError, StopIteration, ValueError):
+                continue
+            out.append((pid, Path(cwd) if cwd else None))
+        return out
+    # macOS：pgrep 枚举直接子进程，lsof 解析各自 cwd
+    try:
+        pids = subprocess.run(
+            ["pgrep", "-P", str(os.getpid())],
+            capture_output=True, text=True, timeout=5,
+        ).stdout.split()
+    except (OSError, subprocess.SubprocessError):
+        return out
+    for raw in pids:
+        try:
+            pid = int(raw)
+        except ValueError:
+            continue
+        cwd = None
+        try:
+            r = subprocess.run(
+                ["lsof", "-a", "-p", str(pid), "-d", "cwd", "-Fn"],
+                capture_output=True, text=True, timeout=5,
+            )
+            for line in r.stdout.splitlines():
+                if line.startswith("n"):
+                    cwd = line[1:]
+                    break
+        except (OSError, subprocess.SubprocessError):
+            pass
+        out.append((pid, Path(cwd) if cwd else None))
+    return out
+
+
+def _kill_claude_children_for(ws: Path) -> list[int]:
+    """SIGKILL 仅限 cwd 落在本项目 workspace 的直接子进程。
+
+    绝不按 cmdline 含 claude 全杀：Semaphore(2) 下并发项目会误杀邻居。
+    """
+    killed: list[int] = []
+    ws_resolved = ws.resolve()
+    for pid, cwd in _child_cwds():
+        if cwd is None:
+            continue
+        try:
+            if Path(cwd).resolve().is_relative_to(ws_resolved):
+                os.kill(pid, signal.SIGKILL)
+                killed.append(pid)
+        except (ProcessLookupError, PermissionError, OSError):
+            continue
+    return killed

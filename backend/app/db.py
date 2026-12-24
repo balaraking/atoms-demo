@@ -102,3 +102,31 @@ def tokens_of(usage: dict | None) -> int:
 
 def now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def today() -> str:
+    """UTC 日（日预算的 key）。"""
+    return datetime.now(timezone.utc).date().isoformat()
+
+
+def daily_tokens(day: str) -> int:
+    conn = get_conn()
+    try:
+        row = conn.execute("SELECT tokens FROM daily_usage WHERE day=?", (day,)).fetchone()
+        return int(row["tokens"]) if row else 0
+    finally:
+        conn.close()
+
+
+def add_daily_tokens(day: str, tokens: int) -> None:
+    """原子累计（ON CONFLICT upsert）。"""
+    conn = get_conn()
+    try:
+        conn.execute(
+            "INSERT INTO daily_usage(day, tokens) VALUES (?, ?)"
+            " ON CONFLICT(day) DO UPDATE SET tokens = tokens + excluded.tokens",
+            (day, tokens),
+        )
+        conn.commit()
+    finally:
+        conn.close()
