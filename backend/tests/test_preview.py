@@ -124,3 +124,36 @@ def test_head_request_no_body(client, pid):
     r = client.head(f"/preview/{pid}/index.html")
     assert r.status_code == 200 and r.content == b""
     assert "sandbox" in r.headers.get("content-security-policy", "")
+
+
+# ---- 幻灯片桥接脚本：只注入幻灯片项目的 index.html ----
+
+@pytest.fixture()
+def slides_pid(client):
+    r = client.post("/api/projects", json={"name": "演示", "mode": "slides"})
+    assert r.json()["mode"] == "slides"
+    project_id = r.json()["id"]
+    ws = get_settings().workspaces_dir / project_id
+    ws.mkdir(parents=True, exist_ok=True)
+    (ws / "index.html").write_text(
+        "<!DOCTYPE html>\n<html>\n<head>\n<title>t</title>\n</head>\n<body>"
+        '<section class="slide" data-title="一"></section>'
+        '<section class="slide" data-title="二"></section>'
+        "</body>\n</html>",
+        encoding="utf-8",
+    )
+    (ws / "other.html").write_text("<html><head></head><body>o</body></html>", encoding="utf-8")
+    return project_id
+
+
+def test_slides_index_gets_bridge_right_after_probe(client, slides_pid):
+    body = client.get(f"/preview/{slides_pid}/").text
+    assert body.index("window.onerror") < body.index('"atoms-slides"') < body.index("<title>")
+
+
+def test_non_slides_index_has_no_bridge(client, pid):
+    assert "atoms-slides" not in client.get(f"/preview/{pid}/").text
+
+
+def test_slides_project_other_html_has_no_bridge(client, slides_pid):
+    assert "atoms-slides" not in client.get(f"/preview/{slides_pid}/other.html").text
