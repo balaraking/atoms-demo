@@ -8,6 +8,7 @@ import PromptComposer from "../components/PromptComposer.vue";
 import Sidebar, { type SidebarNavKey } from "../components/Sidebar.vue";
 import { SHOWCASE_TEMPLATES, type ShowcaseTemplate } from "../data/templates";
 import { useByokStore } from "../stores/byok";
+import { SLIDES_HEADLINE } from "../slides/home";
 import type { GatewayStatus, Project } from "../types";
 
 const byok = useByokStore();
@@ -26,6 +27,7 @@ const showcaseTab = ref<"discover" | "projects" | "templates">("discover");
 const showAll = ref(false);
 
 const composerRef = ref<InstanceType<typeof PromptComposer> | null>(null);
+const slidesActive = ref(false);
 const showcaseEl = ref<HTMLElement | null>(null);
 const mainScrollEl = ref<HTMLElement | null>(null);
 
@@ -215,7 +217,10 @@ onMounted(() => {
           class="text-[24px] sm:text-[36px] font-semibold tracking-[-0.025em] text-[#171717] text-center leading-[1.3] mb-7"
           style="text-wrap: balance"
         >
-          <span class="inline-block">输入想法，产出产品。</span><span class="inline-block">开始构建吧。</span>
+          <span v-if="slidesActive" class="inline-block">{{ SLIDES_HEADLINE }}</span>
+          <template v-else>
+            <span class="inline-block">输入想法，产出产品。</span><span class="inline-block">开始构建吧。</span>
+          </template>
         </h1>
 
         <!-- Signature Composer Card + Sub-Bar + Starter Chips -->
@@ -225,6 +230,7 @@ onMounted(() => {
           :gateway="gateway"
           :budget="budget"
           @created="refresh"
+          @slides="slidesActive = $event"
         />
       </section>
 

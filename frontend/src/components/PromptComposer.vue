@@ -4,6 +4,14 @@ import { useRouter } from "vue-router";
 
 import { ApiError, createProject, type BudgetInfo } from "../api";
 import { STARTER_CHIPS, type StarterChip } from "../data/templates";
+import { projectPath } from "../projectPath";
+import {
+  SLIDES_PLACEHOLDER,
+  SLIDE_STYLES,
+  VIDEO_NOTICE,
+  buildSlidesFirstMessage,
+  type SlideStyleId,
+} from "../slides/home";
 import { useByokStore } from "../stores/byok";
 import { usePendingStore } from "../stores/pending";
 import type { GatewayStatus, Mode } from "../types";
@@ -16,6 +24,8 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   created: [];
+  /** 首页是否处于幻灯片状态（每次变化时发出，首页据此切换标题） */
+  slides: [active: boolean];
 }>();
 
 const router = useRouter();
@@ -33,6 +43,14 @@ const submitting = ref(false);
 const error = ref("");
 const textareaEl = ref<HTMLTextAreaElement | null>(null);
 const modeMenuEl = ref<HTMLElement | null>(null);
+const slidesActive = ref(false);
+const slidesStyle = ref<SlideStyleId | null>(null);
+const notice = ref("");
+let noticeTimer: ReturnType<typeof setTimeout> | null = null;
+
+const NOTICE_MS = 3000;
+
+watch(slidesActive, (active) => emit("slides", active));
 
 watch(
   () => props.models,
@@ -76,12 +94,31 @@ const subBarText = computed(() => {
 function setPromptText(text: string, targetMode?: Mode) {
   prompt.value = text;
   if (targetMode) mode.value = targetMode;
+  slidesActive.value = false;
   error.value = "";
   textareaEl.value?.focus();
 }
 
 function applyChip(chip: StarterChip) {
+  if (chip.icon === "slides") {
+    slidesActive.value = !slidesActive.value;
+    error.value = "";
+    textareaEl.value?.focus();
+    return;
+  }
+  if (chip.icon === "video") {
+    notice.value = VIDEO_NOTICE;
+    if (noticeTimer) clearTimeout(noticeTimer);
+    noticeTimer = setTimeout(() => {
+      notice.value = "";
+    }, NOTICE_MS);
+    return;
+  }
   setPromptText(chip.prompt, chip.mode);
+}
+
+function toggleSlidesStyle(id: SlideStyleId) {
+  slidesStyle.value = slidesStyle.value === id ? null : id;
 }
 
 function selectMode(nextMode: Mode) {
@@ -96,7 +133,10 @@ function onDocClick(ev: MouseEvent) {
 }
 
 onMounted(() => document.addEventListener("click", onDocClick));
-onBeforeUnmount(() => document.removeEventListener("click", onDocClick));
+onBeforeUnmount(() => {
+  document.removeEventListener("click", onDocClick);
+  if (noticeTimer) clearTimeout(noticeTimer);
+});
 
 async function submit() {
   const message = prompt.value.trim();
@@ -104,15 +144,19 @@ async function submit() {
   submitting.value = true;
   error.value = "";
   try {
+    const isSlides = slidesActive.value;
     const selectedModel = byok.configured && byok.config?.model ? byok.config.model : model.value || null;
     const project = await createProject({
       name: projectName.value.trim() || message.slice(0, 20),
-      mode: mode.value,
+      mode: isSlides ? "slides" : mode.value,
       model: selectedModel,
     });
-    pending.set(project.id, message);
+    pending.set(
+      project.id,
+      isSlides ? buildSlidesFirstMessage(message, slidesStyle.value) : message,
+    );
     emit("created");
-    router.push(`/w/${project.id}`);
+    router.push(projectPath(project));
   } catch (e) {
     error.value = e instanceof ApiError ? `创建失败（${e.status}），请确认后端服务已启动` : "无法连接到服务端，请确认后端已运行";
   } finally {
@@ -141,9 +185,11 @@ defineExpose({
           aria-label="输入应用构建想法"
           class="w-full resize-none bg-transparent text-[15px] leading-[1.6] text-[#171717] placeholder:text-[#9CA3AF] focus:outline-none min-h-[86px]"
           :placeholder="
-            mode === 'team'
-              ? '请智能体团队协作构建一个 Web 应用。'
-              : '请Alex构建一个Web应用。'
+            slidesActive
+              ? SLIDES_PLACEHOLDER
+              : mode === 'team'
+                ? '请智能体团队协作构建一个 Web 应用。'
+                : '请Alex构建一个Web应用。'
           "
           @keydown.enter.exact.prevent="submit"
         />
@@ -220,8 +266,8 @@ defineExpose({
             <span class="truncate">{{ effectiveModelLabel }}</span>
           </button>
 
-          <!-- Mode Dropdown (mirrors 构建 v) -->
-          <div ref="modeMenuEl" class="relative">
+          <!-- Mode Dropdown (mirrors 构建 v)；幻灯片状态固定为幻灯片模式，不显示 -->
+          <div v-if="!slidesActive" ref="modeMenuEl" class="relative">
             <button
               type="button"
               aria-haspopup="menu"
@@ -411,13 +457,19 @@ defineExpose({
       {{ error }}
     </div>
 
-    <!-- Quick Starter Chips Row (mirrors 幻灯片 / 游戏 / 视频 below composer) -->
+    <!-- Quick Starter Chips Row (幻灯片 / 游戏 / 视频) -->
     <div class="mt-5 flex flex-wrap items-center justify-center gap-2.5">
       <button
         v-for="chip in STARTER_CHIPS"
         :key="chip.id"
         type="button"
-        class="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-white border border-[#ECECEF] text-[13px] font-medium text-[#3F3F46] hover:border-[#D4D4D8] hover:text-[#171717] hover:bg-[#FCFCFD] shadow-[0_1px_2px_rgba(0,0,0,0.02)] transition whitespace-nowrap"
+        :aria-pressed="chip.icon === 'slides' && slidesActive"
+        class="inline-flex items-center gap-2 px-4 py-2 rounded-full border text-[13px] font-medium transition whitespace-nowrap"
+        :class="
+          chip.icon === 'slides' && slidesActive
+            ? 'bg-[#EEF2FF] border-[#BFDBFE] text-[#2563EB]'
+            : 'bg-white border-[#ECECEF] text-[#3F3F46] hover:border-[#D4D4D8] hover:text-[#171717] hover:bg-[#FCFCFD] shadow-[0_1px_2px_rgba(0,0,0,0.02)]'
+        "
         @click="applyChip(chip)"
       >
         <!-- Slides icon -->
@@ -437,6 +489,35 @@ defineExpose({
         </svg>
         <span>{{ chip.label }}</span>
       </button>
+    </div>
+
+    <!-- 幻灯片状态：可选的视觉风格（单选，可取消） -->
+    <div v-if="slidesActive" class="mt-3 flex flex-wrap items-center justify-center gap-2">
+      <span class="text-[13px] text-[#71717A]">风格：</span>
+      <button
+        v-for="style in SLIDE_STYLES"
+        :key="style.id"
+        type="button"
+        :aria-pressed="slidesStyle === style.id"
+        class="px-3 py-1 rounded-full border text-[12px] font-medium transition"
+        :class="
+          slidesStyle === style.id
+            ? 'bg-[#171717] border-[#171717] text-white'
+            : 'bg-white border-[#ECECEF] text-[#52525B] hover:border-[#D4D4D8] hover:text-[#171717]'
+        "
+        @click="toggleSlidesStyle(style.id)"
+      >
+        {{ style.label }}
+      </button>
+    </div>
+
+    <!-- 轻提示（如：视频功能后期支持） -->
+    <div
+      v-if="notice"
+      role="status"
+      class="mt-3 mx-auto max-w-[710px] rounded-xl bg-white border border-[#ECECEF] px-4 py-2.5 text-[13px] text-[#52525B] text-center"
+    >
+      {{ notice }}
     </div>
   </div>
 </template>
