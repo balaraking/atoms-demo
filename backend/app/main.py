@@ -30,10 +30,11 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
 def create_app() -> FastAPI:
     app = FastAPI(title="Atoms Demo", lifespan=_lifespan)
 
-    from . import files, projects
+    from . import files, preview, projects
 
     app.include_router(projects.router)
     app.include_router(files.router)
+    app.include_router(preview.router)
 
     @app.get("/api/health")
     def health() -> dict:
