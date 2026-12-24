@@ -101,10 +101,11 @@ versions(id INTEGER PK, project_id TEXT FK, seq INT, summary TEXT,
 ```
 GET  /api/projects                            项目列表（首页）
 POST /api/projects                            {name?, mode, model, first_message?}
-GET  /api/projects/{id}                       项目+全部消息+版本列表+文件树
+GET  /api/projects/{id}                       项目+全部消息+版本列表+文件树+运行状态
 GET  /api/projects/{id}/files?path=...        读文件
 PUT  /api/projects/{id}/files                 {path, content} → source=edit 版本
 POST /api/projects/{id}/chat                  ★核心：SSE 流式（见 §8）
+POST /api/projects/{id}/stop                  取消进行中的 turn（见 §8 断连语义）
 POST /api/projects/{id}/versions/{seq}/restore  回滚（快照拷回工作区）
 GET  /api/projects/{id}/export                workspace 打包 zip 下载
 GET  /api/models                              服务端已配置 key 的模型列表
@@ -112,6 +113,14 @@ GET  /preview/{pid}/{path}                    沙箱化静态预览（见 §10�
 ```
 
 并发约束：每项目同时只允许一个进行中的 turn（后端按 project_id 加锁；前端流式期间禁用输入）。
+
+**断连/刷新/取消语义（我的决定，可否决）**：
+- turn 在**后台 asyncio 任务**中运行，与 SSE 连接解耦——浏览器断开/刷新**不会**取消 agent；事件写入该 turn 的内存缓冲（含订阅者队列）
+- 刷新后恢复：`GET /api/projects/{id}` 返回 `run.active=true` → 前端每 3s 轮询，turn 完成后拉取 messages（events_json 重放，Terminal 完整还原）。有余力再升级为 SSE 重连订阅（增量补缓冲），轮询兜底常驻
+- **Stop 按钮**（范围内）：`POST /stop` → 取消后台任务 → 有界关闭 query 流 + 终结 CLI 子进程（蓝本 `_close_query_stream` / `kill_claude_child_processes`）→ 落库部分消息（事件流照存、标记 canceled、不出版本快照）→ 工作区文件保持现状
+- 失败（RUN_ERROR）turn 同样落库消息与部分事件（真实历史，便于排查），不出版本快照
+
+**公网滥用防线（我的决定，可否决）**：除每 turn `max_budget_usd` 外，加全局 `ATOMS_DAILY_BUDGET_USD` 日预算；超限后所有 chat 请求返回"演示暂停"态（503 + 首页横幅），第二天自动恢复。公开无鉴权链接必须有的保险丝。
 
 ## 8. chat 端点与事件协议（AG-UI over SSE）
 
@@ -140,10 +149,21 @@ GET  /preview/{pid}/{path}                    沙箱化静态预览（见 §10�
 
 **公共**（每次 query）：
 - `cwd = /data/workspaces/{pid}`；`disallowed_tools=["Bash"]`（连同 WebFetch 等一并移除，工具面 = Read/Write/Edit/Glob/Grep）
-- `env = {ANTHROPIC_API_KEY/BASE_URL...}`（BYOK 覆盖或服务端 key）
-- `max_turns=50`，`max_budget_usd`（env 配置，默认 1.5）；`setting_sources=[]`（不读宿主配置）
-- `include_partial_messages=True`（token 级流式）；`forward_subagent_text=True`（subagent 文本进流）
+- `env` 走 **options.env**（Python SDK 会 merge 进子进程环境；BYOK 每请求独立、并发安全；服务端 key 兜底）
+- `permission_mode="dontAsk"`；`max_turns=50`；`max_budget_usd`（env 配置，默认 1.5）；`setting_sources=[]`
+- `include_partial_messages=True`（token 级流式）；`forward_subagent_text=True`（subagent 文本进流）；`include_hook_events=True`
+- `max_buffer_size` 调大（SDK 默认 1MiB，大工具结果会炸 "JSON message exceeded maximum buffer size"）
+- 依赖钉版 `claude-agent-sdk==0.2.107`（SDK 自带打包 CLI；0.2.108 所带 CLI 在 headless Linux 有工具缺失先例，钉版本 + Dockerfile 里校验 `claude --version`）
+- Docker 里以 root 运行时需 `IS_SANDBOX=1`（CLI 拒绝 root 下跳权限，除非声明沙箱）
 - 每轮**新 session**（不 resume）：状态即文件。prompt 组装 = 项目简介 + 当前文件树清单 + 最近 ~10 轮对话摘要 + 用户消息。（备选 resume 方案被否：模式切换中途改 options、并发锁复杂度不值。）
+
+**实现蓝本：`wormhole-agent-runner`（用户自有项目，可直接移植的模式）**
+- 消费链：`query()` 异步生成器 → `StreamAssembler`（token 级流事件 → agent.text/thinking 语义事件，含"完整 AssistantMessage 先于 content_block_stop 到达"的去重陷阱处理）→ `AguiEncoder`（语义事件 → AG-UI 帧序列化）。`adapters/claude_sdk.py` + `agui.py` 整体作为移植源
+- **files.changed 的现成机制**：PostToolUse `HookMatcher(matcher="Write|Edit|MultiEdit")` 钩子捕获 `tool_input.file_path`（`build_post_tool_use_file_tracker`）——预览实时刷新就用它
+- **重试纪律**：仅在"首个用户可见内容流出前"允许重试（`committed` 状态防重复事件/重复工具副作用）；错误 `ResultMessage` 在发给前端**之前**拦截分类（`api_error_status`：429/529/5xx 可重试，4xx 不可）
+- **stderr 捕获**：`options.stderr` 回调收 CLI 诊断（否则 CLI exit 1 只有 "Check stderr output" 一句废话）
+- **防御式 options 构造**：按 dataclass 字段名过滤 kwargs（防 SDK 版本漂移）
+- options.env 的值要过 `redact`（不把 key 泄进事件流/日志）
 
 **Engineer 模式**：单次 query。系统提示 = Alex 人设（前端工程师）+ 输出契约（§11）。
 
@@ -221,15 +241,15 @@ Terminal: 结构化事件日志（角色徽章/工具/文件/阶段），轮末 
 
 - Dockerfile：`python:3.11-slim` + Node 20（多阶段：前端 build → 产物由 FastAPI StaticFiles 托管）；单端口
 - `/data` 持久卷（atoms.db + workspaces + snapshots）
-- 环境变量：`ANTHROPIC_API_KEY`（服务端 key）、`ATOMS_MODELS`（可选模型清单）、`ATOMS_MAX_BUDGET_USD`、`ATOMS_ENABLE_BUILD`（增量开关，默认 0）
+- 环境变量：`ANTHROPIC_API_KEY`（服务端 key，或网关 `ANTHROPIC_AUTH_TOKEN`+`ANTHROPIC_BASE_URL`，见用户待答）、`ATOMS_MODELS`（可选模型清单）、`ATOMS_MAX_BUDGET_USD`、`ATOMS_DAILY_BUDGET_USD`、`ATOMS_ENABLE_BUILD`（增量开关，默认 0）
 - 平台：Railway / Render / Fly 任一（Docker 部署 + 卷）；提交前完整走通一次部署冒烟
 
 ## 15. 时间盒与砍线（6–8h）
 
 | # | 任务 | 预算 | 砍线 |
 |---|---|---|---|
-| 0 | spike：Docker 里 SDK headless 跑通 + SSE 桥接 + BYOK env 覆盖 | 0.5h | 不可砍（失败即降级：SDK→直调 Anthropic API 手写循环） |
-| 1 | 后端核心：CRUD + chat SSE + Engineer 模式 + 版本快照 | 1.5h | 不可砍 |
+| 0 | spike：按蓝本复现——Docker 里 SDK headless 跑一次 query + SSE 桥接 + options.env 覆盖 key | 0.5h | 不可砍（参考项目已生产验证同模式，风险低） |
+| 1 | 后端核心：CRUD + chat SSE（后台任务+事件缓冲+Stop）+ Engineer 模式 + 版本快照 | 2h | 不可砍 |
 | 2 | 工作台核心：Chat + Preview + Terminal 端到端跑通 | 1.5h | 不可砍 |
 | 3 | Team 模式 + 角色归因 + Editor + 回滚 | 1.5h | 可降（Team 模式并入 2，Editor 只读） |
 | 4 | Auto-Fix + 错误钩子 + 导出 + 首页打磨 | 1h | Auto-Fix 是"延展能力"必保；打磨可降 |
@@ -238,10 +258,11 @@ Terminal: 结构化事件日志（角色徽章/工具/文件/阶段），轮末 
 
 ## 16. 风险与对策
 
-- **SDK 在 Docker headless 失败**（最大技术风险）→ spike 第 0 步验证；降级路径：弃 SDK 改直调 Anthropic Messages API 手写循环（功能面不变，Terminal 数据源变薄）
+- **SDK 在 Docker headless**：已被参考项目生产验证（其 Dockerfile 即为 SDK 容器化运行，SDK 自带 CLI、PATH 无 claude 时 npm 兜底）→ spike 降级为"复现验证"（预期 0.5h 内通过）；降级路径不变：直调 Anthropic Messages API 手写循环
+- **SDK 版本漂移** → 钉 `claude-agent-sdk==0.2.107`；Dockerfile 构建 `claude --version` 校验
 - **长 turn × SSE 代理超时** → 15s 心跳；平台选流式友好的（Railway/Fly）
 - **成本失控** → `max_budget_usd` + `max_turns`；Terminal 展示真实成本
-- **部署区域访问 Anthropic API** → `ANTHROPIC_BASE_URL` 网关兜底（BYOK 弹窗天然支持）
+- **部署区域访问 Anthropic API** → `ANTHROPIC_BASE_URL` 网关兜底（BYOK 弹窗天然支持）；注意 WebFetch 的 api.anthropic.com preflight 在国内沙箱会 403（我们已禁 WebFetch，无影响）
 - **npm 网络（仅增量）** → npmmirror 镜像；增量可整体关闭
 
 ## 17. 交付物清单
