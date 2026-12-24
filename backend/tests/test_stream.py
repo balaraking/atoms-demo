@@ -252,3 +252,36 @@ def test_tool_result_agent_attribution():
     a.process(AssistantMessage(content=[ToolUseBlock("t1", "Agent", {"subagent_type": "emma"})]))
     out = a.process(UserMessage(content=[ToolResultBlock("t1", "报告")], parent_tool_use_id="t1"))
     assert out[0][1]["agent"] == "emma"
+
+
+# ---- 多文本块：每个文本块是独立消息 ----
+
+def test_two_text_blocks_in_one_api_message_get_distinct_ids():
+    """输出被截断的响应末尾常跟一个空文本块：同一响应里的两个文本块若共用
+    messageId，前端会新增一条永远收不到 END 的重复空消息（闪烁光标空气泡）。"""
+    a = StreamAssembler()
+    out: list[tuple[str, dict]] = []
+    for m in [
+        se("message_start"),
+        se("content_block_start", index=0, content_block={"type": "thinking"}),
+        se("content_block_delta", index=0, delta={"type": "thinking_delta", "thinking": "想"}),
+        se("content_block_stop", index=0),
+        se("content_block_start", index=1, content_block={"type": "text"}),
+        se("content_block_delta", index=1, delta={"type": "text_delta", "text": "先写入口"}),
+        se("content_block_stop", index=1),
+        se("content_block_start", index=2, content_block={"type": "tool_use", "id": "c1", "name": "Write", "input": {}}),
+        se("content_block_stop", index=2),
+        se("content_block_start", index=3, content_block={"type": "text"}),
+        se("content_block_stop", index=3),
+        se("message_stop"),
+    ]:
+        out += a.process(m)
+    texts = [(t, p.get("message_id")) for t, p in out if t.startswith("agent.text.")]
+    assert [t for t, _ in texts] == [
+        "agent.text.start", "agent.text.delta", "agent.text.end",  # index 1
+        "agent.text.start", "agent.text.end",  # index 3（空块）
+    ]
+    first, second = texts[0][1], texts[3][1]
+    assert first and second and first != second
+    assert texts[1][1] == first and texts[2][1] == first
+    assert texts[4][1] == second

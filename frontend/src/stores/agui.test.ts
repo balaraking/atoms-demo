@@ -186,3 +186,75 @@ describe("review fixes", () => {
     expect(s.terminalEvents[s.terminalEvents.length - 1].label).toContain("bob");
   });
 });
+
+// ============ 单一时间线：说一句 → 做一步，按发生顺序交错 ============
+
+describe("activity timeline", () => {
+  it("说明文字与其后的工具调用按发生顺序进入时间线；连续工具调用并成一组", () => {
+    const s = useAguiStore();
+    s.dispatch(frame("RUN_STARTED"));
+    s.dispatch(frame("TEXT_MESSAGE_START", { messageId: "m1", timestamp: T0 }));
+    s.dispatch(frame("TEXT_MESSAGE_CONTENT", { messageId: "m1", delta: "先创建入口" }));
+    s.dispatch(frame("TEXT_MESSAGE_END", { messageId: "m1" }));
+    s.dispatch(frame("TOOL_CALL_START", { toolCallId: "t1", toolCallName: "Write", timestamp: T0 + 10 }));
+    s.dispatch(frame("TOOL_CALL_ARGS", { toolCallId: "t1", delta: JSON.stringify({ file_path: "index.html" }) }));
+    s.dispatch(frame("CUSTOM", { name: "files.changed", value: { changed: ["index.html"] } }));
+    s.dispatch(frame("TOOL_CALL_RESULT", { toolCallId: "t1", content: "ok" }));
+    s.dispatch(frame("TEXT_MESSAGE_START", { messageId: "m2", timestamp: T0 + 20 }));
+    s.dispatch(frame("TEXT_MESSAGE_CONTENT", { messageId: "m2", delta: "接下来是样式" }));
+    s.dispatch(frame("TOOL_CALL_START", { toolCallId: "t2", toolCallName: "Write", timestamp: T0 + 30 }));
+    s.dispatch(frame("TOOL_CALL_START", { toolCallId: "t3", toolCallName: "Write", timestamp: T0 + 31 }));
+
+    expect(
+      s.activity.map((a) => (a.kind === "text" ? `text:${a.messageId}` : `steps:${a.eventKeys.join(",")}`)),
+    ).toEqual(["text:m1", "steps:1", "text:m2", "steps:4,5"]);
+    // 「文件更新」与 Write 卡片重复：留在运行日志里，但不进时间线
+    expect(s.terminalEvents.map((e) => [e.kind, e.inTimeline])).toEqual([
+      ["run", false],
+      ["tool", true],
+      ["tool", false],
+      ["tool", true],
+      ["tool", true],
+    ]);
+    expect(s.activity.every((a) => a.turn === 1)).toBe(true);
+  });
+
+  it("工具结果回填到对应的工具行：失败标红，而不是显示成一次正常的调用", () => {
+    const s = useAguiStore();
+    s.dispatch(frame("RUN_STARTED"));
+    s.dispatch(frame("TOOL_CALL_START", { toolCallId: "bad", toolCallName: "Write" }));
+    expect(s.terminalEvents[1].status).toBe("running");
+    s.dispatch(frame("TOOL_CALL_RESULT", { toolCallId: "bad", content: "JSON parse failed", isError: true }));
+    s.dispatch(frame("TOOL_CALL_START", { toolCallId: "good", toolCallName: "Write" }));
+    s.dispatch(frame("TOOL_CALL_RESULT", { toolCallId: "good", content: "ok" }));
+    expect(s.terminalEvents[1]).toMatchObject({ status: "error", error: "JSON parse failed" });
+    expect(s.terminalEvents[3]).toMatchObject({ status: "ok" });
+  });
+
+  it("重复的 TEXT_MESSAGE_START（同 messageId）不会多出一条空消息", () => {
+    const s = useAguiStore();
+    s.dispatch(frame("RUN_STARTED"));
+    s.dispatch(frame("TEXT_MESSAGE_START", { messageId: "m1" }));
+    s.dispatch(frame("TEXT_MESSAGE_CONTENT", { messageId: "m1", delta: "hi" }));
+    s.dispatch(frame("TEXT_MESSAGE_END", { messageId: "m1" }));
+    s.dispatch(frame("TEXT_MESSAGE_START", { messageId: "m1" }));
+    s.dispatch(frame("TEXT_MESSAGE_END", { messageId: "m1" }));
+    expect(s.messages.map((m) => [m.id, m.text, m.done])).toEqual([["m1", "hi", true]]);
+    expect(s.activity).toHaveLength(1);
+  });
+
+  it("时间线按轮次归属；reset 清空", () => {
+    const s = useAguiStore();
+    s.dispatch(frame("RUN_STARTED"));
+    s.dispatch(frame("TEXT_MESSAGE_START", { messageId: "a" }));
+    s.dispatch(frame("RUN_FINISHED", { result: {} }));
+    s.dispatch(frame("RUN_STARTED"));
+    s.dispatch(frame("TOOL_CALL_START", { toolCallId: "t", toolCallName: "Read" }));
+    expect(s.activity.map((a) => [a.kind, a.turn])).toEqual([
+      ["text", 1],
+      ["steps", 2],
+    ]);
+    s.reset();
+    expect(s.activity).toEqual([]);
+  });
+});

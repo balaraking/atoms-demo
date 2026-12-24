@@ -218,3 +218,23 @@ def test_mike_prompt_pins_pipeline():
 def test_bugfix_prompt_is_minimal_change_oriented():
     assert BUGFIX_PROMPT_SUFFIX.strip()
     assert "最小" in BUGFIX_PROMPT_SUFFIX
+
+
+def _rhythm_section(prompt: str) -> str:
+    start = prompt.index("## 工作节奏")
+    return prompt[start:]
+
+
+def test_alex_prompt_pins_incremental_rhythm():
+    """glm-5.4 在 effort=high 下曾用 5.5 分钟/32k token 在思考里把整个应用起草完，
+    第一次工具调用被输出上限截断而失败。提示词必须约束为"说一句 → 立刻做一步"。"""
+    section = _rhythm_section(ALEX_PROMPT)
+    assert "不要在思考里起草" in section
+    assert "一句话" in section and "紧接着" in section
+    assert "一次只写一个文件" in section
+
+
+def test_team_and_slides_prompts_share_incremental_rhythm():
+    assert "不要在思考里起草" in SLIDES_PROMPT and "边做边说" in SLIDES_PROMPT
+    # Mike 不写文件，但委派时同样要说一步、做一步
+    assert "说一步、做一步" in MIKE_PROMPT

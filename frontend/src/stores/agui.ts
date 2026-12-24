@@ -11,6 +11,18 @@ export interface ChatMessage {
   turn: number;
 }
 
+/** 对话时间线的一项：一句说明，或紧随其后的一组操作（工具调用/子代理阶段） */
+export interface ActivityItem {
+  key: number;
+  turn: number;
+  kind: "text" | "steps";
+  /** kind === "text"：对应的 ChatMessage.id */
+  messageId?: string;
+  /** kind === "steps"：TerminalEvent.key 列表（保持发生顺序） */
+  eventKeys: number[];
+  epochMs: number | null;
+}
+
 /** 这批帧里是否有"真的开跑"的 RUN_STARTED（预检拒绝只有单帧 RUN_ERROR，不会落库） */
 export function didTurnStart(frames: AguiFrame[]): boolean {
   return frames.some((f) => f && f.type === "RUN_STARTED");
@@ -23,7 +35,16 @@ export interface TerminalEvent {
   label: string;
   detail?: string;
   toolCallId?: string;
-  tone: "normal" | "error" | "muted";
+  /** 原始工具名（Write / Read / …）：时间线据此显示"写入文件 / 读取文件" */
+  toolName?: string;
+  /** 工具调用状态：结果帧到达前 running，之后 ok / error */
+  status?: "running" | "ok" | "error";
+  /** 失败原因（status === "error"） */
+  error?: string;
+  /** 是否出现在对话时间线里（false = 只进"运行日志"面板） */
+  inTimeline: boolean;
+  /** 所属轮次（RUN_STARTED 自增） */
+  turn: number;
   /** 显示用时刻 */
   time: string;
   /** 事件发生的原始时间（AG-UI 帧 timestamp，整数 epoch 毫秒）；回放时据此显示 */
@@ -36,6 +57,10 @@ export interface TurnStats {
   costUsd: number | null;
   versionSeq: number | null;
 }
+
+type TermInput = Omit<TerminalEvent, "key" | "time" | "epochMs" | "inTimeline" | "turn"> & {
+  inTimeline?: boolean;
+};
 
 function clockTime(d: Date): string {
   return d.toLocaleTimeString("zh-CN", { hour12: false });
@@ -76,6 +101,8 @@ export const useAguiStore = defineStore("agui", {
   state: () => ({
     messages: [] as ChatMessage[],
     terminalEvents: [] as TerminalEvent[],
+    /** 单一时间线：按发生顺序交错"说了什么"与"做了什么" */
+    activity: [] as ActivityItem[],
     reasoningText: "",
     reasoningActive: false,
     filesChanged: [] as string[],
@@ -99,6 +126,7 @@ export const useAguiStore = defineStore("agui", {
     reset() {
       this.messages = [];
       this.terminalEvents = [];
+      this.activity = [];
       this.reasoningText = "";
       this.reasoningActive = false;
       this.filesChanged = [];
@@ -111,15 +139,38 @@ export const useAguiStore = defineStore("agui", {
       // 注意：不清 lastRunError —— loadDetail 的 reset 不能吞掉"失败发送"的报错
       // （预检拒绝/网络错误不会落库，回放里也没有；评审 I3）。下一次 RUN_STARTED 才清。
     },
-    _term(e: Omit<TerminalEvent, "key" | "time" | "epochMs">, frame?: AguiFrame) {
+    _term(e: TermInput, frame?: AguiFrame): TerminalEvent {
       // 用帧自带的原始时间（整数 epoch 毫秒）：回放历史时显示事件发生的时刻，而非回放时刻
       const epochMs = typeof frame?.timestamp === "number" ? frame.timestamp : null;
-      this.terminalEvents.push({
+      const ev: TerminalEvent = {
         ...e,
         key: ++this._seq,
         epochMs,
         time: epochMs !== null ? clockTime(new Date(epochMs)) : now(),
-      });
+        inTimeline: e.inTimeline ?? (e.kind === "tool" || e.kind === "stage" || e.kind === "cage"),
+        turn: this.turnCount,
+      };
+      this.terminalEvents.push(ev);
+      // 工具调用/阶段/拦截进入对话时间线：连续的并成一组（同一句话后面触发的多个操作）
+      if (ev.inTimeline) {
+        const last = this.activity[this.activity.length - 1];
+        if (last && last.kind === "steps" && last.turn === ev.turn) {
+          last.eventKeys.push(ev.key);
+        } else {
+          this.activity.push({
+            key: ev.key,
+            turn: ev.turn,
+            kind: "steps",
+            eventKeys: [ev.key],
+            epochMs,
+          });
+        }
+      }
+      return ev;
+    },
+    _pushText(messageId: string, frame?: AguiFrame) {
+      const epochMs = typeof frame?.timestamp === "number" ? frame.timestamp : null;
+      this.activity.push({ key: ++this._seq, turn: this.turnCount, kind: "text", messageId, epochMs });
     },
     /** 预览错误上报（PreviewPane 调用；runActive 期间静音不收集） */
     reportPreviewError(err: PreviewError) {
@@ -139,8 +190,9 @@ export const useAguiStore = defineStore("agui", {
       this.reasoningText = "";
     },
     dispatch(frame: AguiFrame) {
-      const term = (e: Omit<TerminalEvent, "key" | "time" | "epochMs">): void =>
+      const term = (e: TermInput): void => {
         this._term(e, frame);
+      };
       switch (frame.type) {
         case "RUN_STARTED": {
           this.runActive = true;
@@ -182,6 +234,11 @@ export const useAguiStore = defineStore("agui", {
           break;
         }
         case "TEXT_MESSAGE_START": {
+          // 同一 messageId 的重复 START（旧后端数据的空文本块）不得多出一条空消息
+          if (this.messages.some((m) => m.id === frame.messageId)) {
+            break;
+          }
+          this._pushText(frame.messageId, frame);
           this.messages.push({
             id: frame.messageId,
             agent: frame.agent || "",
@@ -195,6 +252,7 @@ export const useAguiStore = defineStore("agui", {
           // 服务端会合成 START；若流里缺失（重连/乱序），懒建消息而不是丢字
           let msg = this.messages.find((m) => m.id === frame.messageId);
           if (!msg) {
+            this._pushText(frame.messageId, frame);
             this.messages.push({
               id: frame.messageId,
               agent: frame.agent || "",
@@ -243,6 +301,8 @@ export const useAguiStore = defineStore("agui", {
             label: `⚙ ${frame.toolCallName || "tool"}`,
             detail,
             toolCallId: frame.toolCallId,
+            toolName: frame.toolCallName || "tool",
+            status: "running",
             tone: "normal",
           });
           break;
@@ -280,7 +340,20 @@ export const useAguiStore = defineStore("agui", {
           break;
         }
         case "TOOL_CALL_RESULT": {
+          // 结果回填到对应的工具行：失败的调用必须在时间线上标出来，而不是
+          // 看起来像一次正常的 Write（输入被截断的调用就是这样失败的）
+          const call = [...this.terminalEvents]
+            .reverse()
+            .find((e) => e.kind === "tool" && e.toolCallId === frame.toolCallId && e.status === "running");
+          if (call) {
+            call.status = frame.isError ? "error" : "ok";
+            if (frame.isError) {
+              call.error = typeof frame.content === "string" ? frame.content.slice(0, 200) : "";
+              call.tone = "error";
+            }
+          }
           term({
+            inTimeline: false,
             kind: "tool_result",
             label: frame.isError ? "✗ 工具执行失败" : "✓ 完成",
             detail: typeof frame.content === "string" ? frame.content.slice(0, TOOL_RESULT_DETAIL_MAX) : "",
@@ -312,7 +385,8 @@ export const useAguiStore = defineStore("agui", {
             if (frame.name === "files.changed") {
               const changed: string[] = frame.value?.changed || [];
               this.filesChanged = changed;
-              term({ kind: "tool", label: "📝 文件更新", detail: changed.join(", "), tone: "muted" });
+              // 与 Write/Edit 卡片重复：只进运行日志，不进对话时间线
+              term({ inTimeline: false, kind: "tool", label: "📝 文件更新", detail: changed.join(", "), tone: "muted" });
             } else if (frame.name === "cage.denied") {
               term({
                 kind: "cage",

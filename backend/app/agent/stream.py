@@ -14,6 +14,9 @@
   工具块。AssistantMessage 可能先于 content_block_stop 到达，所以它
   **不重置** turn 状态（否则挂起的 block stop 会丢 END 事件）。
 - **乱序**：delta 可能先于 block_start 到达——懒开块，补发 start。
+- **一个文本块一条消息**：messageId 按文本块（content_block index）分配，而不是
+  按整次 API 响应分配。同一次响应里可能有多个文本块（输出被截断时，工具调用
+  后面常跟一个空文本块）；共用 id 会让前端多出一条永远等不到 END 的重复消息。
 - **message_stop 兜底**：为未显式 stop 的块补 END。
 - **subagent 归因**：``Agent``/``Task`` 工具调用记 ``tool_use_id →
   subagent_type`` 表；其后续 ``parent_tool_use_id`` 命中的消息事件
@@ -66,7 +69,8 @@ def _to_jsonable(value: Any) -> Any:
 
 class StreamAssembler:
     def __init__(self) -> None:
-        self._message_id: str | None = None
+        self._text_msg_ids: dict[int, str] = {}  # 文本块 index -> messageId
+        self._message_id: str | None = None  # 最近打开的文本块 id（乱序 stop 兜底）
         self._open_blocks: dict[int, str] = {}  # index -> "text" | "thinking" | "other"
         self._streamed = False
         self._agent_map: dict[str, str] = {}  # tool_use_id -> subagent_type
@@ -115,10 +119,14 @@ class StreamAssembler:
             return self._close_open_blocks()
         return []
 
-    def _ensure_message_id(self) -> str:
-        if self._message_id is None:
-            self._message_id = _new_message_id()
-        return self._message_id
+    def _open_text(self, index: int) -> str:
+        """取/建该文本块自己的 messageId，并记为最近打开的文本块。"""
+        mid = self._text_msg_ids.get(index)
+        if mid is None:
+            mid = _new_message_id()
+            self._text_msg_ids[index] = mid
+        self._message_id = mid
+        return mid
 
     def _on_block_start(self, event: dict) -> list[tuple[str, dict]]:
         index = int(event.get("index") or 0)
@@ -133,7 +141,7 @@ class StreamAssembler:
             self._streamed = True
             return [(
                 "agent.text.start",
-                {"message_id": self._ensure_message_id(), "role": "assistant"},
+                {"message_id": self._open_text(index), "role": "assistant"},
             )]
         self._open_blocks[index] = "other"  # tool_use 等由完整消息处理
         return []
@@ -165,9 +173,10 @@ class StreamAssembler:
                 self._streamed = True
                 out.append((
                     "agent.text.start",
-                    {"message_id": self._ensure_message_id(), "role": "assistant"},
+                    {"message_id": self._open_text(index), "role": "assistant"},
                 ))
-            out.append(("agent.text.delta", {"message_id": self._ensure_message_id(), "delta": text}))
+            message_id = self._text_msg_ids.get(index) or self._open_text(index)
+            out.append(("agent.text.delta", {"message_id": message_id, "delta": text}))
             return out
 
         return []
@@ -176,7 +185,9 @@ class StreamAssembler:
         index = int(event.get("index") or 0)
         kind = self._open_blocks.pop(index, None)
         if kind == "text":
-            return [("agent.text.end", {"message_id": self._ensure_message_id()})]
+            # 优先用该块自己的 id；乱序（stop 先于 start）时退回最近打开的文本块
+            message_id = self._text_msg_ids.pop(index, None) or self._message_id or _new_message_id()
+            return [("agent.text.end", {"message_id": message_id})]
         if kind == "thinking":
             return [("agent.thinking.end", {})]
         return []
@@ -186,7 +197,8 @@ class StreamAssembler:
         for index in sorted(self._open_blocks):
             kind = self._open_blocks.pop(index)
             if kind == "text":
-                out.append(("agent.text.end", {"message_id": self._ensure_message_id()}))
+                message_id = self._text_msg_ids.pop(index, None) or self._message_id or _new_message_id()
+                out.append(("agent.text.end", {"message_id": message_id}))
             elif kind == "thinking":
                 out.append(("agent.thinking.end", {}))
         return out

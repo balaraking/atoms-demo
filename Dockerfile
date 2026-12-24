@@ -1,4 +1,3 @@
-# syntax=docker/dockerfile:1
 # Atoms Demo 单容器镜像。
 #
 #   docker build -t atoms-demo .
