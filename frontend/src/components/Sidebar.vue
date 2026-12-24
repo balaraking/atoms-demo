@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { useRouter } from "vue-router";
 
+import { projectPath } from "../projectPath";
 import { useByokStore } from "../stores/byok";
 import type { GatewayStatus, Project } from "../types";
 
@@ -23,9 +24,9 @@ const emit = defineEmits<{
 const router = useRouter();
 const byok = useByokStore();
 
-function openProject(pid: string) {
+function openProject(p: Project) {
   emit("closeMobile");
-  router.push(`/w/${pid}`);
+  router.push(projectPath(p));
 }
 
 function onNavClick(key: SidebarNavKey) {
@@ -179,7 +180,7 @@ function onNavClick(key: SidebarNavKey) {
               type="button"
               class="w-full text-left px-2.5 py-1.5 rounded-xl text-[13px] text-[#27272A] hover:bg-[#EFEFF2] hover:text-[#171717] transition truncate block"
               :title="p.name"
-              @click="openProject(p.id)"
+              @click="openProject(p)"
             >
               {{ p.name }}
             </button>

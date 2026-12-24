@@ -1,6 +1,7 @@
 import { createRouter, createWebHashHistory } from "vue-router";
 
 import Home from "./views/Home.vue";
+import SlidesWorkbench from "./views/SlidesWorkbench.vue";
 import Workbench from "./views/Workbench.vue";
 
 export const router = createRouter({
@@ -9,5 +10,6 @@ export const router = createRouter({
   routes: [
     { path: "/", name: "home", component: Home },
     { path: "/w/:pid", name: "workbench", component: Workbench, props: true },
+    { path: "/s/:pid", name: "slides", component: SlidesWorkbench, props: true },
   ],
 });

@@ -1,16 +1,18 @@
 <script setup lang="ts">
 import { useRouter } from "vue-router";
 
+import { projectPath } from "../projectPath";
 import type { Project } from "../types";
 
 defineProps<{ projects: Project[] }>();
 const router = useRouter();
 
 function open(p: Project) {
-  router.push(`/w/${p.id}`);
+  router.push(projectPath(p));
 }
 
 function modeLabel(mode: Project["mode"]): string {
+  if (mode === "slides") return "幻灯片";
   return mode === "team" ? "Team 团队" : "Engineer";
 }
 

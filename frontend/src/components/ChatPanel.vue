@@ -20,6 +20,8 @@ const props = defineProps<{
   models: string[];
   model: string;
   hasByok: boolean;
+  /** 模式固定（如幻灯片工作台）：隐藏 Engineer / Team 切换 */
+  fixedMode?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -106,9 +108,11 @@ watch(
         class="rounded-2xl bg-white/95 border border-[#E6E6EA] shadow-[0_2px_10px_rgba(0,0,0,0.03)] px-3.5 py-2 flex items-center justify-between gap-3"
       >
         <div class="flex items-center gap-2 min-w-0">
-          <span class="text-[13px] font-medium text-[#171717] truncate">持续构建</span>
+          <span class="text-[13px] font-medium text-[#171717] truncate">
+            {{ mode === "slides" ? "制作幻灯片" : "持续构建" }}
+          </span>
           <span class="text-[12px] text-[#71717A] truncate">
-            {{ mode === "team" ? "Team 协作中" : "Alex 构建中" }}
+            {{ mode === "slides" ? "Alex 制作中" : mode === "team" ? "Team 协作中" : "Alex 构建中" }}
           </span>
         </div>
         <div class="flex items-center gap-2.5 shrink-0">
@@ -140,7 +144,11 @@ watch(
       >
         <p class="text-[14px] font-medium text-[#3F3F46]">开始与智能体对话</p>
         <p class="text-[12px] text-[#8E8E93] leading-relaxed">
-          输入你想构建或修改的功能，右侧会实时展示代码文件与沙箱预览。
+          {{
+            mode === "slides"
+              ? "描述你想制作的幻灯片，右侧会实时展示生成的页面。"
+              : "输入你想构建或修改的功能，右侧会实时展示代码文件与沙箱预览。"
+          }}
         </p>
       </div>
 
@@ -274,7 +282,7 @@ watch(
           v-if="showOptions"
           class="mb-2 pt-2 border-t border-[#F1F1F4] flex flex-wrap items-center gap-2"
         >
-          <div class="inline-flex rounded-lg bg-[#F4F4F5] p-0.5 text-[12px]">
+          <div v-if="!fixedMode" class="inline-flex rounded-lg bg-[#F4F4F5] p-0.5 text-[12px]">
             <button
               type="button"
               class="px-2.5 py-1 rounded-md font-medium transition whitespace-nowrap"
@@ -326,7 +334,7 @@ watch(
               class="text-[12px] text-[#71717A] hover:text-[#171717] px-2 py-1 rounded-lg hover:bg-[#F4F4F5] transition whitespace-nowrap"
               @click="showOptions = !showOptions"
             >
-              {{ mode === "team" ? "Team 模式" : "Engineer 模式" }}
+              {{ mode === "slides" ? "幻灯片模式" : mode === "team" ? "Team 模式" : "Engineer 模式" }}
             </button>
           </div>
 
