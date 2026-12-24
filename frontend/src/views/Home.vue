@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onMounted, ref } from "vue";
 
-import { ApiError, getHealth, listProjects } from "../api";
+import { ApiError, getHealth, listProjects, type BudgetInfo } from "../api";
 import type { GatewayStatus, Project } from "../types";
 import NewProjectForm from "../components/NewProjectForm.vue";
 import ProjectGrid from "../components/ProjectGrid.vue";
@@ -10,6 +10,7 @@ const projects = ref<Project[]>([]);
 const loading = ref(true);
 const error = ref("");
 const gateway = ref<GatewayStatus | null>(null);
+const budget = ref<BudgetInfo | null>(null);
 
 async function refresh() {
   loading.value = true;
@@ -26,9 +27,12 @@ async function refresh() {
 // 网关配错时（未配置/不可达）首页立刻提示，而不是等用户发起对话后才报错
 async function refreshGateway() {
   try {
-    gateway.value = (await getHealth()).gateway;
+    const health = await getHealth();
+    gateway.value = health.gateway;
+    budget.value = health.budget;
   } catch {
     gateway.value = null;
+    budget.value = null;
   }
 }
 
@@ -48,6 +52,13 @@ onMounted(() => {
       <template v-if="!gateway.configured">未配置模型网关。</template>
       <template v-else>模型网关不可达——{{ gateway.detail }}。</template>
       下方的预置项目仍可浏览、回放与回滚。
+    </div>
+    <div
+      v-if="budget && budget.exhausted"
+      class="rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-900 px-4 py-3 text-sm text-amber-900 dark:text-amber-200"
+    >
+      <strong>演示暂停：</strong>今日 token 预算已用完（{{ budget.used.toLocaleString() }} / {{ budget.limit.toLocaleString() }}），明天自动恢复。
+      预置项目仍可浏览、回放与回滚；也可以在工作台里填写自己的网关 Key（BYOK）继续体验。
     </div>
     <section class="grid lg:grid-cols-[1fr_minmax(340px,420px)] gap-8 items-start">
       <div class="space-y-4">

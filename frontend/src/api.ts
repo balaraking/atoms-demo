@@ -23,10 +23,17 @@ async function api<T>(path: string, init?: RequestInit): Promise<T> {
   return undefined as unknown as T;
 }
 
+export interface BudgetInfo {
+  used: number;
+  limit: number;
+  exhausted: boolean;
+}
+
 export interface HealthInfo {
   ok: boolean;
   version: string;
   gateway: GatewayStatus;
+  budget: BudgetInfo;
 }
 
 export const getHealth = () => api<HealthInfo>("/api/health");

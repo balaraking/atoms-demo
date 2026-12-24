@@ -204,3 +204,13 @@ def test_run_error_message_and_code():
     frame = first("task.failed", {"error": {"message": "quota"}, "code": "429"})
     m = valid(frame)
     assert m.message == "quota" and m.code == "429"
+
+
+def test_stage_done_carries_name_extra():
+    """SUBAGENT_FINISHED 的协议模型没有 name 字段——作为额外属性带上，前端据此标注（评审 I8）。"""
+    e = enc()
+    e.encode("stage", {"agent": "alex", "stage": "start"})
+    frame = e.encode("stage", {"agent": "alex", "stage": "done"})[0]
+    assert frame["type"] == "SUBAGENT_FINISHED"
+    assert frame["name"] == "alex"
+    valid(frame)  # 附加属性不影响协议模型校验

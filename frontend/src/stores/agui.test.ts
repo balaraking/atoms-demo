@@ -127,3 +127,62 @@ describe("useAguiStore.dispatch", () => {
     expect(s.messages).toEqual([]);
   });
 });
+
+// ============ 评审修复（I3 / I4 / I8 / 时间戳）============
+
+describe("review fixes", () => {
+  it("I3: reset() 保留 lastRunError（失败发送不被 loadDetail 清掉）；RUN_STARTED 才清", () => {
+    const s = useAguiStore();
+    s.dispatch(frame("RUN_ERROR", { message: "演示暂停：今日 token 预算已用完", code: "daily_budget" }));
+    expect(s.lastRunError).toContain("演示暂停");
+    s.reset(); // loadDetail 会调它
+    expect(s.lastRunError).toContain("演示暂停");
+    s.dispatch(frame("RUN_STARTED"));
+    expect(s.lastRunError).toBeNull();
+  });
+
+  it("I3: didTurnStart 区分'真的开跑'与预检拒绝（决定失败后是否重载回放）", async () => {
+    const { didTurnStart } = await import("./agui");
+    expect(didTurnStart([{ type: "RUN_ERROR", message: "x" }])).toBe(false);
+    expect(didTurnStart([{ type: "RUN_STARTED" }, { type: "RUN_FINISHED" }])).toBe(true);
+    expect(didTurnStart([])).toBe(false);
+  });
+
+  it("I4: 每条助手消息带 turn 编号（RUN_STARTED 自增；跨轮不串）", () => {
+    const s = useAguiStore();
+    s.dispatch(frame("RUN_STARTED"));
+    s.dispatch(frame("TEXT_MESSAGE_START", { messageId: "m1" }));
+    s.dispatch(frame("TEXT_MESSAGE_CONTENT", { messageId: "m1", delta: "a1" }));
+    s.dispatch(frame("TEXT_MESSAGE_START", { messageId: "m2" }));
+    s.dispatch(frame("TEXT_MESSAGE_CONTENT", { messageId: "m2", delta: "a2" }));
+    s.dispatch(frame("RUN_FINISHED", { result: {} }));
+    s.dispatch(frame("RUN_STARTED"));
+    s.dispatch(frame("TEXT_MESSAGE_START", { messageId: "m3" }));
+    expect(s.messages.map((m) => [m.id, m.turn])).toEqual([
+      ["m1", 1],
+      ["m2", 1],
+      ["m3", 2],
+    ]);
+    s.reset();
+    expect(s.turnCount).toBe(0);
+  });
+
+  it("I8: TOOL_CALL_ARGS 把文件路径填进终端行；SUBAGENT_FINISHED 显示角色名", () => {
+    const s = useAguiStore();
+    s.dispatch(frame("TOOL_CALL_START", { toolCallId: "tc1", toolCallName: "Write" }));
+    s.dispatch(frame("TOOL_CALL_ARGS", { toolCallId: "tc1", delta: JSON.stringify({ file_path: "src/app.js", content: "..." }) }));
+    const tool = s.terminalEvents[0];
+    expect(tool.detail).toBe("src/app.js");
+
+    s.dispatch(frame("SUBAGENT_STARTED", { subagentRunId: "sr1", name: "alex" }));
+    s.dispatch(frame("SUBAGENT_FINISHED", { subagentRunId: "sr1" }));
+    const done = s.terminalEvents[s.terminalEvents.length - 1];
+    expect(done.label).toContain("alex");
+    expect(done.agent).toBe("alex");
+
+    // 后端在 FINISHED 上补了 name 附加属性时也认
+    s.dispatch(frame("SUBAGENT_STARTED", { subagentRunId: "sr2", name: "bob" }));
+    s.dispatch(frame("SUBAGENT_FINISHED", { subagentRunId: "sr2", name: "bob" }));
+    expect(s.terminalEvents[s.terminalEvents.length - 1].label).toContain("bob");
+  });
+});

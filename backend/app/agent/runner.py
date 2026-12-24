@@ -16,6 +16,7 @@ import json
 import os
 import signal
 import subprocess
+import sys
 import time
 from pathlib import Path
 from typing import Any, Callable
@@ -209,38 +210,10 @@ async def run_turn(
     q_fn = query_fn or _query_fn()
     settings = get_settings()
     ws = settings.workspace_of(project_id)
-
-    from ..files import list_workspace_files
-
-    conn = db.get_conn()
-    try:
-        row = conn.execute("SELECT name FROM projects WHERE id=?", (project_id,)).fetchone()
-        name = row["name"] if row else project_id
-        model_note = req.model or (req.byok.model if req.byok else None)
-        conn.execute(
-            "UPDATE projects SET mode=?, model=?, updated_at=? WHERE id=?",
-            (req.mode, model_note, db.now_iso(), project_id),
-        )
-        conn.commit()
-    finally:
-        conn.close()
-
-    files = list_workspace_files(ws) if ws.is_dir() else []
-    history = _history(project_id, user_message_id)
-    prompt = build_prompt(
-        project_name=name,
-        files=files,
-        history=history,
-        message=req.message,
-        bugfix=req.bugfix,
-        error_context=req.error_context,
-    )
-    byok_dict = req.byok.model_dump() if req.byok else None
+    scrub_pairs = [(str(ws), "."), (str(settings.data_dir), ".")]
+    model_note = req.model or (req.byok.model if req.byok else None)
     # 唯一出帧口：打原始时间戳 + 抹掉本机绝对路径（workspace 前缀最长，优先）
     emit = make_emitter(bus, [str(ws), str(settings.data_dir)])
-    options = build_options(
-        req.mode, req.model, byok_dict, ws, on_deny=_publish_denials(emit)
-    )
 
     final_text = ""
     usage: dict = {}
@@ -249,17 +222,9 @@ async def run_turn(
     error: dict | None = None
     agen: Any = None
 
-    emit(
-        {
-            "type": "RUN_STARTED",
-            "threadId": project_id,
-            "runId": turn_id,
-            "mode": req.mode,
-            "model": model_note or "",
-        }
-    )
+    from ..files import list_workspace_files
 
-    async def _consume_once() -> dict | None:
+    async def _consume_once(prompt: str, options: Any) -> dict | None:
         """消费一轮 query()。返回错误 dict（已编码前拦截）或 None（成功/未出错）。"""
         nonlocal agen, final_text, usage, cost
         agent_tools: dict[str, str] = {}
@@ -269,6 +234,9 @@ async def run_turn(
         async for message in agen:
             cls = type(message).__name__
             if cls == "ResultMessage" and getattr(message, "is_error", False):
+                # 错误结果同样消耗了 token：先记账再返回（评审 I7）
+                usage = _to_dict(getattr(message, "usage", None))
+                cost = getattr(message, "total_cost_usd", None)
                 return {
                     "message": str(getattr(message, "result", "") or "执行失败"),
                     "status": getattr(message, "api_error_status", None),
@@ -286,8 +254,46 @@ async def run_turn(
         return None
 
     try:
+        # —— 准备阶段同样在 try 内：任何一步失败都要走统一收尾（评审 I2）——
+        conn = db.get_conn()
+        try:
+            row = conn.execute("SELECT name FROM projects WHERE id=?", (project_id,)).fetchone()
+            name = row["name"] if row else project_id
+            conn.execute(
+                "UPDATE projects SET mode=?, model=?, updated_at=? WHERE id=?",
+                (req.mode, model_note, db.now_iso(), project_id),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        files = list_workspace_files(ws) if ws.is_dir() else []
+        history = _history(project_id, user_message_id)
+        prompt = build_prompt(
+            project_name=name,
+            files=files,
+            history=history,
+            message=req.message,
+            bugfix=req.bugfix,
+            error_context=req.error_context,
+        )
+        byok_dict = req.byok.model_dump() if req.byok else None
+        options = build_options(
+            req.mode, req.model, byok_dict, ws, on_deny=_publish_denials(emit)
+        )
+
+        emit(
+            {
+                "type": "RUN_STARTED",
+                "threadId": project_id,
+                "runId": turn_id,
+                "mode": req.mode,
+                "model": model_note or "",
+            }
+        )
+
         for attempt in (1, 2):
-            error = await _consume_once()
+            error = await _consume_once(prompt, options)
             if error is None:
                 break
             retryable = (
@@ -305,73 +311,87 @@ async def run_turn(
         await _bounded_aclose(agen)
         _kill_claude_children_for(ws)
         raise
+    except Exception as exc:  # noqa: BLE001 — 任何意外都必须是 RUN_ERROR，不能当成功（评审 I1）
+        if error is None:
+            error = {"message": f"{type(exc).__name__}: {exc}", "status": None}
     finally:
-        # finally 里禁止 await（取消路径重入）——全部同步操作
-        duration_ms = int((time.monotonic() - started) * 1000)
-        version_seq: int | None = None
-        if not canceled and error is None:
-            version_seq = versions.snapshot(
-                project_id,
-                "bugfix" if req.bugfix else "generate",
-                (final_text or "完成")[:120],
-            )
-
-        if error is not None:
-            terminal = {
-                "type": "RUN_ERROR",
-                "message": error.get("message") or "执行失败",
-                "code": str(error.get("status") or ""),
-            }
-        elif canceled:
-            terminal = {"type": "RUN_ERROR", "message": "任务已被用户取消", "code": "canceled"}
-        else:
-            terminal = {
-                "type": "RUN_FINISHED",
-                "threadId": project_id,
-                "runId": turn_id,
-                "result": {
-                    "summary": final_text[:200],
-                    "version_seq": version_seq,
-                    "duration_ms": duration_ms,
-                    "usage": usage,
-                    "cost_usd": cost,
-                },
-            }
-        emit(terminal)
-
-        # assistant 行（events_json 含终止帧——回放完整）
-        conn = db.get_conn()
+        # finally 里禁止 await（取消路径重入）——全部同步操作；
+        # 每一步各自兜底，任何一步失败都不得跳过下面的清理（评审 I2）
         try:
-            conn.execute(
-                "INSERT INTO messages(project_id, role, content, events_json, cost_usd,"
-                " duration_ms, usage_json, model, created_at)"
-                " VALUES (?,?,?,?,?,?,?,?,?)",
-                (
-                    project_id,
-                    "assistant",
-                    _scrub_value(final_text, [(str(ws), "."), (str(settings.data_dir), ".")])
-                    or ("（已取消）" if canceled else ""),
-                    json.dumps(compact_frames(bus.buffer), ensure_ascii=False),
-                    cost,
-                    duration_ms,
-                    json.dumps(usage, ensure_ascii=False) if usage else None,
-                    model_note,
-                    db.now_iso(),
-                ),
-            )
-            conn.commit()
+            duration_ms = int((time.monotonic() - started) * 1000)
+            version_seq: int | None = None
+            if not canceled and error is None:
+                try:
+                    version_seq = versions.snapshot(
+                        project_id,
+                        "bugfix" if req.bugfix else "generate",
+                        _scrub_value(final_text or "完成", scrub_pairs)[:120],
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    sys.stderr.write(f"[runner] 快照失败: {exc!r}\n")
+
+            if error is not None:
+                terminal = {
+                    "type": "RUN_ERROR",
+                    "message": error.get("message") or "执行失败",
+                    "code": str(error.get("status") or ""),
+                }
+            elif canceled:
+                terminal = {"type": "RUN_ERROR", "message": "任务已被用户取消", "code": "canceled"}
+            else:
+                terminal = {
+                    "type": "RUN_FINISHED",
+                    "threadId": project_id,
+                    "runId": turn_id,
+                    "result": {
+                        "summary": final_text[:200],
+                        "version_seq": version_seq,
+                        "duration_ms": duration_ms,
+                        "usage": usage,
+                        "cost_usd": cost,
+                    },
+                }
+            emit(terminal)
+
+            # assistant 行（events_json 含终止帧——回放完整）
+            try:
+                conn = db.get_conn()
+                try:
+                    conn.execute(
+                        "INSERT INTO messages(project_id, role, content, events_json, cost_usd,"
+                        " duration_ms, usage_json, model, created_at)"
+                        " VALUES (?,?,?,?,?,?,?,?,?)",
+                        (
+                            project_id,
+                            "assistant",
+                            _scrub_value(final_text, scrub_pairs)
+                            or ("（已取消）" if canceled else ""),
+                            json.dumps(compact_frames(bus.buffer), ensure_ascii=False),
+                            cost,
+                            duration_ms,
+                            json.dumps(usage, ensure_ascii=False) if usage else None,
+                            model_note,
+                            db.now_iso(),
+                        ),
+                    )
+                    conn.commit()
+                finally:
+                    conn.close()
+            except Exception as exc:  # noqa: BLE001
+                sys.stderr.write(f"[runner] 落库失败: {exc!r}\n")
+
+            # 日 token 预算：真实计数；BYOK 不消耗额度
+            try:
+                tokens = db.tokens_of(usage)
+                if not req.byok and tokens > 0:
+                    db.add_daily_tokens(db.today(), tokens)
+            except Exception as exc:  # noqa: BLE001
+                sys.stderr.write(f"[runner] 预算记账失败: {exc!r}\n")
         finally:
-            conn.close()
-
-        # 日 token 预算：真实计数；BYOK 不消耗额度
-        tokens = db.tokens_of(usage)
-        if not req.byok and tokens > 0:
-            db.add_daily_tokens(db.today(), tokens)
-
-        bus.finished.set()
-        runs.RUNS.pop(project_id, None)
-        if semaphore is not None:
-            semaphore.release()
+            bus.finished.set()
+            runs.RUNS.pop(project_id, None)
+            if semaphore is not None:
+                semaphore.release()
 
 
 async def _bounded_aclose(agen: Any, timeout: float = _CLOSE_TIMEOUT_SECONDS) -> None:

@@ -81,7 +81,10 @@ class StreamAssembler:
             return []
         if cls == "AssistantMessage":
             # 快照先于 block stop 到达：不重置 turn 状态，只按 _streamed 去重。
-            return self._normalize_assistant(message, skip_text=self._streamed)
+            # 子代理消息（有 parent_tool_use_id）从不出现在 StreamEvent 里
+            # （流式只覆盖主会话）——绝不能因主会话流过而跳过它们（评审 C2）。
+            skip_text = self._streamed and not getattr(message, "parent_tool_use_id", None)
+            return self._normalize_assistant(message, skip_text=skip_text)
         if cls == "ResultMessage":
             return self._normalize_result(message)
         return self._normalize_other(message)

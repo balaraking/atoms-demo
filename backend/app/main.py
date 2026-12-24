@@ -47,10 +47,17 @@ def create_app() -> FastAPI:
 
     @app.get("/api/health")
     def health() -> dict:
-        from . import gateway
+        from . import db, gateway
 
-        # ok 只表示应用自身存活；gateway 另报，供运维与首页横幅使用（带 TTL 缓存）
-        return {"ok": True, "version": _app_version(), "gateway": gateway.cached_status()}
+        # ok 只表示应用自身存活；gateway / budget 另报，供运维与首页横幅使用
+        used = db.daily_tokens(db.today())
+        limit = get_settings().daily_token_budget
+        return {
+            "ok": True,
+            "version": _app_version(),
+            "gateway": gateway.cached_status(),
+            "budget": {"used": used, "limit": limit, "exhausted": used >= limit},
+        }
 
     # 单容器形态：前端构建产物由 FastAPI 托管（必须挂在所有路由之后——catch-all）。
     # hash 路由，无需 SPA 回退；Starlette StaticFiles 自带点路径与越界防护。

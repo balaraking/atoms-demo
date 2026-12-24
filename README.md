@@ -110,8 +110,8 @@ cd frontend && npm install && npm run dev                            # 前端 :5
 | 智能体读到服务器文件、环境里的网关 Token | `cwd` 不是牢笼——`PreToolUse` 钩子对 Read/Write/Edit/Glob/Grep 的路径（含 Glob 的 `pattern`）做解析后校验，越界即 `deny`，且钩子 `on_failure="block"`（钩子异常默认拒绝）。真机验证：拒绝原因会回传给模型，内容未泄漏 |
 | 模型调用任意工具 | `permission_mode="dontAsk"` + 显式 `allowed_tools`（Engineer 模式不含子代理工具）；`Bash/WebFetch/WebSearch` 直接移出工具面 |
 | 继承宿主 Claude Code 配置/凭据 | 每次运行设置 `CLAUDE_CONFIG_DIR`（指向数据目录内的绝对路径）、禁用 auto memory 与非必要网络流量、移除内置子代理 |
-| 生成页面攻击宿主应用 | `iframe sandbox` 不给 `allow-same-origin`（独立 opaque origin）；`index.html` 响应带 `Content-Security-Policy: sandbox …`，新窗口直接打开同样被隔离；`Access-Control-Allow-Origin: *`（否则沙箱内 ES module 无法加载） |
-| 预览/REST 接口被用来穿越读文件 | 预览路由与文件接口统一走同一个路径校验，点开头路径一律拒绝 |
+| 生成页面攻击宿主应用 | `iframe sandbox` 不给 `allow-same-origin`（独立 opaque origin）；**所有**预览响应带 `Content-Security-Policy: sandbox …` 与 `nosniff`（HTML、SVG 直接打开同样被隔离）；`Access-Control-Allow-Origin: *`（否则沙箱内 ES module 无法加载） |
+| 预览/REST 接口被用来穿越读文件 | 预览路由与文件接口统一走同一个路径校验（防穿越/符号链接）；预览另拒绝点开头路径；运行期间 REST 写入与回滚一律 409 |
 | 公网刷量 | 全局并发闸（`asyncio.Semaphore`，默认 2）+ 每轮 `max_turns` + 日预算熔断（"演示暂停"）；自带 Key 的请求不占用服务额度 |
 | 日志外泄服务器路径 | 出帧前把本机绝对路径抹成相对形式；凭证从不进事件流与数据库 |
 | 误杀并发的另一个项目 | Stop 的兜底 `SIGKILL` 只针对 cwd 落在本项目工作区内的子进程 |
@@ -161,10 +161,11 @@ cd frontend && npm install && npm run dev                            # 前端 :5
 |---|---|
 | 首页横幅"智能体对话暂不可用"、对话立刻返回"模型网关不可达" | `ANTHROPIC_BASE_URL` 未配置/不可达。容器内访问宿主机上的网关要用 `host.docker.internal` |
 | 对话返回"模型网关可达"但很快报认证/权限错误 | 网关拒绝了凭证：检查 `ANTHROPIC_AUTH_TOKEN`；部分本地代理只接受宿主机上发起的请求 |
-| 首页提示"演示暂停" | 当日 token 预算用完，次日自动恢复；或调高 `ATOMS_DAILY_TOKEN_BUDGET` / 在页面里填自己的网关 Key |
+| 首页横幅"演示暂停"（`/api/health` 的 `budget.exhausted`） | 当日 token 预算用完，次日自动恢复；或调高 `ATOMS_DAILY_TOKEN_BUDGET` / 在页面里填自己的网关 Key |
 | 对话返回"忙碌" | 并发已达 `ATOMS_SEMAPHORE`（默认 2），等一轮结束 |
 | 长任务中刷新页面 | 不影响任务；页面每 3 秒轮询运行状态，结束后自动回放 |
 | `/api/health` 里 `gateway.reachable=false` 但 `ok=true` | 应用本身正常，只是模型网关不可达；预置项目仍可浏览 |
+| BYOK 弹窗里留空 Token 保存不了 | 服务端要求 `base_url` 与 `token` 同时非空（空 token 绝不回落服务端凭证） |
 
 ## 项目结构
 

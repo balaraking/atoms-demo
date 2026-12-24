@@ -43,6 +43,9 @@ def snapshot(project_id: str, source: str, summary: str) -> int:
 
     conn = db.get_conn()
     try:
+        # BEGIN IMMEDIATE：先拿写锁再读 MAX(seq)——并发快照（轮末 + 手改）不撞号（评审 I2）
+        conn.isolation_level = None
+        conn.execute("BEGIN IMMEDIATE")
         seq = _next_seq(conn, project_id)
         dest = _snapshot_dir(project_id, seq)
         dest.mkdir(parents=True, exist_ok=True)
@@ -65,8 +68,14 @@ def snapshot(project_id: str, source: str, summary: str) -> int:
             ),
         )
         _touch_project(conn, project_id)
-        conn.commit()
+        conn.execute("COMMIT")
         return seq
+    except Exception:
+        try:
+            conn.execute("ROLLBACK")
+        except Exception:  # noqa: BLE001
+            pass
+        raise
     finally:
         conn.close()
 
@@ -83,6 +92,8 @@ def restore(project_id: str, seq: int) -> dict:
 
     conn = db.get_conn()
     try:
+        conn.isolation_level = None
+        conn.execute("BEGIN IMMEDIATE")
         row = conn.execute(
             "SELECT manifest_json FROM versions WHERE project_id = ? AND seq = ?",
             (project_id, seq),
@@ -119,8 +130,14 @@ def restore(project_id: str, seq: int) -> dict:
             ),
         )
         _touch_project(conn, project_id)
-        conn.commit()
+        conn.execute("COMMIT")
         return {"seq": new_seq, "source": "restore", "summary": f"回滚至 v{seq}"}
+    except Exception:
+        try:
+            conn.execute("ROLLBACK")
+        except Exception:  # noqa: BLE001
+            pass
+        raise
     finally:
         conn.close()
 

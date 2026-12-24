@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 
 Mode = Literal["engineer", "team"]
 
@@ -24,6 +24,14 @@ class ByokConfig(BaseModel):
     base_url: str
     token: str
     model: str | None = None
+
+    @field_validator("base_url", "token")
+    @classmethod
+    def _non_empty(cls, value: str) -> str:
+        value = (value or "").strip()
+        if not value:
+            raise ValueError("BYOK 的 base_url 与 token 不能为空")
+        return value
 
 
 class ChatRequest(BaseModel):

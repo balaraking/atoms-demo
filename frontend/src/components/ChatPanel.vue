@@ -1,12 +1,14 @@
 <script setup lang="ts">
-import { ref, watch } from "vue";
+import { computed, ref, watch } from "vue";
 
+import { buildChatRows } from "../chatRows";
+import { readByok } from "../byok";
 import type { ChatMessage } from "../stores/agui";
 import MessageBubble from "./MessageBubble.vue";
 
 const props = defineProps<{
   pid: string;
-  userEntries: { key: number; text: string }[];
+  userEntries: { key: number; text: string; turn?: number }[];
   messages: ChatMessage[];
   reasoningText: string;
   reasoningActive: boolean;
@@ -67,14 +69,11 @@ function saveByok() {
 }
 
 function currentByok(): any | undefined {
-  try {
-    const raw = sessionStorage.getItem(BYOK_KEY);
-    if (raw) return JSON.parse(raw);
-  } catch {
-    /* ignore */
-  }
-  return undefined;
+  return readByok();
 }
+
+// 按轮次分组的展示序列（不能按数组下标配对，评审 I4）
+const chatRows = computed(() => buildChatRows(props.userEntries, props.messages));
 
 function submit() {
   const text = input.value.trim();
@@ -103,25 +102,20 @@ watch(
   <div class="h-full flex flex-col">
     <!-- 消息区 -->
     <div ref="listEl" class="flex-1 overflow-y-auto px-4 py-4 space-y-4">
-      <template v-for="(entry, i) in userEntries" :key="'u' + entry.key">
-        <MessageBubble role="user" :text="entry.text" />
+      <template v-for="row in chatRows" :key="row.kind + row.key">
         <MessageBubble
-          v-if="messages[i]"
-          :key="messages[i].id"
+          v-if="row.kind === 'user'"
+          role="user"
+          :text="row.text"
+        />
+        <MessageBubble
+          v-else
           role="assistant"
-          :agent="messages[i].agent"
-          :text="messages[i].text"
-          :streaming="!messages[i].done"
+          :agent="row.agent"
+          :text="row.text"
+          :streaming="Boolean(row.streaming) && runActive"
         />
       </template>
-      <MessageBubble
-        v-for="m in messages.slice(userEntries.length)"
-        :key="m.id"
-        role="assistant"
-        :agent="m.agent"
-        :text="m.text"
-        :streaming="!m.done && runActive"
-      />
 
       <div
         v-if="reasoningText"

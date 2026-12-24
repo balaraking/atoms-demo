@@ -265,6 +265,7 @@ class AguiEncoder:
         if stage == "done":
             run_id = self._subagent_run_ids.get(agent) or new_id()
             frame = _frame(SUBAGENT_FINISHED, subagentRunId=run_id)
+            frame["name"] = agent  # 协议模型无 name 字段，作为额外属性（允许）——前端据此标注
             if payload.get("result") is not None:
                 frame["result"] = payload["result"]
             return [frame]

@@ -3,13 +3,14 @@ import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
 
 import { getProject, getRunStatus, listModels, stopProject } from "../api";
+import { buildAutofixBody, readByok } from "../byok";
+import { didTurnStart, useAguiStore } from "../stores/agui";
 import ChatPanel from "../components/ChatPanel.vue";
 import EditorPane from "../components/EditorPane.vue";
 import PreviewPane from "../components/PreviewPane.vue";
 import TerminalPane from "../components/TerminalPane.vue";
 import VersionsPane from "../components/VersionsPane.vue";
 import { parseSSEStream } from "../sse";
-import { useAguiStore } from "../stores/agui";
 import { usePendingStore } from "../stores/pending";
 import type { PreviewError, ProjectDetail } from "../types";
 
@@ -19,7 +20,7 @@ const agui = useAguiStore();
 const pending = usePendingStore();
 
 const detail = ref<ProjectDetail | null>(null);
-const userEntries = ref<{ key: number; text: string }[]>([]);
+const userEntries = ref<{ key: number; text: string; turn: number }[]>([]);
 const mode = ref<"engineer" | "team">("engineer");
 const model = ref("");
 const models = ref<string[]>([]);
@@ -44,9 +45,10 @@ async function loadDetail() {
   model.value = d.project.model || "";
   // 历史回放：user 行进聊天气泡，assistant 行 events_json 过同一 dispatch（Terminal 完整还原）
   agui.reset();
+  // 用户条目带轮次：第 i 条 user 行属于第 i 轮（每次发送落一行 user）
   userEntries.value = d.messages
     .filter((m) => m.role === "user")
-    .map((m) => ({ key: m.id, text: m.content }));
+    .map((m, i) => ({ key: m.id, text: m.content, turn: i + 1 }));
   for (const m of d.messages) {
     if (m.role === "assistant") {
       agui.replayEvents(m.events_json);
@@ -89,7 +91,13 @@ async function sendChat(payload: {
   bugfix?: boolean;
   error_context?: any;
 }) {
-  userEntries.value.push({ key: --userSeq, text: payload.message });
+  // 待发消息属于"下一轮"：RUN_STARTED 时 turnCount 会自增到同一个数
+  userEntries.value.push({
+    key: --userSeq,
+    text: payload.message,
+    turn: agui.turnCount + 1,
+  });
+  const frames: Record<string, any>[] = [];
   try {
     const res = await fetch(`/api/projects/${props.pid}/chat`, {
       method: "POST",
@@ -101,15 +109,21 @@ async function sendChat(payload: {
         type: "RUN_ERROR",
         message: res.status === 409 ? "该项目已有进行中的任务" : `请求失败（${res.status}）`,
       });
-      return;
+      return; // 未落库：不重载（保留用户气泡与报错，评审 I3）
     }
     for await (const frame of parseSSEStream(res)) {
+      frames.push(frame);
       agui.dispatch(frame);
     }
-  } catch (e) {
+  } catch {
     agui.dispatch({ type: "RUN_ERROR", message: "连接中断" });
+    return; // 未落库：保留本地状态
   } finally {
-    await loadDetail(); // 刷新版本/文件/统计
+    // 只有真的开跑过（RUN_STARTED）服务端才有这轮的落库记录，才值得重载回放；
+    // 预检拒绝（预算/网关/忙碌）只有单帧 RUN_ERROR，重载会把用户气泡和报错一起清掉（评审 I3）
+    if (didTurnStart(frames)) {
+      await loadDetail();
+    }
   }
 }
 
@@ -127,13 +141,8 @@ async function onStop() {
 }
 
 async function onAutofix(errors: PreviewError[]) {
-  await sendChat({
-    message: "请修复预览中报告的运行时错误（见错误上下文），做最小改动。",
-    mode: mode.value,
-    model: model.value || null,
-    bugfix: true,
-    error_context: { errors },
-  });
+  // Auto-Fix 也要带 BYOK（评审 I5）：否则配了自带 Key 的用户在这里会吃服务端预算
+  await sendChat(buildAutofixBody(mode.value, model.value || null, errors, readByok()));
 }
 
 /** 手动保存 / 版本回滚之后：刷新文件树与版本列表，并让预览整体重载 */
@@ -157,7 +166,12 @@ onMounted(async () => {
   // 首条消息待发（首页带来；sessionStorage 防误刷新丢失）
   const first = pending.take(props.pid);
   if (first) {
-    await sendChat({ message: first, mode: mode.value, model: model.value || null });
+    await sendChat({
+      message: first,
+      mode: mode.value,
+      model: model.value || null,
+      byok: readByok(), // 首条消息同样要带 BYOK（评审 I5）
+    });
   }
 });
 

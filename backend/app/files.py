@@ -7,7 +7,7 @@ from pathlib import Path
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-from . import db, versions
+from . import db, runs, versions
 from .agent.cage import resolve_in_workspace
 from .config import get_settings
 from .db import get_conn
@@ -66,6 +66,8 @@ def read_file(pid: str, path: str = ""):
 
 @router.put("/{pid}/files")
 def write_file(pid: str, body: FileWrite):
+    if pid in runs.RUNS:
+        raise HTTPException(409, "该项目有进行中的任务，完成或停止后再编辑")
     ws = _require_workspace(pid)
     resolved = resolve_in_workspace(ws, body.path)
     if resolved is None:

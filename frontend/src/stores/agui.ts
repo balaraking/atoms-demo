@@ -7,6 +7,13 @@ export interface ChatMessage {
   agent: string; // mike / emma / bob / alex / ""（未知按 mike）
   text: string;
   done: boolean;
+  /** 所属轮次（1 起；RUN_STARTED 自增）——聊天分组不能按下标配对（评审 I4） */
+  turn: number;
+}
+
+/** 这批帧里是否有"真的开跑"的 RUN_STARTED（预检拒绝只有单帧 RUN_ERROR，不会落库） */
+export function didTurnStart(frames: AguiFrame[]): boolean {
+  return frames.some((f) => f && f.type === "RUN_STARTED");
 }
 
 export interface TerminalEvent {
@@ -15,6 +22,7 @@ export interface TerminalEvent {
   agent?: string;
   label: string;
   detail?: string;
+  toolCallId?: string;
   tone: "normal" | "error" | "muted";
   /** 显示用时刻 */
   time: string;
@@ -76,6 +84,10 @@ export const useAguiStore = defineStore("agui", {
     collectErrors: false, // run.active 期间静音（生成中途模块 404 是常态）
     turnStats: null as TurnStats | null,
     lastRunError: null as string | null,
+    /** 已开始的轮数（RUN_STARTED 自增；reset 归零） */
+    turnCount: 0,
+    /** subagentRunId -> 角色名（SUBAGENT_FINISHED 缺 name 时查它） */
+    _subagents: {} as Record<string, string>,
     /** 每次自增都请求预览整体重载（回滚、手改保存后由工作台触发） */
     previewNonce: 0,
     _seq: 0,
@@ -94,7 +106,10 @@ export const useAguiStore = defineStore("agui", {
       this.errors = [];
       this.collectErrors = false;
       this.turnStats = null;
-      this.lastRunError = null;
+      this.turnCount = 0;
+      this._subagents = {};
+      // 注意：不清 lastRunError —— loadDetail 的 reset 不能吞掉"失败发送"的报错
+      // （预检拒绝/网络错误不会落库，回放里也没有；评审 I3）。下一次 RUN_STARTED 才清。
     },
     _term(e: Omit<TerminalEvent, "key" | "time" | "epochMs">, frame?: AguiFrame) {
       // 用帧自带的原始时间（整数 epoch 毫秒）：回放历史时显示事件发生的时刻，而非回放时刻
@@ -129,6 +144,7 @@ export const useAguiStore = defineStore("agui", {
       switch (frame.type) {
         case "RUN_STARTED": {
           this.runActive = true;
+          this.turnCount += 1;
           this.beginTurn();
           const mode = frame.mode || "";
           const model = frame.model || "";
@@ -171,6 +187,7 @@ export const useAguiStore = defineStore("agui", {
             agent: frame.agent || "",
             text: "",
             done: false,
+            turn: this.turnCount,
           });
           break;
         }
@@ -178,7 +195,13 @@ export const useAguiStore = defineStore("agui", {
           // 服务端会合成 START；若流里缺失（重连/乱序），懒建消息而不是丢字
           let msg = this.messages.find((m) => m.id === frame.messageId);
           if (!msg) {
-            this.messages.push({ id: frame.messageId, agent: frame.agent || "", text: "", done: false });
+            this.messages.push({
+              id: frame.messageId,
+              agent: frame.agent || "",
+              text: "",
+              done: false,
+              turn: this.turnCount,
+            });
             msg = this.messages[this.messages.length - 1];
           }
           msg.text += frame.delta || "";
@@ -219,8 +242,41 @@ export const useAguiStore = defineStore("agui", {
             agent: frame.agent,
             label: `⚙ ${frame.toolCallName || "tool"}`,
             detail,
+            toolCallId: frame.toolCallId,
             tone: "normal",
           });
+          break;
+        }
+        case "TOOL_CALL_ARGS": {
+          // 编码器把 tool_input JSON 放在 ARGS 帧的 delta 里（评审 I8）——
+          // 取首选字符串字段填进对应的终端行，Terminal 才看得到文件路径
+          const ev = [...this.terminalEvents]
+            .reverse()
+            .find((e) => e.kind === "tool" && e.toolCallId === frame.toolCallId);
+          if (ev && typeof frame.delta === "string") {
+            try {
+              const input = JSON.parse(frame.delta);
+              if (input && typeof input === "object") {
+                const preferred = ["file_path", "path", "pattern", "url", "query"];
+                let picked = "";
+                for (const k of preferred) {
+                  if (typeof input[k] === "string" && input[k]) {
+                    picked = input[k];
+                    break;
+                  }
+                }
+                if (!picked) {
+                  const first = Object.values(input).find(
+                    (v) => typeof v === "string" && (v as string).length < 200,
+                  );
+                  if (typeof first === "string") picked = first;
+                }
+                if (picked) ev.detail = picked.slice(0, TOOL_RESULT_DETAIL_MAX);
+              }
+            } catch {
+              /* 非 JSON 增量：忽略 */
+            }
+          }
           break;
         }
         case "TOOL_CALL_RESULT": {
@@ -233,11 +289,22 @@ export const useAguiStore = defineStore("agui", {
           break;
         }
         case "SUBAGENT_STARTED": {
+          if (frame.subagentRunId && frame.name) {
+            this._subagents[frame.subagentRunId] = frame.name;
+          }
           term({ kind: "stage", agent: frame.name, label: `▶ ${frame.name} 开始`, tone: "muted" });
           break;
         }
         case "SUBAGENT_FINISHED": {
-          term({ kind: "stage", agent: frame.name, label: `■ ${frame.name} 完成`, tone: "muted" });
+          // AG-UI 模型的 SUBAGENT_FINISHED 没有 name 字段：后端在附加属性里带了 name，
+          // 旧数据/缺省时查 STARTED 记下的映射（评审 I8）
+          const name = frame.name || this._subagents[frame.subagentRunId] || "";
+          term({
+            kind: "stage",
+            agent: name || undefined,
+            label: name ? `■ ${name} 完成` : "■ 子代理完成",
+            tone: "muted",
+          });
           break;
         }
         default: {

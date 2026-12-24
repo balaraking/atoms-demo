@@ -46,6 +46,17 @@ def build_options(
     publish: Callable[[list[str]], Awaitable[None]] | None = None,
 ) -> Any:
     settings = get_settings()
+    if byok:
+        # BYOK 必须完整：绝不按字段混用——空的 token 回落服务端凭证会把
+        # 服务端网关密钥发给用户指定的 base_url（评审 C1）。
+        byok_token = str(byok.get("token") or "").strip()
+        byok_base = str(byok.get("base_url") or "").strip()
+        if not byok_token or not byok_base:
+            raise ValueError("BYOK 配置不完整：base_url 与 token 必须同时提供")
+        cred_token, cred_base = byok_token, byok_base
+    else:
+        cred_token, cred_base = settings.anthropic_auth_token, settings.anthropic_base_url
+
     env: dict[str, str] = {
         "CLAUDE_CONFIG_DIR": str(settings.claude_config_dir),
         "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
@@ -53,9 +64,9 @@ def build_options(
         "CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS": "1",
         "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1",
         "CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH": "1",
-        # BYOK 优先，服务端凭证兜底；只进子进程 env，绝不落库/进事件流
-        "ANTHROPIC_AUTH_TOKEN": (byok or {}).get("token") or settings.anthropic_auth_token,
-        "ANTHROPIC_BASE_URL": (byok or {}).get("base_url") or settings.anthropic_base_url,
+        # 只进子进程 env，绝不落库/进事件流
+        "ANTHROPIC_AUTH_TOKEN": cred_token,
+        "ANTHROPIC_BASE_URL": cred_base,
     }
 
     allowed_tools = list(_BASE_TOOLS)

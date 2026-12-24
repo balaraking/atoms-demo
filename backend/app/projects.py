@@ -112,6 +112,8 @@ def project_run_status(pid: str):
 
 @router.post("/projects/{pid}/versions/{seq}/restore")
 def restore_version(pid: str, seq: int):
+    if pid in runs.RUNS:
+        raise HTTPException(409, "该项目有进行中的任务，完成或停止后再回滚")
     conn = get_conn()
     try:
         _project_row(conn, pid)

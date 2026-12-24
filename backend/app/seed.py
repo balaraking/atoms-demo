@@ -34,6 +34,25 @@ def _default_seed_dir() -> Path:
 
 DEFAULT_SEED_DIR = _default_seed_dir()
 
+_TEXT_SUFFIXES = frozenset(
+    {".html", ".htm", ".js", ".mjs", ".css", ".json", ".txt", ".md", ".svg", ".xml", ".yml", ".yaml"}
+)
+
+
+def _scrub_text_files(root: Path, replacements: list[tuple[str, str]]) -> None:
+    """把导出目录里文本文件中的本机绝对路径抹成相对形式（种子会进公开仓库）。"""
+    if not root.is_dir():
+        return
+    for path in root.rglob("*"):
+        if path.is_file() and path.suffix.lower() in _TEXT_SUFFIXES:
+            try:
+                text = path.read_text(encoding="utf-8")
+            except (UnicodeDecodeError, OSError):
+                continue
+            scrubbed = _scrub_value(text, replacements)
+            if scrubbed != text:
+                path.write_text(scrubbed, encoding="utf-8")
+
 
 def _rows(conn, sql: str, pid: str) -> list[dict]:
     return [dict(r) for r in conn.execute(sql, (pid,)).fetchall()]
@@ -93,6 +112,9 @@ def export_project(pid: str, seed_dir: Path | None = None) -> Path:
         src = settings.snapshots_of(pid) / f"v{seq}"
         if src.is_dir():
             shutil.copytree(src, snaps_dest / f"v{seq}")
+    # 文本文件内容里也可能带本机路径（如生成的 README 写了绝对路径）
+    _scrub_text_files(ws_dest, scrub)
+    _scrub_text_files(snaps_dest, scrub)
     return dest
 
 

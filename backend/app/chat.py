@@ -57,8 +57,15 @@ def _require_project(pid: str) -> None:
 async def chat(pid: str, req: ChatRequest):
     _require_project(pid)
 
-    # ⓪ 网关预检：配错时即时给出明确提示（否则 CLI 要按退避重试约 3 分钟才报错）
-    gw = gateway.status(base_url=req.byok.base_url if req.byok else None)
+    # ⓪ 网关预检：配错时即时给出明确提示（否则 CLI 要按退避重试约 3 分钟才报错）。
+    # 同步 DNS/TCP 放线程里跑并限时——不得阻塞事件循环（评审 I6）。
+    probe_base = req.byok.base_url if req.byok else None
+    try:
+        gw = await asyncio.wait_for(
+            asyncio.to_thread(gateway.status, None, probe_base), timeout=4.0
+        )
+    except asyncio.TimeoutError:
+        gw = {"configured": True, "reachable": False, "detail": "网关探测超时"}
     if not gw["reachable"]:
         return _sse_single(
             {

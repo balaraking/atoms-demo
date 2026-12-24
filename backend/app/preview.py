@@ -102,9 +102,13 @@ def serve_preview(pid: str, path: str):
     if _has_dot_component(resolved, ws.resolve()):
         raise HTTPException(404, "文件不存在")
 
+    # CSP sandbox 与 nosniff 必须对所有响应生效：SVG 直接打开也能在应用源下执行脚本
+    # （可读同源 sessionStorage），只给 HTML 加头是不够的（评审 M4）。
     base_headers = {
         "Access-Control-Allow-Origin": "*",
         "Cache-Control": "no-store",
+        "Content-Security-Policy": CSP_SANDBOX,
+        "X-Content-Type-Options": "nosniff",
     }
 
     suffix = resolved.suffix.lower()
@@ -113,7 +117,7 @@ def serve_preview(pid: str, path: str):
         return Response(
             content=_inject_probe(html),
             media_type=_MIME_OVERRIDES[suffix],
-            headers={**base_headers, "Content-Security-Policy": CSP_SANDBOX},
+            headers=base_headers,
         )
 
     media_type = _MIME_OVERRIDES.get(suffix) or "application/octet-stream"
