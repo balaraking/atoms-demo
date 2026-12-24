@@ -1,0 +1,22 @@
+# 运行时与本地环境
+.venv/
+__pycache__/
+*.pyc
+data/
+backend/.env
+
+# IDE / 私密文档（不入公开仓库）
+.idea/
+*.iml
+docs/*.pdf
+
+# 前端
+node_modules/
+frontend/dist/
+
+# 脚手架杂项
+.DS_Store
+*.log
+# 构建产物
+*.egg-info/
+build/

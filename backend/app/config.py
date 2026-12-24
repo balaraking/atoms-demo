@@ -1,0 +1,85 @@
+"""全局配置：环境变量读取与数据目录管理。
+
+凭证纪律（设计文档 §3/§14）：ANTHROPIC_AUTH_TOKEN / ANTHROPIC_BASE_URL
+只存在于环境变量与 gitignore 的 backend/.env，绝不落库、绝不进事件流。
+"""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from functools import lru_cache
+from pathlib import Path
+
+_DEFAULT_DATA_DIR = "./data"
+
+
+@dataclass(frozen=True)
+class Settings:
+    anthropic_auth_token: str = ""
+    anthropic_base_url: str = ""
+    models: tuple[str, ...] = ()
+    max_turns: int = 50
+    daily_token_budget: int = 2_000_000
+    data_dir: Path = Path(_DEFAULT_DATA_DIR)
+    semaphore: int = 2
+
+    @property
+    def workspaces_dir(self) -> Path:
+        return self.data_dir / "workspaces"
+
+    @property
+    def snapshots_dir(self) -> Path:
+        return self.data_dir / "snapshots"
+
+    @property
+    def claude_config_dir(self) -> Path:
+        return self.data_dir / "claude-config"
+
+    def workspace_of(self, project_id: str) -> Path:
+        return self.workspaces_dir / project_id
+
+    def snapshots_of(self, project_id: str) -> Path:
+        return self.snapshots_dir / project_id
+
+    def ensure_dirs(self) -> None:
+        """启动/Spike 前调用：建好全部数据目录。"""
+        for d in (
+            self.data_dir,
+            self.workspaces_dir,
+            self.snapshots_dir,
+            self.claude_config_dir,
+        ):
+            d.mkdir(parents=True, exist_ok=True)
+
+
+def load_env_file(path: Path | None = None) -> None:
+    """把 backend/.env 的 KEY=VALUE 注入环境（已存在的变量不覆盖）。
+
+    不引入 python-dotenv：格式刻意简单，注释与空行忽略。
+    """
+    env_path = path or Path(__file__).resolve().parent.parent / ".env"
+    if not env_path.exists():
+        return
+    for line in env_path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    load_env_file()
+    return Settings(
+        anthropic_auth_token=os.environ.get("ANTHROPIC_AUTH_TOKEN", ""),
+        anthropic_base_url=os.environ.get("ANTHROPIC_BASE_URL", ""),
+        models=tuple(
+            m.strip() for m in os.environ.get("ATOMS_MODELS", "").split(",") if m.strip()
+        ),
+        max_turns=int(os.environ.get("ATOMS_MAX_TURNS", "50")),
+        daily_token_budget=int(os.environ.get("ATOMS_DAILY_TOKEN_BUDGET", "2000000")),
+        data_dir=Path(os.environ.get("ATOMS_DATA_DIR", _DEFAULT_DATA_DIR)),
+        semaphore=int(os.environ.get("ATOMS_SEMAPHORE", "2")),
+    )

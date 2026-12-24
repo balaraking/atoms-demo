@@ -1,0 +1,40 @@
+"""FastAPI 应用装配。"""
+
+from __future__ import annotations
+
+from contextlib import asynccontextmanager
+from importlib.metadata import PackageNotFoundError, version
+from typing import AsyncIterator
+
+from fastapi import FastAPI
+
+from .config import get_settings
+
+
+def _app_version() -> str:
+    try:
+        return version("atoms-demo")
+    except PackageNotFoundError:
+        return "0.0.0-dev"
+
+
+@asynccontextmanager
+async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
+    get_settings().ensure_dirs()
+    from . import db
+
+    db.init()
+    yield
+
+
+def create_app() -> FastAPI:
+    app = FastAPI(title="Atoms Demo", lifespan=_lifespan)
+
+    @app.get("/api/health")
+    def health() -> dict:
+        return {"ok": True, "version": _app_version()}
+
+    return app
+
+
+app = create_app()
