@@ -4,13 +4,15 @@ import { useRouter } from "vue-router";
 
 import { getProject, getRunStatus, listModels, stopProject } from "../api";
 import { buildAutofixBody, readByok } from "../byok";
-import { didTurnStart, useAguiStore } from "../stores/agui";
+import ApiConfigModal from "../components/ApiConfigModal.vue";
 import ChatPanel from "../components/ChatPanel.vue";
 import EditorPane from "../components/EditorPane.vue";
 import PreviewPane from "../components/PreviewPane.vue";
 import TerminalPane from "../components/TerminalPane.vue";
 import VersionsPane from "../components/VersionsPane.vue";
 import { parseSSEStream } from "../sse";
+import { didTurnStart, useAguiStore } from "../stores/agui";
+import { useByokStore } from "../stores/byok";
 import { usePendingStore } from "../stores/pending";
 import type { PreviewError, ProjectDetail } from "../types";
 
@@ -18,34 +20,31 @@ const props = defineProps<{ pid: string }>();
 const router = useRouter();
 const agui = useAguiStore();
 const pending = usePendingStore();
+const byok = useByokStore();
 
 const detail = ref<ProjectDetail | null>(null);
 const userEntries = ref<{ key: number; text: string; turn: number }[]>([]);
 const mode = ref<"engineer" | "team">("engineer");
 const model = ref("");
 const models = ref<string[]>([]);
-const tab = ref<"preview" | "terminal" | "editor" | "versions">("preview");
+const tab = ref<"preview" | "editor" | "terminal" | "versions">("preview");
 const loadError = ref("");
+const chatCollapsed = ref(false);
+const previewMobile = ref(false);
+const previewReloadTick = ref(0);
 
 let pollTimer: ReturnType<typeof setTimeout> | null = null;
 let userSeq = 0;
 
-const hasByok = computed(() => {
-  try {
-    return Boolean(sessionStorage.getItem("atoms:byok"));
-  } catch {
-    return false;
-  }
-});
+const hasByok = computed(() => byok.configured);
 
 async function loadDetail() {
   const d = await getProject(props.pid);
   detail.value = d;
+  loadError.value = "";
   mode.value = (d.project.mode as "engineer" | "team") || "engineer";
   model.value = d.project.model || "";
-  // 历史回放：user 行进聊天气泡，assistant 行 events_json 过同一 dispatch（Terminal 完整还原）
   agui.reset();
-  // 用户条目带轮次：第 i 条 user 行属于第 i 轮（每次发送落一行 user）
   userEntries.value = d.messages
     .filter((m) => m.role === "user")
     .map((m, i) => ({ key: m.id, text: m.content, turn: i + 1 }));
@@ -66,7 +65,7 @@ function startPolling() {
     try {
       const status = await getRunStatus(props.pid);
       if (!status.active) {
-        await loadDetail(); // 轮次结束：拉全量并回放
+        await loadDetail();
         return;
       }
     } catch {
@@ -91,7 +90,6 @@ async function sendChat(payload: {
   bugfix?: boolean;
   error_context?: any;
 }) {
-  // 待发消息属于"下一轮"：RUN_STARTED 时 turnCount 会自增到同一个数
   userEntries.value.push({
     key: --userSeq,
     text: payload.message,
@@ -109,7 +107,7 @@ async function sendChat(payload: {
         type: "RUN_ERROR",
         message: res.status === 409 ? "该项目已有进行中的任务" : `请求失败（${res.status}）`,
       });
-      return; // 未落库：不重载（保留用户气泡与报错，评审 I3）
+      return;
     }
     for await (const frame of parseSSEStream(res)) {
       frames.push(frame);
@@ -117,10 +115,8 @@ async function sendChat(payload: {
     }
   } catch {
     agui.dispatch({ type: "RUN_ERROR", message: "连接中断" });
-    return; // 未落库：保留本地状态
+    return;
   } finally {
-    // 只有真的开跑过（RUN_STARTED）服务端才有这轮的落库记录，才值得重载回放；
-    // 预检拒绝（预算/网关/忙碌）只有单帧 RUN_ERROR，重载会把用户气泡和报错一起清掉（评审 I3）
     if (didTurnStart(frames)) {
       await loadDetail();
     }
@@ -141,17 +137,16 @@ async function onStop() {
 }
 
 async function onAutofix(errors: PreviewError[]) {
-  // Auto-Fix 也要带 BYOK（评审 I5）：否则配了自带 Key 的用户在这里会吃服务端预算
   await sendChat(buildAutofixBody(mode.value, model.value || null, errors, readByok()));
 }
 
-/** 手动保存 / 版本回滚之后：刷新文件树与版本列表，并让预览整体重载 */
 async function onWorkspaceChanged() {
   await loadDetail();
   agui.requestPreviewReload();
 }
 
 onMounted(async () => {
+  byok.refresh();
   try {
     models.value = (await listModels()).models;
   } catch {
@@ -160,17 +155,16 @@ onMounted(async () => {
   try {
     await loadDetail();
   } catch {
-    loadError.value = "项目加载失败";
+    loadError.value = "后端暂未连接";
     return;
   }
-  // 首条消息待发（首页带来；sessionStorage 防误刷新丢失）
   const first = pending.take(props.pid);
   if (first) {
     await sendChat({
       message: first,
       mode: mode.value,
       model: model.value || null,
-      byok: readByok(), // 首条消息同样要带 BYOK（评审 I5）
+      byok: readByok(),
     });
   }
 });
@@ -181,43 +175,263 @@ function fmtDuration(ms: number | null): string {
   if (ms == null) return "";
   return `${(ms / 1000).toFixed(1)}s`;
 }
-
-function fmtTokens(n: number | null): string {
-  if (n == null) return "";
-  return n.toLocaleString() + " tokens";
-}
 </script>
 
 <template>
-  <div class="h-[calc(100vh-53px)] flex flex-col">
-    <!-- 顶栏 -->
-    <div class="flex items-center gap-3 px-4 py-2 border-b border-neutral-200 dark:border-neutral-800 bg-white/80 dark:bg-neutral-900/80 backdrop-blur">
-      <button class="text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200 text-sm" @click="router.push('/')">←</button>
-      <h1 class="font-semibold text-sm truncate max-w-[240px]">
-        {{ detail?.project.name || "…" }}
-      </h1>
-      <span v-if="agui.turnStats" class="text-[11px] text-neutral-400 hidden sm:inline">
-        v{{ agui.turnStats.versionSeq }} · {{ fmtDuration(agui.turnStats.durationMs) }}
-        <template v-if="agui.turnStats.tokens"> · {{ fmtTokens(agui.turnStats.tokens) }}</template>
-      </span>
-      <span v-if="agui.runActive" class="text-[11px] text-violet-500 flex items-center gap-1.5">
-        <span class="w-1.5 h-1.5 rounded-full bg-violet-500 animate-pulse"></span>
-        运行中
-      </span>
-      <a
-        v-if="detail"
-        :href="`/api/projects/${pid}/export`"
-        class="ml-auto text-xs px-2.5 py-1.5 rounded-lg border border-neutral-200 dark:border-neutral-700 hover:border-violet-400 text-neutral-600 dark:text-neutral-300"
+  <div class="h-screen w-full flex flex-col bg-[#F7F7F8] text-[#171717] overflow-hidden">
+    <!-- Unified Atoms Top Bar (matches image_0b17abc3.png & image_ee120d4b.png) -->
+    <header class="h-12 px-3 flex items-center gap-3 shrink-0 bg-[#F7F7F8]">
+      <!-- Left Zone: Brand + Project Name + History & Collapse Chat Controls -->
+      <div
+        class="flex items-center justify-between gap-2 shrink-0 transition-all"
+        :class="chatCollapsed ? 'w-auto' : 'w-auto md:w-[36%] lg:w-[34%] md:min-w-[330px] md:max-w-[440px]'"
       >
-        ⬇ 下载
-      </a>
-    </div>
+        <div class="flex items-center gap-2 min-w-0">
+          <button
+            type="button"
+            aria-label="返回首页"
+            title="返回首页"
+            class="w-7 h-7 rounded-full bg-[#171717] flex items-center justify-center shrink-0 hover:opacity-90 transition"
+            @click="router.push('/')"
+          >
+            <svg class="w-4 h-4 text-white" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <circle cx="9.2" cy="9.2" r="3.4" />
+              <circle cx="15.4" cy="14.8" r="2.5" />
+              <circle cx="15.8" cy="8.4" r="1.6" />
+            </svg>
+          </button>
 
-    <p v-if="loadError" class="p-6 text-red-500 text-sm">{{ loadError }}</p>
+          <button
+            type="button"
+            class="inline-flex items-center gap-1 min-w-0 px-1.5 py-1 rounded-lg hover:bg-[#EAEAEF] transition text-left"
+            @click="router.push('/')"
+          >
+            <h1 class="text-[14px] font-semibold text-[#171717] truncate max-w-[180px] sm:max-w-[220px]">
+              {{ detail?.project.name || (loadError ? `项目 ${pid}` : "加载中…") }}
+            </h1>
+            <svg class="w-3.5 h-3.5 text-[#8E8E93] shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M6 9l6 6 6-6" />
+            </svg>
+          </button>
+        </div>
 
-    <!-- 双栏 -->
-    <div v-else class="flex-1 grid md:grid-cols-[minmax(360px,42%)_1fr] overflow-hidden">
-      <div class="border-r border-neutral-200 dark:border-neutral-800 overflow-hidden">
+        <div class="flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            aria-label="查看版本历史"
+            title="版本历史"
+            class="h-7 w-7 rounded-lg flex items-center justify-center transition"
+            :class="tab === 'versions' ? 'bg-[#E9E9EC] text-[#171717]' : 'text-[#71717A] hover:text-[#171717] hover:bg-[#EAEAEF]'"
+            @click="tab = 'versions'"
+          >
+            <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M3 12a9 9 0 103-6.7L3 8m0-5v5h5" />
+              <path stroke-linecap="round" stroke-linejoin="round" d="M12 7v5l3 2" />
+            </svg>
+          </button>
+
+          <button
+            type="button"
+            :aria-label="chatCollapsed ? '展开对话面板' : '收起对话面板'"
+            :title="chatCollapsed ? '展开对话面板' : '收起对话面板'"
+            class="hidden md:flex h-7 w-7 rounded-lg items-center justify-center text-[#71717A] hover:text-[#171717] hover:bg-[#EAEAEF] transition"
+            @click="chatCollapsed = !chatCollapsed"
+          >
+            <svg
+              class="w-4 h-4 transition-transform"
+              :class="chatCollapsed ? 'rotate-180' : ''"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.8"
+            >
+              <path stroke-linecap="round" stroke-linejoin="round" d="M11 17l-5-5 5-5M18 17l-5-5 5-5" />
+            </svg>
+          </button>
+        </div>
+      </div>
+
+      <!-- Right Zone: Segmented View Tabs + Preview Toolbar + Actions -->
+      <div class="flex-1 min-w-0 flex items-center justify-between gap-2">
+        <!-- Segmented Pill Switcher (mirrors 预览 / 代码 / 终端 / 版本) -->
+        <div class="inline-flex items-center gap-0.5 p-1 rounded-xl bg-[#ECECEF]" role="tablist" aria-label="工作区视图切换">
+          <button
+            type="button"
+            role="tab"
+            :aria-selected="tab === 'preview'"
+            class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[13px] transition whitespace-nowrap"
+            :class="
+              tab === 'preview'
+                ? 'bg-white text-[#171717] font-medium shadow-[0_1px_2px_rgba(0,0,0,0.06)]'
+                : 'text-[#52525B] hover:text-[#171717]'
+            "
+            @click="tab = 'preview'"
+          >
+            <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M2.04 12.32a1 1 0 010-.64C3.42 7.51 7.36 4.5 12 4.5s8.58 3.01 9.96 7.18a1 1 0 010 .64C20.58 16.49 16.64 19.5 12 19.5S3.42 16.49 2.04 12.32z" />
+              <circle cx="12" cy="12" r="2.8" />
+            </svg>
+            <span v-if="tab === 'preview'">预览</span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            :aria-selected="tab === 'editor'"
+            class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[13px] transition whitespace-nowrap"
+            :class="
+              tab === 'editor'
+                ? 'bg-white text-[#171717] font-medium shadow-[0_1px_2px_rgba(0,0,0,0.06)]'
+                : 'text-[#52525B] hover:text-[#171717]'
+            "
+            @click="tab = 'editor'"
+          >
+            <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M8 9l-4 3 4 3M16 9l4 3-4 3M13.5 6l-3 12" />
+            </svg>
+            <span v-if="tab === 'editor'">代码</span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            :aria-selected="tab === 'terminal'"
+            class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[13px] transition whitespace-nowrap"
+            :class="
+              tab === 'terminal'
+                ? 'bg-white text-[#171717] font-medium shadow-[0_1px_2px_rgba(0,0,0,0.06)]'
+                : 'text-[#52525B] hover:text-[#171717]'
+            "
+            @click="tab = 'terminal'"
+          >
+            <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+              <rect x="3" y="4" width="18" height="16" rx="2.5" />
+              <path stroke-linecap="round" stroke-linejoin="round" d="M7 9l3 3-3 3M13 15h4" />
+            </svg>
+            <span v-if="tab === 'terminal'">终端</span>
+            <span v-if="agui.runActive" class="w-1.5 h-1.5 rounded-full bg-[#2563EB]"></span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            :aria-selected="tab === 'versions'"
+            class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[13px] transition whitespace-nowrap"
+            :class="
+              tab === 'versions'
+                ? 'bg-white text-[#171717] font-medium shadow-[0_1px_2px_rgba(0,0,0,0.06)]'
+                : 'text-[#52525B] hover:text-[#171717]'
+            "
+            @click="tab = 'versions'"
+          >
+            <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+              <circle cx="12" cy="12" r="9" />
+              <path stroke-linecap="round" stroke-linejoin="round" d="M12 7v5l3 2" />
+            </svg>
+            <span v-if="tab === 'versions'">版本</span>
+          </button>
+        </div>
+
+        <!-- Contextual Preview URL & Viewport Controls (mirrors image_ee120d4b.png center bar) -->
+        <div v-if="tab === 'preview'" class="hidden lg:flex items-center gap-2">
+          <button
+            type="button"
+            :aria-label="previewMobile ? '切换到桌面视口' : '切换到手机视口'"
+            :title="previewMobile ? '切换到桌面视口' : '切换到手机视口'"
+            class="h-8 w-8 rounded-lg flex items-center justify-center transition"
+            :class="previewMobile ? 'bg-white border border-[#E6E6EA] text-[#171717]' : 'text-[#52525B] hover:bg-[#EAEAEF] hover:text-[#171717]'"
+            @click="previewMobile = !previewMobile"
+          >
+            <svg v-if="!previewMobile" class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75">
+              <rect x="3" y="4" width="18" height="12" rx="2" />
+              <path stroke-linecap="round" d="M8 20h8M12 16v4" />
+            </svg>
+            <svg v-else class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75">
+              <rect x="6" y="2.5" width="12" height="19" rx="2.5" />
+              <path stroke-linecap="round" d="M11 18h2" />
+            </svg>
+          </button>
+
+          <div class="h-8 px-2.5 rounded-xl bg-white border border-[#E6E6EA] flex items-center gap-2 text-[12px] text-[#52525B]">
+            <button
+              type="button"
+              aria-label="刷新预览"
+              title="刷新预览"
+              class="text-[#71717A] hover:text-[#171717] transition"
+              @click="previewReloadTick++"
+            >
+              <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M21 12a9 9 0 11-2.64-6.36L21 8m0-5v5h-5" />
+              </svg>
+            </button>
+            <svg class="w-3.5 h-3.5 text-[#71717A]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M3 10.5L12 3l9 7.5V20a1 1 0 01-1 1h-5.5v-6.5h-5V21H4a1 1 0 01-1-1v-9.5z" />
+            </svg>
+            <span class="min-w-[96px] text-center text-[#27272A] font-medium">首页</span>
+          </div>
+
+          <a
+            :href="`/preview/${pid}/`"
+            target="_blank"
+            aria-label="在新窗口打开预览"
+            title="新窗口打开（受 CSP sandbox 隔离）"
+            class="h-8 w-8 rounded-lg flex items-center justify-center text-[#52525B] hover:bg-[#EAEAEF] hover:text-[#171717] transition"
+          >
+            <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 01-1 1H5a1 1 0 01-1-1V7a1 1 0 011-1h5" />
+            </svg>
+          </a>
+        </div>
+
+        <!-- Right Status & Action Controls -->
+        <div class="flex items-center gap-2 shrink-0">
+          <span v-if="agui.turnStats && !agui.runActive" class="hidden xl:inline text-[12px] text-[#71717A] tabular-nums">
+            v{{ agui.turnStats.versionSeq }} · {{ fmtDuration(agui.turnStats.durationMs) }}
+          </span>
+
+          <span
+            v-if="agui.runActive"
+            class="inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-[#EFF4FF] border border-[#BFDBFE] text-[12px] font-medium text-[#2563EB] whitespace-nowrap"
+          >
+            <span>正在运行智能体</span>
+            <span class="w-1.5 h-1.5 rounded-full bg-[#2563EB] animate-pulse"></span>
+          </span>
+
+          <span v-else-if="loadError" class="hidden sm:inline text-[12px] text-[#8E8E93]">
+            {{ loadError }}
+          </span>
+
+          <button
+            type="button"
+            class="h-8 px-3 rounded-full text-[12px] font-medium border transition whitespace-nowrap"
+            :class="
+              hasByok
+                ? 'bg-[#ECFDF5] border-[#BBF7D0] text-[#15803D] hover:bg-[#DCFCE7]'
+                : 'bg-white border-[#3B82F6]/45 text-[#2563EB] hover:bg-[#EFF6FF]'
+            "
+            @click="byok.openModal()"
+          >
+            {{ hasByok ? `API · ${byok.hostLabel}` : "配置 API Key" }}
+          </button>
+
+          <a
+            :href="`/api/projects/${pid}/export`"
+            class="h-8 px-3.5 rounded-xl text-[12px] font-medium bg-[#6393F8] hover:bg-[#4F83F5] text-white inline-flex items-center justify-center transition whitespace-nowrap"
+          >
+            导出
+          </a>
+        </div>
+      </div>
+    </header>
+
+    <!-- Dual-Pane Body: Left Chat + Right Rounded Workspace Card -->
+    <div class="flex-1 flex min-h-0 overflow-hidden pb-2.5 pr-2.5 pl-1">
+      <!-- Left Chat Pane -->
+      <section
+        v-if="!chatCollapsed"
+        class="w-full md:w-[36%] lg:w-[34%] md:min-w-[330px] md:max-w-[440px] shrink-0 overflow-hidden"
+        aria-label="智能体对话"
+      >
         <ChatPanel
           :pid="pid"
           :user-entries="userEntries"
@@ -234,39 +448,43 @@ function fmtTokens(n: number | null): string {
           @stop="onStop"
           @update="(u: any) => { if (u.mode) mode = u.mode; if (u.model !== undefined) model = u.model }"
         />
-      </div>
+      </section>
 
-      <div class="flex flex-col overflow-hidden">
-        <div class="flex items-center gap-1 px-3 py-2 border-b border-neutral-200 dark:border-neutral-800 bg-white/60 dark:bg-neutral-900/60 text-sm">
-          <button
-            v-for="t in ['preview', 'terminal', 'editor', 'versions'] as const"
-            :key="t"
-            class="px-3 py-1.5 rounded-lg font-medium transition"
-            :class="tab === t ? 'bg-neutral-200/80 dark:bg-neutral-800 text-violet-600 dark:text-violet-400' : 'text-neutral-500 hover:text-neutral-700 dark:hover:text-neutral-300'"
-            @click="tab = t"
-          >
-            {{ { preview: '预览', terminal: 'Terminal', editor: 'Editor', versions: 'Versions' }[t] }}
-          </button>
-        </div>
-        <div class="flex-1 overflow-hidden">
-          <PreviewPane v-show="tab === 'preview'" :pid="pid" @autofix="onAutofix" />
-          <TerminalPane v-show="tab === 'terminal'" />
-          <EditorPane
-            v-show="tab === 'editor'"
-            :pid="pid"
-            :files="detail?.files ?? []"
-            :disabled="agui.runActive"
-            @saved="onWorkspaceChanged"
-          />
-          <VersionsPane
-            v-show="tab === 'versions'"
-            :pid="pid"
-            :versions="detail?.versions ?? []"
-            :disabled="agui.runActive"
-            @restored="onWorkspaceChanged"
-          />
-        </div>
-      </div>
+      <!-- Right Elevated Rounded Workspace Card (blue outline when running, matches image_0b17abc3.png) -->
+      <section
+        class="hidden md:flex flex-1 min-w-0 flex-col rounded-[18px] bg-white overflow-hidden transition-all"
+        :class="
+          agui.runActive
+            ? 'border-[1.5px] border-[#4B83F6] shadow-[0_0_0_3px_rgba(75,131,246,0.08)]'
+            : 'border border-[#E6E6EA] shadow-[0_2px_12px_rgba(0,0,0,0.02)]'
+        "
+        aria-label="项目工作区"
+      >
+        <PreviewPane
+          v-show="tab === 'preview'"
+          :pid="pid"
+          :mobile="previewMobile"
+          :reload-tick="previewReloadTick"
+          @autofix="onAutofix"
+        />
+        <EditorPane
+          v-show="tab === 'editor'"
+          :pid="pid"
+          :files="detail?.files ?? []"
+          :disabled="agui.runActive"
+          @saved="onWorkspaceChanged"
+        />
+        <TerminalPane v-show="tab === 'terminal'" />
+        <VersionsPane
+          v-show="tab === 'versions'"
+          :pid="pid"
+          :versions="detail?.versions ?? []"
+          :disabled="agui.runActive"
+          @restored="onWorkspaceChanged"
+        />
+      </section>
     </div>
+
+    <ApiConfigModal :models="models" />
   </div>
 </template>

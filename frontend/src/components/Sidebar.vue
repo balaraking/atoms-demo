@@ -1,0 +1,264 @@
+<script setup lang="ts">
+import { useRouter } from "vue-router";
+
+import { useByokStore } from "../stores/byok";
+import type { GatewayStatus, Project } from "../types";
+
+export type SidebarNavKey = "home" | "projects" | "templates";
+
+defineProps<{
+  activeNav: SidebarNavKey;
+  projects: Project[];
+  gateway: GatewayStatus | null;
+  mobileOpen?: boolean;
+}>();
+
+const emit = defineEmits<{
+  collapse: [];
+  closeMobile: [];
+  navigate: [key: SidebarNavKey];
+  refresh: [];
+}>();
+
+const router = useRouter();
+const byok = useByokStore();
+
+function openProject(pid: string) {
+  emit("closeMobile");
+  router.push(`/w/${pid}`);
+}
+
+function onNavClick(key: SidebarNavKey) {
+  emit("navigate", key);
+  emit("closeMobile");
+}
+</script>
+
+<template>
+  <aside
+    class="flex flex-col h-full w-[244px] shrink-0 bg-[#F7F7F7] border-r border-[#EBEBEF] select-none"
+    aria-label="主导航侧边栏"
+  >
+    <!-- Brand Header -->
+    <div class="flex items-center justify-between px-4 pt-3.5 pb-2.5">
+      <button
+        type="button"
+        class="flex items-center gap-2.5 text-left focus:outline-none"
+        @click="onNavClick('home')"
+      >
+        <span class="w-6 h-6 rounded-full bg-[#171717] flex items-center justify-center shrink-0">
+          <svg class="w-4 h-4 text-white" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <circle cx="9.2" cy="9.2" r="3.4" />
+            <circle cx="15.4" cy="14.8" r="2.5" />
+            <circle cx="15.8" cy="8.4" r="1.6" />
+          </svg>
+        </span>
+        <span class="text-[17px] font-bold tracking-[-0.02em] text-[#171717] whitespace-nowrap">
+          Atoms
+        </span>
+      </button>
+
+      <button
+        type="button"
+        aria-label="收起侧边栏"
+        title="收起侧边栏"
+        class="h-7 w-7 rounded-lg flex items-center justify-center text-[#71717A] hover:text-[#171717] hover:bg-[#EAEAEF] transition"
+        @click="mobileOpen ? emit('closeMobile') : emit('collapse')"
+      >
+        <svg class="w-[17px] h-[17px]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75">
+          <rect x="3" y="4" width="18" height="16" rx="2.5" />
+          <path d="M9 4v16" />
+        </svg>
+      </button>
+    </div>
+
+    <!-- API Workspace Entry Card (replaces user account switcher) -->
+    <div class="px-3 pb-2.5">
+      <button
+        type="button"
+        class="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl bg-white/85 hover:bg-white border border-[#E6E6EA] transition text-left shadow-[0_1px_2px_rgba(0,0,0,0.02)]"
+        @click="byok.openModal()"
+      >
+        <span
+          class="w-6 h-6 rounded-[7px] flex items-center justify-center text-[12px] font-bold text-white shrink-0"
+          :class="byok.configured ? 'bg-[#2563EB]' : 'bg-[#18181B]'"
+        >
+          A
+        </span>
+        <span class="min-w-0 flex-1">
+          <span class="block text-[13px] font-medium text-[#171717] truncate">
+            {{ byok.configured ? byok.hostLabel : "Atoms 本地工作区" }}
+          </span>
+        </span>
+        <svg class="w-3.5 h-3.5 text-[#71717A] shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M6 9l6 6 6-6" />
+        </svg>
+      </button>
+    </div>
+
+    <!-- Primary Nav + Recent -->
+    <div class="flex-1 overflow-y-auto px-3 space-y-6 pb-4">
+      <nav class="space-y-0.5" aria-label="工作区导航">
+        <button
+          type="button"
+          class="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-[14px] transition whitespace-nowrap"
+          :class="
+            activeNav === 'home'
+              ? 'bg-[#E9E9EC] text-[#171717] font-medium'
+              : 'text-[#3F3F46] hover:bg-[#EFEFF2] hover:text-[#171717]'
+          "
+          @click="onNavClick('home')"
+        >
+          <svg class="w-[17px] h-[17px] shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M3 10.5L12 3l9 7.5V20a1 1 0 01-1 1h-5.5v-6.5h-5V21H4a1 1 0 01-1-1v-9.5z" />
+          </svg>
+          <span>首页</span>
+        </button>
+
+        <button
+          type="button"
+          class="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-[14px] transition whitespace-nowrap"
+          :class="
+            activeNav === 'templates'
+              ? 'bg-[#E9E9EC] text-[#171717] font-medium'
+              : 'text-[#3F3F46] hover:bg-[#EFEFF2] hover:text-[#171717]'
+          "
+          @click="onNavClick('templates')"
+        >
+          <svg class="w-[17px] h-[17px] shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+            <circle cx="12" cy="12" r="9" />
+            <polygon points="15.5 8.5 13.7 13.7 8.5 15.5 10.3 10.3 15.5 8.5" stroke-linejoin="round" />
+          </svg>
+          <span>模板</span>
+        </button>
+
+        <button
+          type="button"
+          class="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl text-[14px] transition whitespace-nowrap"
+          :class="
+            activeNav === 'projects'
+              ? 'bg-[#E9E9EC] text-[#171717] font-medium'
+              : 'text-[#3F3F46] hover:bg-[#EFEFF2] hover:text-[#171717]'
+          "
+          @click="onNavClick('projects')"
+        >
+          <span class="flex items-center gap-2.5">
+            <svg class="w-[17px] h-[17px] shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M4 7.5A2.5 2.5 0 016.5 5h11A2.5 2.5 0 0120 7.5v9a2.5 2.5 0 01-2.5 2.5h-11A2.5 2.5 0 014 16.5v-9z" />
+              <path stroke-linecap="round" d="M8 9.5h8" />
+            </svg>
+            <span>项目</span>
+          </span>
+          <span v-if="projects.length > 0" class="text-[12px] text-[#8E8E93] tabular-nums">
+            {{ projects.length }}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          class="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-[14px] text-[#3F3F46] hover:bg-[#EFEFF2] hover:text-[#171717] transition whitespace-nowrap"
+          @click="byok.openModal()"
+        >
+          <svg class="w-[17px] h-[17px] shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M15 7a4 4 0 11-7.54 1.88L3 13.34V17h3.66l1.34-1.34V14h1.66l1.52-1.52A4 4 0 0115 7z" />
+            <circle cx="15.5" cy="6.5" r="1" fill="currentColor" />
+          </svg>
+          <span>API 与 Key</span>
+        </button>
+      </nav>
+
+      <!-- Recent Projects Section -->
+      <div class="space-y-1.5">
+        <div class="px-2.5 text-[12px] font-medium text-[#8E8E93]">最近</div>
+        <div v-if="projects.length === 0" class="px-2.5 py-1 text-[13px] text-[#A1A1AA]">
+          暂无最近项目
+        </div>
+        <ul v-else class="space-y-0.5">
+          <li v-for="p in projects.slice(0, 10)" :key="p.id">
+            <button
+              type="button"
+              class="w-full text-left px-2.5 py-1.5 rounded-xl text-[13px] text-[#27272A] hover:bg-[#EFEFF2] hover:text-[#171717] transition truncate block"
+              :title="p.name"
+              @click="openProject(p.id)"
+            >
+              {{ p.name }}
+            </button>
+          </li>
+        </ul>
+      </div>
+    </div>
+
+    <!-- Bottom API & Key Card -->
+    <div class="px-3 pt-2 pb-3 space-y-2.5 border-t border-[#EBEBEF]/70">
+      <button
+        type="button"
+        class="w-full flex items-center justify-between gap-2.5 p-3 rounded-2xl bg-white border border-[#E6E6EA] hover:border-[#D4D4D8] shadow-[0_1px_4px_rgba(0,0,0,0.03)] transition text-left"
+        @click="byok.openModal()"
+      >
+        <div class="flex items-center gap-2.5 min-w-0">
+          <span
+            class="w-8 h-8 rounded-xl flex items-center justify-center shrink-0"
+            :class="byok.configured ? 'bg-[#ECFDF5] text-[#15803D]' : 'bg-[#F4F4F5] text-[#27272A]'"
+          >
+            <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M15 7a4 4 0 11-7.54 1.88L3 13.34V17h3.66l1.34-1.34V14h1.66l1.52-1.52A4 4 0 0115 7z" />
+            </svg>
+          </span>
+          <div class="min-w-0">
+            <div class="text-[13px] font-semibold text-[#171717] truncate">
+              {{ byok.configured ? "自定义 API 已就绪" : "配置 API 与 Key" }}
+            </div>
+            <div class="text-[11px] text-[#71717A] truncate mt-0.5">
+              {{ byok.configured ? `${byok.hostLabel} · ${byok.maskedKey}` : "无需登录，填 Key 即刻构建" }}
+            </div>
+          </div>
+        </div>
+        <svg class="w-4 h-4 text-[#A1A1AA] shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M9 6l6 6-6 6" />
+        </svg>
+      </button>
+
+      <!-- Bottom utility row -->
+      <div class="flex items-center justify-between px-1">
+        <div class="text-[12px] text-[#71717A] truncate">
+          <template v-if="byok.configured">
+            <span class="text-[#15803D] font-medium">BYOK 已配置</span>
+          </template>
+          <template v-else-if="gateway?.reachable">
+            <span>服务端网关可用</span>
+          </template>
+          <template v-else>
+            <span>等待配置 API</span>
+          </template>
+        </div>
+
+        <div class="flex items-center gap-1">
+          <button
+            type="button"
+            aria-label="打开 API 与 Key 设置"
+            title="API 与 Key 设置"
+            class="h-8 w-8 rounded-lg flex items-center justify-center text-[#52525B] hover:text-[#171717] hover:bg-[#EAEAEF] transition"
+            @click="byok.openModal()"
+          >
+            <svg class="w-[17px] h-[17px]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75">
+              <polygon points="12 2 20 6.5 20 17.5 12 22 4 17.5 4 6.5 12 2" stroke-linejoin="round" />
+              <circle cx="12" cy="12" r="3" />
+            </svg>
+          </button>
+          <button
+            type="button"
+            aria-label="刷新项目列表"
+            title="刷新项目列表"
+            class="h-8 w-8 rounded-lg flex items-center justify-center text-[#52525B] hover:text-[#171717] hover:bg-[#EAEAEF] transition"
+            @click="emit('refresh')"
+          >
+            <svg class="w-[16px] h-[16px]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M21 12a9 9 0 11-2.64-6.36L21 8" />
+              <path stroke-linecap="round" stroke-linejoin="round" d="M21 3v5h-5" />
+            </svg>
+          </button>
+        </div>
+      </div>
+    </div>
+  </aside>
+</template>

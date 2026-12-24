@@ -6,6 +6,7 @@ export default defineConfig({
   plugins: [vue(), tailwindcss()],
   server: {
     port: 5173,
+    allowedHosts: true,
     proxy: {
       "/api": { target: "http://localhost:8000", changeOrigin: true },
       "/preview": { target: "http://localhost:8000", changeOrigin: true },

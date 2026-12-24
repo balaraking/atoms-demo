@@ -1,6 +1,14 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { buildAutofixBody, readByok } from "./byok";
+import {
+  buildAutofixBody,
+  clearByok,
+  extractApiHost,
+  maskApiKey,
+  readByok,
+  saveByok,
+  validateByokDraft,
+} from "./byok";
 
 function stubStorage(store: Record<string, string>) {
   vi.stubGlobal("sessionStorage", {
@@ -35,6 +43,47 @@ describe("readByok", () => {
       "atoms:byok": JSON.stringify({ base_url: "https://g", token: "k", model: "m" }),
     });
     expect(readByok()).toEqual({ base_url: "https://g", token: "k", model: "m" });
+  });
+
+  it("saveByok 与 clearByok 仅读写 sessionStorage", () => {
+    const store: Record<string, string> = {};
+    stubStorage(store);
+    saveByok({ base_url: "https://api.anthropic.com", token: "sk-ant-12345678", model: "claude-sonnet" });
+    expect(readByok()).toEqual({
+      base_url: "https://api.anthropic.com",
+      token: "sk-ant-12345678",
+      model: "claude-sonnet",
+    });
+    clearByok();
+    expect(readByok()).toBeUndefined();
+  });
+});
+
+describe("validateByokDraft & helpers", () => {
+  it("校验空地址、非法协议与空 Key", () => {
+    expect(validateByokDraft({ base_url: "", token: "sk-1" }).valid).toBe(false);
+    expect(validateByokDraft({ base_url: "api.anthropic.com", token: "sk-1" }).valid).toBe(false);
+    expect(validateByokDraft({ base_url: "https://api.anthropic.com", token: "   " }).valid).toBe(false);
+  });
+
+  it("校验合法草稿并去除尾部斜杠", () => {
+    const res = validateByokDraft({
+      base_url: "  https://gateway.example.com/v1/  ",
+      token: " sk-test-123456 ",
+      model: " claude-3-7 ",
+    });
+    expect(res.valid).toBe(true);
+    expect(res.normalized).toEqual({
+      base_url: "https://gateway.example.com/v1",
+      token: "sk-test-123456",
+      model: "claude-3-7",
+    });
+  });
+
+  it("提取主机名与脱敏密钥", () => {
+    expect(extractApiHost("https://api.anthropic.com/v1")).toBe("api.anthropic.com");
+    expect(maskApiKey("sk-ant-12345678")).toBe("sk-a••••5678");
+    expect(maskApiKey("short")).toBe("••••••••");
   });
 });
 

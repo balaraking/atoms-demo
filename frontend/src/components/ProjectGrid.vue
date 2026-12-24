@@ -1,19 +1,17 @@
 <script setup lang="ts">
-import { computed } from "vue";
 import { useRouter } from "vue-router";
 
 import type { Project } from "../types";
 
-const props = defineProps<{ projects: Project[] }>();
+defineProps<{ projects: Project[] }>();
 const router = useRouter();
-
-const modeBadge = computed(() => ({
-  engineer: { label: "Engineer", cls: "bg-sky-100 text-sky-700 dark:bg-sky-900/50 dark:text-sky-300" },
-  team: { label: "Team", cls: "bg-violet-100 text-violet-700 dark:bg-violet-900/50 dark:text-violet-300" },
-}));
 
 function open(p: Project) {
   router.push(`/w/${p.id}`);
+}
+
+function modeLabel(mode: Project["mode"]): string {
+  return mode === "team" ? "Team 团队" : "Engineer";
 }
 
 function timeAgo(iso: string): string {
@@ -29,29 +27,61 @@ function timeAgo(iso: string): string {
 </script>
 
 <template>
-  <div v-if="projects.length === 0" class="rounded-xl border border-dashed border-neutral-300 dark:border-neutral-700 p-10 text-center text-neutral-500">
-    还没有项目——用上面表单开始第一个吧 ✨
+  <div
+    v-if="projects.length === 0"
+    class="rounded-2xl border border-dashed border-[#E4E4E7] bg-[#FAFAFA]/70 px-6 py-12 text-center"
+  >
+    <p class="text-[14px] font-medium text-[#3F3F46]">还没有项目</p>
+    <p class="mt-1 text-[13px] text-[#8E8E93]">在上方输入框描述你的想法，或切换到「模板」一键填入示例。</p>
   </div>
-  <div v-else class="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
+
+  <div v-else class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
     <button
       v-for="p in projects"
       :key="p.id"
-      class="text-left rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 p-4 hover:border-violet-400 dark:hover:border-violet-600 hover:shadow-md transition group"
+      type="button"
+      class="group text-left rounded-2xl border border-[#ECECEF] bg-white hover:border-[#CFCFD8] hover:shadow-[0_6px_24px_rgba(0,0,0,0.04)] transition overflow-hidden flex flex-col"
       @click="open(p)"
     >
-      <div class="flex items-center gap-2 mb-2">
-        <span
-          class="text-[11px] font-medium px-2 py-0.5 rounded-full"
-          :class="modeBadge[p.mode].cls"
-        >
-          {{ modeBadge[p.mode].label }}
-        </span>
-        <span v-if="p.model" class="text-[11px] text-neutral-400 truncate">{{ p.model }}</span>
+      <!-- Minimalist wireframe thumbnail -->
+      <div
+        class="h-[116px] w-full border-b border-[#F1F1F4] px-4 pt-3.5 pb-3 flex flex-col justify-between"
+        :class="p.mode === 'team' ? 'bg-[#F6F7FB]' : 'bg-[#F8F8FA]'"
+      >
+        <div class="flex items-center justify-between">
+          <div class="flex items-center gap-1.5">
+            <span class="w-2 h-2 rounded-full bg-[#D4D4D8]"></span>
+            <span class="w-2 h-2 rounded-full bg-[#E4E4E7]"></span>
+            <span class="w-2 h-2 rounded-full bg-[#E4E4E7]"></span>
+          </div>
+          <span class="text-[11px] font-mono text-[#A1A1AA]">/preview</span>
+        </div>
+
+        <div class="rounded-lg bg-white border border-[#EBEBEF] p-2.5 shadow-[0_1px_2px_rgba(0,0,0,0.02)]">
+          <div class="h-2 w-2/5 rounded bg-[#E4E4E7]"></div>
+          <div class="mt-2 grid grid-cols-3 gap-1.5">
+            <div class="h-6 rounded bg-[#F4F4F5]"></div>
+            <div class="h-6 rounded bg-[#F4F4F5]"></div>
+            <div class="h-6 rounded bg-[#F4F4F5]"></div>
+          </div>
+        </div>
       </div>
-      <div class="font-semibold truncate group-hover:text-violet-600 dark:group-hover:text-violet-400">
-        {{ p.name }}
+
+      <!-- Card Body -->
+      <div class="p-4 flex-1 flex flex-col justify-between gap-2.5">
+        <div class="text-[14px] font-semibold text-[#171717] truncate group-hover:text-[#2563EB] transition">
+          {{ p.name }}
+        </div>
+        <div class="flex items-center gap-1.5 text-[12px] text-[#71717A] truncate">
+          <span>{{ modeLabel(p.mode) }}</span>
+          <template v-if="p.model">
+            <span aria-hidden="true">·</span>
+            <span class="truncate">{{ p.model }}</span>
+          </template>
+          <span aria-hidden="true">·</span>
+          <span class="shrink-0 tabular-nums">{{ timeAgo(p.updated_at) }}更新</span>
+        </div>
       </div>
-      <div class="text-xs text-neutral-500 mt-2">{{ timeAgo(p.updated_at) }}更新</div>
     </button>
   </div>
 </template>
