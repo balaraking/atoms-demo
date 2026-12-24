@@ -77,9 +77,11 @@ def project_detail(pid: str):
     conn = get_conn()
     try:
         row = _project_row(conn, pid)
+        # events_json 必带：刷新后前端靠它回放 Chat/Terminal
         messages = [
             dict(r) for r in conn.execute(
-                "SELECT id, role, content, cost_usd, duration_ms, usage_json, model, created_at"
+                "SELECT id, role, content, events_json, cost_usd, duration_ms, usage_json,"
+                " model, created_at"
                 " FROM messages WHERE project_id = ? ORDER BY id",
                 (pid,),
             ).fetchall()
@@ -95,6 +97,17 @@ def project_detail(pid: str):
         "files": files,
         "run": runs.run_status(pid),
     }
+
+
+@router.get("/projects/{pid}/run")
+def project_run_status(pid: str):
+    """轮询专用：只回运行状态，不带消息/事件（3s 轮询不重复下载历史）。"""
+    conn = get_conn()
+    try:
+        _project_row(conn, pid)
+    finally:
+        conn.close()
+    return runs.run_status(pid)
 
 
 @router.post("/projects/{pid}/versions/{seq}/restore")

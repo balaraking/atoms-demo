@@ -20,7 +20,7 @@ class Settings:
     anthropic_base_url: str = ""
     models: tuple[str, ...] = ()
     max_turns: int = 50
-    daily_token_budget: int = 2_000_000
+    daily_token_budget: int = 20_000_000
     data_dir: Path = Path(_DEFAULT_DATA_DIR)
     semaphore: int = 2
 
@@ -79,7 +79,9 @@ def get_settings() -> Settings:
             m.strip() for m in os.environ.get("ATOMS_MODELS", "").split(",") if m.strip()
         ),
         max_turns=int(os.environ.get("ATOMS_MAX_TURNS", "50")),
-        daily_token_budget=int(os.environ.get("ATOMS_DAILY_TOKEN_BUDGET", "2000000")),
-        data_dir=Path(os.environ.get("ATOMS_DATA_DIR", _DEFAULT_DATA_DIR)),
+        # 默认 2000 万计费当量 tokens ≈ 十几轮中等规模构建（实测一轮贪吃蛇 ≈ 115 万当量）
+        daily_token_budget=int(os.environ.get("ATOMS_DAILY_TOKEN_BUDGET", "20000000")),
+        # 必须绝对路径：CLI 子进程的 cwd 是 workspace，相对路径会被解析进工作区内部
+        data_dir=Path(os.environ.get("ATOMS_DATA_DIR", _DEFAULT_DATA_DIR)).resolve(),
         semaphore=int(os.environ.get("ATOMS_SEMAPHORE", "2")),
     )

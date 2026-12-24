@@ -1,0 +1,253 @@
+import { defineStore } from "pinia";
+
+import type { AguiFrame, PreviewError } from "../types";
+
+export interface ChatMessage {
+  id: string;
+  agent: string; // mike / emma / bob / alex / ""（未知按 mike）
+  text: string;
+  done: boolean;
+}
+
+export interface TerminalEvent {
+  key: number;
+  kind: "tool" | "tool_result" | "stage" | "cage" | "run" | "stat" | "error";
+  agent?: string;
+  label: string;
+  detail?: string;
+  tone: "normal" | "error" | "muted";
+  time: string;
+}
+
+export interface TurnStats {
+  durationMs: number | null;
+  tokens: number | null;
+  costUsd: number | null;
+  versionSeq: number | null;
+}
+
+function now(): string {
+  return new Date().toLocaleTimeString("zh-CN", { hour12: false });
+}
+
+/** 计费当量（与后端 db.tokens_of 同口径）：input×1 + output×5 + cache-read×0.1 + cache-creation×1.25 */
+function tokensOf(usage: Record<string, any> | null | undefined): number | null {
+  if (!usage || typeof usage !== "object") return null;
+  const weights: [string, number][] = [
+    ["input_tokens", 1],
+    ["output_tokens", 5],
+    ["cache_read_input_tokens", 0.1],
+    ["cache_creation_input_tokens", 1.25],
+  ];
+  let total = 0;
+  let found = false;
+  for (const [k, w] of weights) {
+    if (typeof usage[k] === "number") {
+      total += usage[k] * w;
+      found = true;
+    }
+  }
+  return found ? Math.round(total) : null;
+}
+
+/**
+ * AG-UI 事件分发器：实时流与历史回放共用同一 dispatch()——
+ * 刷新页面后把 events_json 帧重放进来，Chat/Terminal 状态完整还原。
+ */
+export const useAguiStore = defineStore("agui", {
+  state: () => ({
+    messages: [] as ChatMessage[],
+    terminalEvents: [] as TerminalEvent[],
+    reasoningText: "",
+    reasoningActive: false,
+    filesChanged: [] as string[],
+    runActive: false,
+    errors: [] as PreviewError[],
+    collectErrors: false, // run.active 期间静音（生成中途模块 404 是常态）
+    turnStats: null as TurnStats | null,
+    lastRunError: null as string | null,
+    _seq: 0,
+  }),
+  actions: {
+    reset() {
+      this.messages = [];
+      this.terminalEvents = [];
+      this.reasoningText = "";
+      this.reasoningActive = false;
+      this.filesChanged = [];
+      this.runActive = false;
+      this.errors = [];
+      this.collectErrors = false;
+      this.turnStats = null;
+      this.lastRunError = null;
+    },
+    _term(e: Omit<TerminalEvent, "key" | "time">) {
+      this.terminalEvents.push({ ...e, key: ++this._seq, time: now() });
+    },
+    /** 预览错误上报（PreviewPane 调用；runActive 期间静音不收集） */
+    reportPreviewError(err: PreviewError) {
+      if (!this.collectErrors) return;
+      this.errors.push(err);
+    },
+    clearErrors() {
+      this.errors = [];
+    },
+    /** 开始新的一轮前重置轮内状态（保留历史消息与终端事件） */
+    beginTurn() {
+      this.filesChanged = [];
+      this.errors = [];
+      this.collectErrors = false;
+      this.turnStats = null;
+      this.lastRunError = null;
+      this.reasoningText = "";
+    },
+    dispatch(frame: AguiFrame) {
+      switch (frame.type) {
+        case "RUN_STARTED": {
+          this.runActive = true;
+          this.beginTurn();
+          const mode = frame.mode || "";
+          const model = frame.model || "";
+          this._term({
+            kind: "run",
+            label: `任务开始 ${mode}${model ? " · " + model : ""}`,
+            tone: "muted",
+          });
+          break;
+        }
+        case "RUN_FINISHED": {
+          this.runActive = false;
+          const r = frame.result || {};
+          this.turnStats = {
+            durationMs: r.duration_ms ?? null,
+            tokens: tokensOf(r.usage),
+            costUsd: typeof r.cost_usd === "number" ? r.cost_usd : null,
+            versionSeq: r.version_seq ?? null,
+          };
+          this._term({
+            kind: "stat",
+            label: `任务完成${r.version_seq ? " · v" + r.version_seq : ""}${
+              this.turnStats.tokens != null ? " · " + this.turnStats.tokens.toLocaleString() + " tokens" : ""
+            }${this.turnStats.durationMs != null ? " · " + (this.turnStats.durationMs / 1000).toFixed(1) + "s" : ""}`,
+            tone: "muted",
+          });
+          // 结束后开启错误收集（预览刷新完成后由 PreviewPane 读取）
+          this.collectErrors = true;
+          break;
+        }
+        case "RUN_ERROR": {
+          this.runActive = false;
+          this.lastRunError = frame.message || "执行失败";
+          this._term({ kind: "error", label: `✗ ${frame.message || "执行失败"}`, tone: "error" });
+          break;
+        }
+        case "TEXT_MESSAGE_START": {
+          this.messages.push({
+            id: frame.messageId,
+            agent: frame.agent || "",
+            text: "",
+            done: false,
+          });
+          break;
+        }
+        case "TEXT_MESSAGE_CONTENT": {
+          const msg = this.messages.find((m) => m.id === frame.messageId);
+          if (msg) {
+            msg.text += frame.delta || "";
+          }
+          break;
+        }
+        case "TEXT_MESSAGE_END": {
+          const msg = this.messages.find((m) => m.id === frame.messageId);
+          if (msg) msg.done = true;
+          break;
+        }
+        case "REASONING_START":
+        case "REASONING_MESSAGE_START": {
+          this.reasoningActive = true;
+          break;
+        }
+        case "REASONING_MESSAGE_CONTENT": {
+          this.reasoningText += frame.delta || "";
+          break;
+        }
+        case "REASONING_MESSAGE_END":
+        case "REASONING_END": {
+          this.reasoningActive = false;
+          break;
+        }
+        case "TOOL_CALL_START": {
+          let detail = "";
+          try {
+            const input = JSON.parse(frame.delta || "{}");
+            if (typeof input === "object" && input) {
+              const first: any = Object.values(input)[0];
+              if (typeof first === "string" && first.length < 200) detail = first;
+            }
+          } catch {
+            /* ignore */
+          }
+          this._term({
+            kind: "tool",
+            agent: frame.agent,
+            label: `⚙ ${frame.toolCallName || "tool"}`,
+            detail,
+            tone: "normal",
+          });
+          break;
+        }
+        case "TOOL_CALL_RESULT": {
+          this._term({
+            kind: "tool_result",
+            label: frame.isError ? "✗ 工具执行失败" : "✓ 完成",
+            detail: typeof frame.content === "string" ? frame.content.slice(0, 160) : "",
+            tone: frame.isError ? "error" : "muted",
+          });
+          break;
+        }
+        case "SUBAGENT_STARTED": {
+          this._term({ kind: "stage", agent: frame.name, label: `▶ ${frame.name} 开始`, tone: "muted" });
+          break;
+        }
+        case "SUBAGENT_FINISHED": {
+          this._term({ kind: "stage", agent: frame.name, label: `■ ${frame.name} 完成`, tone: "muted" });
+          break;
+        }
+        default: {
+          if (frame.type === "CUSTOM") {
+            if (frame.name === "files.changed") {
+              const changed: string[] = frame.value?.changed || [];
+              this.filesChanged = changed;
+              this._term({ kind: "tool", label: "📝 文件更新", detail: changed.join(", "), tone: "muted" });
+            } else if (frame.name === "cage.denied") {
+              this._term({
+                kind: "cage",
+                label: `🚫 牢笼拦截 ${frame.value?.tool || ""}`,
+                detail: frame.value?.path || "",
+                tone: "error",
+              });
+            } else if (frame.name === "usage.updated" || frame.name === "agent.result") {
+              // 细粒度用量（RUN_FINISHED 已汇总，这里不重复进终端）
+            }
+          }
+          break;
+        }
+      }
+    },
+    /** 历史回放：assistant 行的 events_json 帧 → 同一 dispatch */
+    replayEvents(events: string | null | undefined) {
+      if (!events) return;
+      let frames: any[] = [];
+      try {
+        frames = JSON.parse(events);
+      } catch {
+        return;
+      }
+      for (const frame of frames) {
+        if (frame && typeof frame === "object") {
+          this.dispatch(frame);
+        }
+      }
+    },
+  },
+});

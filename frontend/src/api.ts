@@ -33,6 +33,10 @@ export const createProject = (body: {
 
 export const getProject = (pid: string) => api<ProjectDetail>(`/api/projects/${pid}`);
 
+/** 轮询专用：只取运行状态，不下载历史消息与事件 */
+export const getRunStatus = (pid: string) =>
+  api<{ active: boolean; turn_id: string | null }>(`/api/projects/${pid}/run`);
+
 export const listModels = () => api<{ models: string[] }>("/api/models");
 
 export const stopProject = (pid: string) =>

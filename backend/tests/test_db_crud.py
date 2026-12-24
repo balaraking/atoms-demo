@@ -8,6 +8,7 @@ import zipfile
 import pytest
 from fastapi.testclient import TestClient
 
+from app import db
 from app.config import get_settings
 from app.db import new_project_id, tokens_of
 
@@ -199,19 +200,24 @@ def test_models_endpoint_empty_when_unset(client, monkeypatch):
 
 # ---- db 纯函数 ----
 
-def test_tokens_of_sums_known_fields():
+def test_tokens_of_weights_by_billing_cost():
+    """计费当量：input×1 + output×5 + cache_read×0.1 + cache_creation×1.25。
+
+    真实 agent 一轮里 94% 是 cache-read（单价约 1/10），按原样计数会把
+    一个贪吃蛇算成 396 万 tokens、直接烧穿日预算。
+    """
     usage = {
         "input_tokens": 10,
         "output_tokens": 5,
         "cache_read_input_tokens": 100,
         "cache_creation_input_tokens": 7,
     }
-    assert tokens_of(usage) == 122
+    assert tokens_of(usage) == 54  # 10 + 25 + 10 + 8.75
 
 
 def test_tokens_of_accepts_camel_case_and_unknown_cost():
     # 网关模型 cost 未知（USD=0/缺失）时 token 仍是真实计数
-    assert tokens_of({"inputTokens": 3, "outputTokens": 4}) == 7
+    assert tokens_of({"inputTokens": 3, "outputTokens": 4}) == 23
     assert tokens_of({}) == 0
     assert tokens_of(None) == 0
     assert tokens_of({"cost_usd": 0.0, "input_tokens": 9}) == 9
@@ -220,3 +226,31 @@ def test_tokens_of_accepts_camel_case_and_unknown_cost():
 def test_new_project_id_shape():
     a, b = new_project_id(), new_project_id()
     assert len(a) == 12 and a != b and a.isalnum()
+
+
+def test_data_and_config_dirs_are_absolute(monkeypatch):
+    """CLAUDE_CONFIG_DIR 若是相对路径，CLI 子进程会把它建进 cwd（即工作区）里，
+    污染预览与版本快照。"""
+    monkeypatch.delenv("ATOMS_DATA_DIR", raising=False)
+    get_settings.cache_clear()
+    s = get_settings()
+    assert s.data_dir.is_absolute()
+    assert s.claude_config_dir.is_absolute()
+    assert s.workspaces_dir.is_absolute()
+    get_settings.cache_clear()
+
+
+def test_project_detail_includes_events_json_for_replay(client):
+    """刷新页面后前端要靠 events_json 回放 Chat/Terminal——详情接口必须带它。"""
+    p = make_project(client)
+    events = '[{"type":"RUN_STARTED"},{"type":"RUN_FINISHED","result":{"version_seq":1}}]'
+    conn = db.get_conn()
+    conn.execute(
+        "INSERT INTO messages(project_id, role, content, events_json, created_at)"
+        " VALUES (?, 'assistant', ?, ?, ?)",
+        (p["id"], "完成", events, db.now_iso()),
+    )
+    conn.commit()
+    conn.close()
+    msgs = client.get(f"/api/projects/{p['id']}").json()["messages"]
+    assert msgs[0]["events_json"] == events

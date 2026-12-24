@@ -22,6 +22,7 @@ export interface MessageRow {
   id: number;
   role: string;
   content: string;
+  events_json: string | null;
   cost_usd: number | null;
   duration_ms: number | null;
   usage_json: string | null;

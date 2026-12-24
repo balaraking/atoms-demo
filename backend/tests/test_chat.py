@@ -166,7 +166,7 @@ def test_user_and_assistant_rows_persisted(client):
     row = assists[0]
     frames = parse_frames(body)
     events = json.loads(row["events_json"])
-    assert events == frames  # 落库帧与线上一致（回放用）
+    assert events == runner.compact_frames(frames)  # 落库=线上帧的压缩等价形（回放语义一致）
     assert row["duration_ms"] is not None and row["duration_ms"] >= 0
     assert row["model"] is None  # 未指定模型
     assert json.loads(row["usage_json"] or "{}")["input_tokens"] == 100
@@ -179,6 +179,83 @@ def test_run_finished_carries_version_seq(client):
     assert result.get("version_seq") == 1  # generate 快照
     versions = client.get(f"/api/projects/{pid}").json()["versions"]
     assert versions and versions[0]["source"] == "generate"
+
+
+# ---- 落库帧压缩（真实一轮曾落 34135 帧 / 3.87MB，97% 是逐 token 思维增量） ----
+
+def test_persisted_events_merge_consecutive_deltas(tmp_path, monkeypatch):
+    monkeypatch.setenv("ATOMS_DATA_DIR", str(tmp_path / "data"))
+    get_settings.cache_clear()
+    db.init()
+    many = [
+        StreamEvent({"type": "message_start"}),
+        StreamEvent({"type": "content_block_start", "index": 0, "content_block": {"type": "thinking"}}),
+        StreamEvent({"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": "先"}}),
+        StreamEvent({"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": "想"}}),
+        StreamEvent({"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": "清楚"}}),
+        StreamEvent({"type": "content_block_stop", "index": 0}),
+        StreamEvent({"type": "content_block_start", "index": 1, "content_block": {"type": "text"}}),
+        StreamEvent({"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": "你"}}),
+        StreamEvent({"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": "好"}}),
+        StreamEvent({"type": "content_block_stop", "index": 1}),
+        StreamEvent({"type": "message_stop"}),
+        ResultMessage(result="你好", usage={}),
+    ]
+    monkeypatch.setattr(runner, "QUERY_FN", make_fake_query(many))
+    pid = db.new_project_id()
+    conn = db.get_conn()
+    conn.execute(
+        "INSERT INTO projects(id, name, mode, created_at, updated_at) VALUES (?,?,?,?,?)",
+        (pid, "压缩", "engineer", db.now_iso(), db.now_iso()),
+    )
+    conn.commit()
+    conn.close()
+
+    bus = EventBus()
+    from app.schemas import ChatRequest
+
+    asyncio.run(runner.run_turn(pid, "t", ChatRequest(message="hi"), bus))
+    # 线上流：逐 token 原样（实时打字机效果）
+    live_deltas = [f for f in bus.buffer if f["type"] == "REASONING_MESSAGE_CONTENT"]
+    assert [f["delta"] for f in live_deltas] == ["先", "想", "清楚"]
+    # 落库：同一条消息的连续增量合并
+    events = json.loads(db_rows(pid, "assistant")[0]["events_json"])
+    reasoning = [f for f in events if f["type"] == "REASONING_MESSAGE_CONTENT"]
+    assert len(reasoning) == 1 and reasoning[0]["delta"] == "先想清楚"
+    texts = [f for f in events if f["type"] == "TEXT_MESSAGE_CONTENT"]
+    assert len(texts) == 1 and texts[0]["delta"] == "你好"
+    # 合并后正文一字不少：全量拼接等价
+    assert "".join(f.get("delta", "") for f in events) == "".join(f.get("delta", "") for f in bus.buffer)
+    get_settings.cache_clear()
+
+
+def test_compact_frames_keeps_order_and_other_frames():
+    frames = [
+        {"type": "RUN_STARTED"},
+        {"type": "TEXT_MESSAGE_CONTENT", "messageId": "a", "delta": "1"},
+        {"type": "TEXT_MESSAGE_CONTENT", "messageId": "a", "delta": "2"},
+        {"type": "TOOL_CALL_START", "toolCallId": "t"},
+        {"type": "TEXT_MESSAGE_CONTENT", "messageId": "a", "delta": "3"},  # 被工具帧隔开：不跨帧合并
+        {"type": "TEXT_MESSAGE_CONTENT", "messageId": "b", "delta": "x"},  # 另一条消息：不合并
+    ]
+    compacted = runner.compact_frames(frames)
+    assert [f["type"] for f in compacted] == [
+        "RUN_STARTED", "TEXT_MESSAGE_CONTENT", "TOOL_CALL_START",
+        "TEXT_MESSAGE_CONTENT", "TEXT_MESSAGE_CONTENT",
+    ]
+    assert [f["delta"] for f in compacted if f["type"] == "TEXT_MESSAGE_CONTENT"] == ["12", "3", "x"]
+    # 不改入参（线上订阅者持有的仍是原帧）
+    assert frames[1]["delta"] == "1"
+
+
+def test_run_status_endpoint_is_lightweight(client):
+    pid = make_project(client)
+    r = client.get(f"/api/projects/{pid}/run")
+    assert r.status_code == 200
+    assert r.json() == {"active": False, "turn_id": None}
+    RUNS[pid] = RunState(project_id=pid, turn_id="t-live", task=None, bus=None)
+    assert client.get(f"/api/projects/{pid}/run").json() == {"active": True, "turn_id": "t-live"}
+    RUNS.pop(pid, None)
 
 
 # ---- ③ 断连解耦（单元级：无订阅者 run 照常完成并落库） ----
@@ -332,21 +409,27 @@ async def test_run_turn_accumulates_daily_tokens(tmp_path, monkeypatch):
     from app.schemas import ChatRequest
 
     await runner.run_turn(pid, "t", ChatRequest(message="x"), EventBus())
-    # usage: 100 input + 50 output = 150 tokens（cost=0 也要计入）
-    assert db.daily_tokens(db.today()) == 150
+    # 计费当量：100 input×1 + 50 output×5 = 350（cost=0 也要计入）
+    assert db.daily_tokens(db.today()) == 350
     get_settings.cache_clear()
+
+
+def _exhaust_budget(monkeypatch, tokens: int = 1000) -> None:
+    """把日预算压到极小并记为已用满（不依赖默认预算值）。"""
+    monkeypatch.setenv("ATOMS_DAILY_TOKEN_BUDGET", "1000")
+    get_settings.cache_clear()
+    conn = db.get_conn()
+    conn.execute(
+        "INSERT INTO daily_usage(day, tokens) VALUES (?, ?) ON CONFLICT(day) DO UPDATE SET tokens=?",
+        (db.today(), tokens, tokens),
+    )
+    conn.commit()
+    conn.close()
 
 
 def test_budget_exhausted_returns_paused_without_run(client, monkeypatch):
     pid = make_project(client)
-    # 预置今日已用满
-    conn = db.get_conn()
-    conn.execute(
-        "INSERT INTO daily_usage(day, tokens) VALUES (?, ?) ON CONFLICT(day) DO UPDATE SET tokens=?",
-        (db.today(), 10_000_000, 10_000_000),
-    )
-    conn.commit()
-    conn.close()
+    _exhaust_budget(monkeypatch)
 
     code, body = chat_ok(client, pid)
     assert code == 200
@@ -359,13 +442,7 @@ def test_budget_exhausted_returns_paused_without_run(client, monkeypatch):
 
 def test_byok_bypasses_budget_and_does_not_consume(client, monkeypatch):
     pid = make_project(client)
-    conn = db.get_conn()
-    conn.execute(
-        "INSERT INTO daily_usage(day, tokens) VALUES (?, ?) ON CONFLICT(day) DO UPDATE SET tokens=?",
-        (db.today(), 10_000_000, 10_000_000),
-    )
-    conn.commit()
-    conn.close()
+    _exhaust_budget(monkeypatch)
 
     code, body = chat_ok(
         client, pid,
@@ -375,7 +452,7 @@ def test_byok_bypasses_budget_and_does_not_consume(client, monkeypatch):
     frames = parse_frames(body)
     assert frames[-1]["type"] == "RUN_FINISHED"  # 自带 key 不吃熔断
     # byok 不消耗额度
-    assert db.daily_tokens(db.today()) == 10_000_000
+    assert db.daily_tokens(db.today()) == 1000
 
 
 # ---- 心跳 ----

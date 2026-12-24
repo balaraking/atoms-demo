@@ -52,12 +52,18 @@ CREATE TABLE IF NOT EXISTS daily_usage(
 );
 """
 
-# ResultMessage.usage 的 token 字段（snake/camel 两代命名都认）
-_TOKEN_FIELDS = (
-    "input_tokens", "output_tokens",
-    "cache_read_input_tokens", "cache_creation_input_tokens",
-    "inputTokens", "outputTokens",
-    "cacheReadInputTokens", "cacheCreationInputTokens",
+# 计费权重（相对 input token 单价）：真实 agent 一轮里 ~94% 是 cache-read
+# （单价约 1/10），按原样求和会把一次构建算成数百万 tokens 并烧穿日预算。
+# 产出 token 单价约为输入的 5 倍。
+_TOKEN_WEIGHTS = (
+    ("input_tokens", 1.0),
+    ("output_tokens", 5.0),
+    ("cache_read_input_tokens", 0.1),
+    ("cache_creation_input_tokens", 1.25),
+    ("inputTokens", 1.0),
+    ("outputTokens", 5.0),
+    ("cacheReadInputTokens", 0.1),
+    ("cacheCreationInputTokens", 1.25),
 )
 
 
@@ -89,15 +95,18 @@ def new_project_id() -> str:
 
 
 def tokens_of(usage: dict | None) -> int:
-    """求和 usage 中的 token 字段——网关模型 USD 估算不可信时，token 是真实计数。"""
+    """按计费当量折算 token 数（input×1 + output×5 + cache_read×0.1 + cache_creation×1.25）。
+
+    网关模型 USD 估算不可信时，这是日预算的真实计量口径。
+    """
     if not isinstance(usage, dict):
         return 0
-    total = 0
-    for key in _TOKEN_FIELDS:
+    total = 0.0
+    for key, weight in _TOKEN_WEIGHTS:
         value = usage.get(key)
         if isinstance(value, (int, float)):
-            total += int(value)
-    return total
+            total += value * weight
+    return int(round(total))
 
 
 def now_iso() -> str:

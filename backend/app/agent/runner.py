@@ -84,6 +84,31 @@ def _publish_denials(bus: EventBus):
     return on_deny
 
 
+_MERGEABLE_DELTAS = frozenset({"TEXT_MESSAGE_CONTENT", "REASONING_MESSAGE_CONTENT"})
+
+
+def compact_frames(frames: list[dict]) -> list[dict]:
+    """落库前合并同一条消息的连续文本/思维增量。
+
+    线上流保持逐 token（实时打字机）；落库只存合并后的等价形——真实一轮曾
+    落 34135 帧 / 3.87MB，其中 97% 是逐 token 思维增量。只合并紧邻且
+    messageId 相同的增量，顺序与其余帧原样保留；不改入参（线上订阅者仍持有原帧）。
+    """
+    out: list[dict] = []
+    for frame in frames:
+        if frame.get("type") in _MERGEABLE_DELTAS and out:
+            prev = out[-1]
+            if (
+                prev.get("type") == frame.get("type")
+                and prev.get("messageId") == frame.get("messageId")
+                and isinstance(frame.get("delta"), str)
+            ):
+                prev["delta"] = str(prev.get("delta", "")) + frame["delta"]
+                continue
+        out.append(dict(frame))
+    return out
+
+
 def _history(pid: str, before_id: int | None) -> list[dict]:
     conn = db.get_conn()
     try:
@@ -289,7 +314,7 @@ async def run_turn(
                     project_id,
                     "assistant",
                     final_text or ("（已取消）" if canceled else ""),
-                    json.dumps(bus.buffer, ensure_ascii=False),
+                    json.dumps(compact_frames(bus.buffer), ensure_ascii=False),
                     cost,
                     duration_ms,
                     json.dumps(usage, ensure_ascii=False) if usage else None,
