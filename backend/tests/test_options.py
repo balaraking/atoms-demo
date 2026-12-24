@@ -10,8 +10,15 @@ import pytest
 
 import app.agent.options as options_mod
 from app.agent.options import build_options, build_prompt
-from app.agent.personas import ALEX_PROMPT, BUGFIX_PROMPT_SUFFIX, MIKE_PROMPT, TEAM_AGENTS
+from app.agent.personas import (
+    ALEX_PROMPT,
+    BUGFIX_PROMPT_SUFFIX,
+    MIKE_PROMPT,
+    SLIDES_PROMPT,
+    TEAM_AGENTS,
+)
 from app.config import get_settings
+from app.schemas import ProjectCreate
 
 
 @pytest.fixture(autouse=True)
@@ -102,6 +109,30 @@ def test_hooks_cage_and_tracker_attached(ws):
 def test_system_prompt_by_mode(ws):
     assert build_options("team", None, None, ws).system_prompt == MIKE_PROMPT
     assert build_options("engineer", None, None, ws).system_prompt == ALEX_PROMPT
+
+
+def test_slides_mode_uses_slides_prompt_without_subagents(ws):
+    opts = build_options("slides", None, None, ws)
+    assert opts.system_prompt == SLIDES_PROMPT
+    assert "Agent" not in opts.allowed_tools
+    assert opts.agents is None
+    assert set(opts.allowed_tools) == {"Read", "Write", "Edit", "Glob", "Grep"}
+
+
+def test_project_create_accepts_slides_mode():
+    assert ProjectCreate(name="演示", mode="slides").mode == "slides"
+
+
+def test_slides_prompt_pins_output_contract():
+    for keyword in (
+        "index.html",
+        '<section class="slide" data-title="页标题">',
+        "1280×720",
+        "不写翻页逻辑",
+        "不使用位图插画",
+        "最小必要改动",
+    ):
+        assert keyword in SLIDES_PROMPT, f"契约缺 {keyword}"
 
 
 def test_kwargs_filtered_against_options_class(ws, monkeypatch):

@@ -6,7 +6,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, field_validator
 
-Mode = Literal["engineer", "team"]
+Mode = Literal["engineer", "team", "slides"]
 
 
 class ProjectCreate(BaseModel):

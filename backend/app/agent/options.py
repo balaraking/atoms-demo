@@ -20,12 +20,12 @@ from claude_agent_sdk import ClaudeAgentOptions
 
 from ..config import get_settings
 from .cage import build_file_tracker, build_path_cage
-from .personas import ALEX_PROMPT, BUGFIX_PROMPT_SUFFIX, MIKE_PROMPT, TEAM_AGENTS
+from .personas import ALEX_PROMPT, BUGFIX_PROMPT_SUFFIX, MIKE_PROMPT, SLIDES_PROMPT, TEAM_AGENTS
 
 # 测试可替换（kwargs 防御过滤的锚点）
 OPTIONS_CLS = ClaudeAgentOptions
 
-Mode = Literal["engineer", "team"]
+Mode = Literal["engineer", "team", "slides"]
 
 # 直接移出工具面：模型看不到，也就不会白试被拒（省 turn/token）
 DISALLOWED_TOOLS = ["Bash", "WebFetch", "WebSearch"]
@@ -76,6 +76,8 @@ def build_options(
         allowed_tools.append(_SUBAGENT_TOOL)
         agents = dict(TEAM_AGENTS)
         system_prompt = MIKE_PROMPT
+    elif mode == "slides":
+        system_prompt = SLIDES_PROMPT
 
     resolved_model = model or (byok or {}).get("model")
 
