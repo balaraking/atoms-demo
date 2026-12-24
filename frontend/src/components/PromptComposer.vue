@@ -430,14 +430,10 @@ defineExpose({
         <svg v-else-if="chip.icon === 'game'" class="w-4 h-4 text-[#52525B]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75">
           <path stroke-linecap="round" stroke-linejoin="round" d="M6 12h4M8 10v4M15.5 11.5h.01M17.5 13.5h.01M6.5 6h11A4.5 4.5 0 0122 10.5v3a4.5 4.5 0 01-4.5 4.5h-1.6a2 2 0 01-1.5-.68l-1.05-1.2a1.8 1.8 0 00-2.7 0l-1.05 1.2a2 2 0 01-1.5.68H6.5A4.5 4.5 0 012 13.5v-3A4.5 4.5 0 016.5 6z" />
         </svg>
-        <!-- Webapp icon -->
-        <svg v-else-if="chip.icon === 'webapp'" class="w-4 h-4 text-[#52525B]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75">
-          <rect x="3" y="4" width="18" height="16" rx="2.5" />
-          <path stroke-linecap="round" d="M3 9h18M8 6.5h.01M11 6.5h.01" />
-        </svg>
-        <!-- Dashboard icon -->
+        <!-- Video icon -->
         <svg v-else class="w-4 h-4 text-[#52525B]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75">
-          <path stroke-linecap="round" stroke-linejoin="round" d="M4 19h16M7 16v-5M12 16V7M17 16v-8" />
+          <rect x="3" y="5" width="18" height="14" rx="2.5" />
+          <path stroke-linecap="round" stroke-linejoin="round" d="M10 9.2v5.6l4.8-2.8z" />
         </svg>
         <span>{{ chip.label }}</span>
       </button>

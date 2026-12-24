@@ -3,6 +3,8 @@
 __pycache__/
 *.pyc
 data/
+# 前端首页的模板数据是源码，不是运行时数据目录
+!frontend/src/data/
 backend/.env
 
 # IDE / 私密文档（不入公开仓库）

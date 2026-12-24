@@ -1,4 +1,4 @@
-export type Mode = "engineer" | "team";
+export type Mode = "engineer" | "team" | "slides";
 
 export interface Project {
   id: string;
