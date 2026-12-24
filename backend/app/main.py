@@ -24,6 +24,10 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     from . import db
 
     db.init()
+    # 首次启动且库为空：导入预置演示项目（之后绝不打扰）
+    from . import seed
+
+    seed.seed_if_empty()
     yield
 
 
