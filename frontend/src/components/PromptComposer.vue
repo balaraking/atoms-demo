@@ -16,6 +16,7 @@ import { projectPath } from "../projectPath";
 import { VIDEO_NOTICE } from "../slides/home";
 import { useByokStore } from "../stores/byok";
 import { usePendingStore } from "../stores/pending";
+import { useWorkspaceStore } from "../stores/workspace";
 import type { Mode } from "../types";
 import MentionPicker from "./MentionPicker.vue";
 
@@ -32,6 +33,7 @@ const emit = defineEmits<{
 const router = useRouter();
 const pending = usePendingStore();
 const byok = useByokStore();
+const workspace = useWorkspaceStore();
 
 const prompt = ref("");
 const projectName = ref("");
@@ -44,10 +46,9 @@ const submitting = ref(false);
 const error = ref("");
 const textareaEl = ref<HTMLTextAreaElement | null>(null);
 const modeMenuEl = ref<HTMLElement | null>(null);
-const notice = ref("");
+const videoModalOpen = ref(false);
 const activeMention = ref<ActiveMention | null>(null);
 const mentionIndex = ref(0);
-let noticeTimer: ReturnType<typeof setTimeout> | null = null;
 
 const mentionEnabled = computed(() => mode.value === "team");
 const mentionCandidates = computed(() =>
@@ -120,8 +121,6 @@ function onPromptKeydown(e: KeyboardEvent) {
   }
 }
 
-const NOTICE_MS = 3000;
-
 watch(
   () => props.models,
   (list) => {
@@ -173,11 +172,7 @@ function applyChip(chip: StarterChip) {
     return;
   }
   if (chip.icon === "video") {
-    notice.value = VIDEO_NOTICE;
-    if (noticeTimer) clearTimeout(noticeTimer);
-    noticeTimer = setTimeout(() => {
-      notice.value = "";
-    }, NOTICE_MS);
+    videoModalOpen.value = true;
     return;
   }
   setPromptText(chip.prompt, chip.mode);
@@ -195,10 +190,24 @@ function onDocClick(ev: MouseEvent) {
   }
 }
 
-onMounted(() => document.addEventListener("click", onDocClick));
+function closeVideoModal() {
+  videoModalOpen.value = false;
+}
+
+function onDocKeydown(ev: KeyboardEvent) {
+  if (ev.key === "Escape" && videoModalOpen.value) {
+    ev.preventDefault();
+    closeVideoModal();
+  }
+}
+
+onMounted(() => {
+  document.addEventListener("click", onDocClick);
+  document.addEventListener("keydown", onDocKeydown);
+});
 onBeforeUnmount(() => {
   document.removeEventListener("click", onDocClick);
-  if (noticeTimer) clearTimeout(noticeTimer);
+  document.removeEventListener("keydown", onDocKeydown);
 });
 
 async function submit() {
@@ -213,6 +222,7 @@ async function submit() {
       name: projectName.value.trim() || attachedTemplate.value?.title || message.slice(0, 20),
       mode: mode.value,
       model: selectedModel,
+      workspace_id: workspace.activeId,
     });
     pending.set(project.id, finalMessage);
     emit("created");
@@ -436,24 +446,6 @@ defineExpose({
             </div>
           </div>
 
-          <!-- Quick API Config Icon Trigger -->
-          <button
-            type="button"
-            aria-label="配置 API 与 Key"
-            :title="byok.configured ? `已配置 API（${byok.hostLabel}）` : '配置 API 与 Key'"
-            class="h-8 w-8 rounded-full flex items-center justify-center transition shrink-0"
-            :class="
-              byok.configured
-                ? 'text-[#15803D] bg-[#ECFDF5] hover:bg-[#DCFCE7]'
-                : 'text-[#52525B] hover:text-[#171717] hover:bg-[#F4F4F5]'
-            "
-            @click="byok.openModal()"
-          >
-            <svg class="w-[16px] h-[16px]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9">
-              <path stroke-linecap="round" stroke-linejoin="round" d="M15 7a4 4 0 11-7.54 1.88L3 13.34V17h3.66l1.34-1.34V14h1.66l1.52-1.52A4 4 0 0115 7z" />
-            </svg>
-          </button>
-
           <!-- Circular Send Button (matches reference ↑ circle) -->
           <button
             type="submit"
@@ -515,13 +507,53 @@ defineExpose({
       </button>
     </div>
 
-    <!-- 轻提示（如：视频功能后期支持） -->
-    <div
-      v-if="notice"
-      role="status"
-      class="mt-3 mx-auto max-w-[710px] rounded-xl bg-white border border-[#ECECEF] px-4 py-2.5 text-[13px] text-[#52525B] text-center"
-    >
-      {{ notice }}
-    </div>
+    <!-- 视频功能弹窗提示 -->
+    <Teleport to="body">
+      <div
+        v-if="videoModalOpen"
+        class="fixed inset-0 z-50 flex items-center justify-center bg-black/30 backdrop-blur-[1px] px-4"
+        @click.self="closeVideoModal"
+      >
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="video-modal-title"
+          class="relative w-full max-w-[380px] rounded-2xl bg-white border border-[#E6E6EA] shadow-[0_20px_60px_rgba(0,0,0,0.14)] p-6 text-center"
+        >
+          <button
+            type="button"
+            aria-label="关闭弹窗"
+            class="absolute top-3.5 right-3.5 h-8 w-8 rounded-full flex items-center justify-center text-[#71717A] hover:text-[#171717] hover:bg-[#F4F4F5] transition cursor-pointer"
+            @click="closeVideoModal"
+          >
+            <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M6 6l12 12M18 6L6 18" />
+            </svg>
+          </button>
+
+          <div class="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-2xl bg-[#F4F4F5] text-[#171717]">
+            <svg class="w-6 h-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
+              <rect x="3" y="5" width="18" height="14" rx="2.5" />
+              <path stroke-linecap="round" stroke-linejoin="round" d="M10 9.2v5.6l4.8-2.8z" />
+            </svg>
+          </div>
+
+          <h2 id="video-modal-title" class="text-[16px] font-semibold text-[#171717]">
+            {{ VIDEO_NOTICE }}
+          </h2>
+          <p class="mt-2 text-[13px] leading-relaxed text-[#71717A]">
+            当前可以先体验应用构建、幻灯片与游戏创作。
+          </p>
+
+          <button
+            type="button"
+            class="mt-5 inline-flex items-center justify-center h-9 w-full rounded-xl bg-[#171717] text-white text-[13.5px] font-medium hover:bg-[#27272A] transition cursor-pointer"
+            @click="closeVideoModal"
+          >
+            知道了
+          </button>
+        </div>
+      </div>
+    </Teleport>
   </div>
 </template>

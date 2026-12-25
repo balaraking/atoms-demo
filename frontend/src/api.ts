@@ -1,4 +1,11 @@
-import type { GatewayStatus, Project, ProjectDetail } from "./types";
+import type {
+  EnvGatewayConfig,
+  GatewayStatus,
+  Project,
+  ProjectDetail,
+  VersionDetail,
+  Workspace,
+} from "./types";
 
 export class ApiError extends Error {
   status: number;
@@ -33,27 +40,73 @@ export interface HealthInfo {
   ok: boolean;
   version: string;
   gateway: GatewayStatus;
+  env_config?: EnvGatewayConfig;
   budget: BudgetInfo;
 }
 
 export const getHealth = () => api<HealthInfo>("/api/health");
 
-export const listProjects = () => api<Project[]>("/api/projects");
+export const probeGateway = (baseUrl: string) =>
+  api<GatewayStatus>("/api/gateway/probe", {
+    method: "POST",
+    body: JSON.stringify({ base_url: baseUrl }),
+  });
+
+export const listWorkspaces = () => api<Workspace[]>("/api/workspaces");
+
+export const createWorkspace = (name: string) =>
+  api<Workspace>("/api/workspaces", {
+    method: "POST",
+    body: JSON.stringify({ name }),
+  });
+
+export const renameWorkspace = (wid: string, name: string) =>
+  api<Workspace>(`/api/workspaces/${encodeURIComponent(wid)}`, {
+    method: "PATCH",
+    body: JSON.stringify({ name }),
+  });
+
+export const deleteWorkspace = (wid: string) =>
+  api<{ ok: boolean; id: string; deleted_projects: number }>(
+    `/api/workspaces/${encodeURIComponent(wid)}`,
+    { method: "DELETE" },
+  );
+
+export const listProjects = (workspaceId?: string) =>
+  api<Project[]>(
+    workspaceId ? `/api/projects?workspace_id=${encodeURIComponent(workspaceId)}` : "/api/projects",
+  );
 
 export const createProject = (body: {
   name?: string;
   mode: string;
   model?: string | null;
+  workspace_id?: string | null;
 }) => api<Project>("/api/projects", { method: "POST", body: JSON.stringify(body) });
 
 /** 克隆预置作品：新项目的工作区里直接是预置源码（v1 版本），不经过 agent。 */
-export const clonePreset = (presetId: string, model: string | null = null) =>
+export const clonePreset = (
+  presetId: string,
+  model: string | null = null,
+  workspaceId: string | null = null,
+) =>
   api<Project>(`/api/presets/${encodeURIComponent(presetId)}/clone`, {
     method: "POST",
-    body: JSON.stringify({ model }),
+    body: JSON.stringify({ model, workspace_id: workspaceId }),
   });
 
 export const getProject = (pid: string) => api<ProjectDetail>(`/api/projects/${pid}`);
+
+export const renameProject = (pid: string, name: string) =>
+  api<Project>(`/api/projects/${pid}`, {
+    method: "PATCH",
+    body: JSON.stringify({ name }),
+  });
+
+export const deleteProject = (pid: string) =>
+  api<{ ok: boolean; id: string }>(`/api/projects/${pid}`, {
+    method: "DELETE",
+  });
 
 export const setProjectFavorite = (pid: string, favorited: boolean) =>
   api<Project>(`/api/projects/${pid}/favorite`, {
@@ -69,6 +122,14 @@ export const listModels = () => api<{ models: string[] }>("/api/models");
 
 export const stopProject = (pid: string) =>
   api<{ ok: boolean }>(`/api/projects/${pid}/stop`, { method: "POST" });
+
+export const getVersionDetail = (pid: string, seq: number) =>
+  api<VersionDetail>(`/api/projects/${pid}/versions/${seq}`);
+
+export const readVersionFile = (pid: string, seq: number, path: string) =>
+  api<{ seq: number; path: string; content: string }>(
+    `/api/projects/${pid}/versions/${seq}?path=${encodeURIComponent(path)}`,
+  );
 
 export const restoreVersion = (pid: string, seq: number) =>
   api<{ seq: number; source: string; summary: string }>(
@@ -89,3 +150,18 @@ export const writeProjectFile = (pid: string, path: string, content: string) =>
     method: "PUT",
     body: JSON.stringify({ path, content }),
   });
+
+export const renameProjectFile = (pid: string, oldPath: string, newPath: string) =>
+  api<{ ok: boolean; old_path: string; new_path: string; seq: number }>(
+    `/api/projects/${pid}/files/rename`,
+    {
+      method: "POST",
+      body: JSON.stringify({ old_path: oldPath, new_path: newPath }),
+    },
+  );
+
+export const deleteProjectFile = (pid: string, path: string) =>
+  api<{ ok: boolean; path: string; seq: number }>(
+    `/api/projects/${pid}/files?path=${encodeURIComponent(path)}`,
+    { method: "DELETE" },
+  );

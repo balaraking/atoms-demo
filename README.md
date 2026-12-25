@@ -1,196 +1,189 @@
 # Atoms Demo
 
-免注册、开箱即用的**智能体应用构建器**：输入一句想法 → 智能体在工作区里写出真实文件 → 右侧沙箱预览实时"点亮" → 对话继续迭代、回滚版本、一键修复运行时错误。
+免注册、开箱即用的**智能体应用构建器**：输入一句想法 → 智能体在工作区里写出真实文件 → 右侧沙箱预览实时“点亮” → 对话继续迭代、编辑源码、回滚版本、一键修复运行时错误，并支持 **Slides 幻灯片模式**与**可编辑 PPTX 导出**。
 
-> 一句话概括技术选型：Python/FastAPI 直连 `claude-agent-sdk` 的异步生成器（避免跨语言代理层）；
-> 前后端之间走 AG-UI 协议事件流；Vue 3 生态轻量，配合 AI 编码工具快速交付双栏工作台。
+> 技术选型：Python/FastAPI 直连 `claude-agent-sdk` 的异步生成器（避免跨语言代理层）；
+> 前后端之间走 AG-UI 协议事件流；Vue 3 + TypeScript + Tailwind CSS 构建双栏/三栏工作台。
 
-## 它能做什么
+## 核心能力
 
 | 能力 | 说明 |
 |---|---|
-| **两种模式** | `Engineer`：Alex 单兵直出；`Team`：Mike 主控，产品经理 Emma → 架构师 Bob → 工程师 Alex 流水线，消息带角色徽章 |
-| **真实工具调用** | 智能体用 Read/Write/Edit/Glob/Grep 在工作区里写真实的多文件项目（原生 ES Modules，零构建） |
-| **实时预览** | `iframe sandbox` + CSP `sandbox`；文件每落地一个，预览自动刷新（防抖 500ms）；桌面/手机视口切换 |
-| **版本与回滚** | 每轮对话/手改自动快照；回滚即新版本，历史不丢 |
-| **Editor** | 浏览文件树、直接改代码、保存为新版本 |
-| **Terminal** | 结构化的 Agent 运行日志：工具调用、文件更新、角色阶段、牢笼拦截、每轮 token/耗时；刷新后由落库事件完整回放 |
-| **AI Auto-Fix** | 捕获预览里的运行时报错 → 交回智能体做最小改动修复 → 新版本 |
-| **BYOK** | 自带 Anthropic 协议兼容网关的 Base URL / Token / Model（只存浏览器 `sessionStorage`） |
-| **预置演示项目** | 首次启动自动导入开箱即跑的成品，评审 10 秒就能点看各面板 |
+| **三种模式** | `Engineer`：Alex 单兵直出；`Team`：Mike 主控并动态调度 7 位专业子代理；`Slides`：专用幻灯片工作台，支持逐页缩略图导航与可编辑 PPTX 导出 |
+| **8 位角色协作** | 主控 **Mike**（团队负责人）+ 7 位子代理：**Emma**（产品经理）、**Bob**（架构师）、**Alex**（工程师，唯一写文件执行者）、**David**（数据分析师）、**Sarah**（SEO 专家）、**Adrian**（广告专家）、**Iris**（深度研究员）；角色 Skill 以独立 Markdown 注入系统提示，零额外工具轮次、不污染用户工作区 |
+| **真实工具调用与路径牢笼** | 智能体使用 `Read` / `Write` / `Edit` / `Glob` / `Grep` 操作工作区内的原生 ES Modules 多文件项目（零构建），并受 `PreToolUse` 路径牢笼保护 |
+| **实时预览与断线续接** | `iframe sandbox` + CSP `sandbox`；文件变更防抖 500ms 自动刷新，预览探测通过后才挂载 `iframe` 防止写入中途出现 404 JSON；任务运行期间退出重进通过 `GET /api/projects/{id}/run/stream` 重放缓冲事件并实时续接流，异常断流自动退避重连，兜底 3s 轻量轮询 |
+| **Slides 与可编辑 PPTX** | 左侧对话 + 中间 `IntersectionObserver` 懒加载缩略图栏（20+ 页流畅滚动）+ 右侧 16:9 舞台；支持**全屏演讲模式**（`←` / `→` / `空格` / `Esc`）、按页本地持久化的**演讲者备注**（随 PPTX 导出至 `notes`）、**单页定向优化**（“优化本页”）；纯前端通过 `pptxgenjs` 将 sanitized HTML/CSS 导出为可编辑 `.pptx`（不透明渐变底图采用 JPEG `0.88` 压缩，并渲染 `box-shadow` 与 `::before`/`::after` 装饰元素） |
+| **项目管理与版本回滚** | 支持项目收藏、**重命名**（`PATCH /api/projects/{id}`）与**删除**（`DELETE /api/projects/{id}`，自动停止运行中任务并清理工作区与快照，SQLite 外键级联删除关联消息与版本）；每轮对话/手改自动快照（支持保留上限 GC），支持**只读预览与行级 Diff 对比**、回滚生成新版本 |
+| **Editor / Terminal / Auto-Fix** | 编辑器支持行号滚动同步（非折行横向滚动防错位）、文件新建/重命名/删除；终端运行日志支持按事件类型（`全部`/`工具`/`错误`/`安全拦截`）与智能体筛选；预览运行时错误支持一键交回智能体做最小改动修复 |
+| **BYOK 与 SSRF 防护** | 支持自带 Anthropic 协议兼容网关的 Base URL / Token / Model（仅存浏览器 `sessionStorage`，不消耗服务日预算）；配置弹窗内置**“测试连接”**按钮复用后端 `POST /api/gateway/probe` 探测，并默认对用户填写的 BYOK 地址启用 SSRF 防护 |
+| **预置演示项目与作品克隆** | 首次启动自动导入预置演示项目；发现页与游戏/幻灯片入口支持预置作品一键克隆体验 |
 
 ## 快速开始
 
 需要：Docker；一个 Anthropic 协议兼容的模型网关（`ANTHROPIC_BASE_URL` + `ANTHROPIC_AUTH_TOKEN`）。
 
 ```bash
-cp backend/.env.example backend/.env     # 填 ANTHROPIC_BASE_URL、ANTHROPIC_AUTH_TOKEN，可选 ATOMS_MODELS
-docker compose up -d --build             # 或见下方的 docker run
+cp .env.example .env                     # 根目录模板：填写 ANTHROPIC_BASE_URL、ANTHROPIC_AUTH_TOKEN，可选 ATOMS_MODELS
+docker compose up -d --build             # 或见下方 docker run
 open http://localhost:8000
 ```
 
-> 网关跑在**宿主机**上（本地代理/路由器）时，`ANTHROPIC_BASE_URL` 要写 `http://host.docker.internal:<端口>/…`
-> 而不是 `127.0.0.1`——容器里的回环地址是容器自己（实测会得到 ECONNREFUSED，而 CLI 要退避重试约 3 分钟才报错）。
-> 首页横幅与 `/api/health` 会直接给出这个提示。
+> 网关跑在**宿主机**上（本地代理/路由器）时，`ANTHROPIC_BASE_URL` 应填 `http://host.docker.internal:<端口>/…`
+> 而非 `127.0.0.1`——容器里的回环地址是容器自己（否则会 ECONNREFUSED，CLI 需退避重试约 3 分钟才报错）。
+> 首页横幅、`/api/health` 与 BYOK 弹窗均已给出此提示。
 
 等价的 `docker run`（具名卷避免 bind mount 的属主问题）：
 
 ```bash
 docker build -t atoms-demo .
-docker run -d -p 8000:8000 -v atoms-data:/data --env-file backend/.env atoms-demo
+docker run -d -p 8000:8000 -v atoms-data:/data --env-file .env atoms-demo
 ```
 
-镜像约 870MB，其中约 350MB 是 SDK 自带的 Claude Code CLI 二进制（构建期会校验它可在镜像内执行并打印版本号）；
-运行时镜像不含 Node 与源码。
+镜像包含 Python 运行时与 SDK 自带的 Claude Code CLI 二进制（构建期校验可执行性）；运行时镜像不含 Node 与前端源码。
 
-想把数据放在本机目录（便于查看）时，让容器以你的 uid 运行：
+如需把数据挂载到本机目录，可指定当前用户 uid：
 
 ```bash
 mkdir -p data && docker run -d -p 8000:8000 \
-  --user "$(id -u):$(id -g)" -v "$PWD/data:/data" --env-file backend/.env atoms-demo
+  --user "$(id -u):$(id -g)" -v "$PWD/data:/data" --env-file .env atoms-demo
 ```
 
 ### 本地开发（热更新）
 
 ```bash
+# 后端（:8000）
 python3.11 -m venv .venv && .venv/bin/pip install -e '.[dev]'
-.venv/bin/uvicorn app.main:create_app --factory --port 8000        # 后端 :8000
-cd frontend && npm install && npm run dev                            # 前端 :5173（/api、/preview 代理到 :8000）
-```
+.venv/bin/uvicorn app.main:create_app --factory --port 8000
 
-后端凭证从环境变量或 `backend/.env` 读取。
+# 前端（任选其一，/api 与 /preview 自动代理到 :8000）
+npm run dev                  # 根目录启动：http://localhost:3000
+cd frontend && npm run dev   # frontend 目录直接启动：http://localhost:5173
+```
 
 ### 公网访问
 
-应用本身与部署平台无关。作者采用"本机运行 + 内网穿透"（省去平台注册与迁移）：
+- 隧道必须**支持 SSE 且域名稳定**（如具名 Cloudflare Tunnel、frp），不要使用不支持 SSE 的 Quick Tunnel 或免费 ngrok。
+- 容器内 `uvicorn` 已开启 `--proxy-headers`，置于反代之后日志仍保留真实客户端地址。
 
-- 隧道必须**支持 SSE 且域名稳定**：具名 Cloudflare Tunnel、frp 等均可；不要用 Cloudflare Quick Tunnel（官方不支持 SSE 且域名每次变化）与免费 ngrok（拦截页 + 断流）。
-- 本机即生产：`caffeinate -d` 防睡眠，`docker compose` 的 `restart: unless-stopped` 负责自动拉起。
-- 容器内 uvicorn 已开启 `--proxy-headers`，置于反代之后日志仍显示真实客户端地址。
+## 核心架构与一轮对话流程
 
-## 一轮对话发生了什么
-
-```
-浏览器 ──POST /api/projects/{id}/chat──▶ FastAPI
-                                        │  后台 asyncio 任务（与 SSE 连接解耦）
-                                        ▼
-                              claude-agent-sdk query()
-                              cwd = 工作区；dontAsk + 工具白名单；
-                              PreToolUse 路径牢笼；宿主隔离 env
-                                        │ StreamEvent / AssistantMessage / ResultMessage
-                                        ▼
-                       StreamAssembler ──▶ 语义事件 ──▶ AguiEncoder ──▶ AG-UI 帧
-                                        │                                   │
-                             EventBus（缓冲 + 订阅）                     ▼
-                                        │                        SSE `data: {json}`
-                                        ▼                                   │
-                        SQLite：消息行（events_json）                  浏览器同一个 dispatch()
-                        版本快照 / 日预算                                （实时流与历史回放共用）
-                                        │
-                                        ▼
-                          GET /preview/{id}/…（沙箱静态服务） ◀── files.changed 防抖刷新
+```text
+浏览器（Vue 3 SPA）
+  │  POST /api/projects/{id}/chat        (SSE 实时流)
+  │  GET  /api/projects/{id}/run/stream  (刷新/重进重放缓冲帧并实时续接)
+  ▼
+FastAPI（lifespan 优雅停机 + 按 IP 滑动窗口限流 + 预算熔断 + 单项目锁）
+  │  后台 asyncio 任务（与 SSE 连接解耦）
+  ▼
+claude-agent-sdk query()
+  ├─ Engineer 模式：Alex（Read/Write/Edit/Glob/Grep）
+  ├─ Team 模式：Mike 主控（Agent 调度）→ Emma / Bob / Alex* / David / Sarah / Adrian / Iris
+  ├─ Slides 模式：16:9 幻灯片专属提示词（*仅 Alex 持有写文件工具）
+  └─ PreToolUse 路径牢笼（on_failure="block"）+ 宿主隔离 env（CLAUDE_CONFIG_DIR）
+  │  StreamEvent / AssistantMessage / ResultMessage
+  ▼
+StreamAssembler ──▶ 语义事件 ──▶ AguiEncoder ──▶ AG-UI 帧
+  │                                               │
+  ├─ EventBus（内存缓冲 + 订阅广播）───────────────┘
+  │                                               ▼
+  └─ SQLite（FOREIGN KEY ON DELETE CASCADE）   前端同一个 dispatch()
+       ├─ messages.events_json（合并连续增量）   实时流与历史回放共用
+       ├─ versions（全量快照 + 保留上限 GC）
+       └─ daily_usage（计费当量 token 预算）
+  │
+  ▼
+GET /preview/{id}/…（独立 opaque origin 沙箱静态服务 + 错误探针注入）
+  ├─ 普通工作台：PreviewPane 防抖刷新 + Auto-Fix 错误回传
+  └─ 幻灯片工作台：SlideFrame 桥接通信 + 懒加载缩略图 + 演讲模式 + pptxgenjs 客户端导出
 ```
 
 - **每轮一个新 session**：状态即文件。下一轮的上下文 = 文件树 + 最近对话 + 新消息，模式可随时切换。
-- **断连不杀 agent**：浏览器刷新/关闭后任务继续；前端 3 秒轮询运行状态，结束后拉取并回放。
-- **AG-UI 协议**：`RUN_STARTED` / `TEXT_MESSAGE_*` / `REASONING_*` / `TOOL_CALL_*` / `SUBAGENT_*` / `RUN_FINISHED`，私有语义（`files.changed`、`cage.denied`）走 `CUSTOM` 事件。帧经 `ag-ui-protocol` 模型对拍测试。
+- **断连不杀任务**：浏览器刷新或关闭后后台任务继续；重进页面通过 `GET /api/projects/{id}/run/stream` 续接缓冲与实时帧，若异常断流则退避重连，最多重试后降级到 3s 轻量轮询。
+- **AG-UI 协议**：`RUN_STARTED` / `TEXT_MESSAGE_*` / `REASONING_*` / `TOOL_CALL_*` / `SUBAGENT_*` / `RUN_FINISHED`，私有语义（`files.changed`、`cage.denied`）走 `CUSTOM` 事件。帧格式经 `ag-ui-protocol` 模型对拍测试。
 
 ## 生成物契约：零构建
 
-智能体只写 `index.html`（唯一入口）+ `styles/` + `src/`（原生 ES Modules）；第三方库通过 `importmap` 走 CDN；禁止 `package.json`、npm、构建步骤、JSX。
+智能体只写 `index.html`（唯一入口）+ `styles/` + `src/`（原生 ES Modules）；第三方库通过 `importmap` 走 CDN；禁止 `package.json`、npm、构建步骤与 JSX。
 
-理由：预览不需要构建沙箱就能即时渲染——文件一落地就能看到，评审不用等 `npm install`；6–8 小时的时间盒里这是稳定性最高的选择。代价是无法生成需要打包的项目；"执行沙箱"列为第一优先级的后续演进。
+理由：预览不需要构建沙箱即可即时渲染——文件落地即所见，评审无需等待 `npm install`。代价是无法直接生成需要打包器编译的工程；“执行沙箱”已预留 `ATOMS_ENABLE_BUILD` 开关位作为后续演进方向。
 
-## 关键设计：安全与成本
+## 关键设计：安全、稳定性与成本
 
-这是一个**无鉴权的公网服务**，用户输入会直接驱动一个带文件工具的智能体，所以安全面是设计的重点：
+这是一个**无鉴权的公网演示服务**，用户输入直接驱动带文件工具的智能体，因此安全面与边界防护是重点：
 
 | 风险 | 对策 |
 |---|---|
-| 智能体读到服务器文件、环境里的网关 Token | `cwd` 不是牢笼——`PreToolUse` 钩子对 Read/Write/Edit/Glob/Grep 的路径（含 Glob 的 `pattern`）做解析后校验，越界即 `deny`，且钩子 `on_failure="block"`（钩子异常默认拒绝）。真机验证：拒绝原因会回传给模型，内容未泄漏 |
-| 模型调用任意工具 | `permission_mode="dontAsk"` + 显式 `allowed_tools`（Engineer 模式不含子代理工具）；`Bash/WebFetch/WebSearch` 直接移出工具面 |
-| 继承宿主 Claude Code 配置/凭据 | 每次运行设置 `CLAUDE_CONFIG_DIR`（指向数据目录内的绝对路径）、禁用 auto memory 与非必要网络流量、移除内置子代理 |
-| 生成页面攻击宿主应用 | `iframe sandbox` 不给 `allow-same-origin`（独立 opaque origin）；**所有**预览响应带 `Content-Security-Policy: sandbox …` 与 `nosniff`（HTML、SVG 直接打开同样被隔离）；`Access-Control-Allow-Origin: *`（否则沙箱内 ES module 无法加载） |
-| 预览/REST 接口被用来穿越读文件 | 预览路由与文件接口统一走同一个路径校验（防穿越/符号链接）；预览另拒绝点开头路径；运行期间 REST 写入与回滚一律 409 |
-| 公网刷量 | 全局并发闸（`asyncio.Semaphore`，默认 2）+ 每轮 `max_turns` + 日预算熔断（"演示暂停"）；自带 Key 的请求不占用服务额度 |
-| 日志外泄服务器路径 | 出帧前把本机绝对路径抹成相对形式；凭证从不进事件流与数据库 |
-| 误杀并发的另一个项目 | Stop 的兜底 `SIGKILL` 只针对 cwd 落在本项目工作区内的子进程 |
+| 智能体越界读取服务器文件或 Token | `PreToolUse` 钩子对 `Read`/`Write`/`Edit`/`Glob`/`Grep` 路径做解析后校验，越界即 `deny`，`on_failure="block"` |
+| 模型调用危险工具 | `permission_mode="dontAsk"` + 显式 `allowed_tools`；`Bash`/`WebFetch`/`WebSearch` 移出工具面，Team 模式下仅 `Alex` 拥有写工具 |
+| BYOK 网关探测 SSRF | `gateway.status(..., block_private=True)` 默认拒绝回环、私网、链路本地（如 `169.254.169.254`）、组播、保留、`host.docker.internal` 与 `*.local` 地址，DNS 单次解析并直连目标 IP；自托管调试可通过 `ATOMS_ALLOW_PRIVATE_GATEWAY_PROBE=1` 放开 |
+| 生成页面攻击宿主应用 | `iframe sandbox` 不给 `allow-same-origin`；所有 `/preview` 响应附带 `Content-Security-Policy: sandbox …` 与 `nosniff`；PPTX 导出渲染使用严格无 `allow-scripts` 的 `iframe` 并剥离脚本/事件处理器 |
+| 接口越界、超大文件与并发冲突 | `files.py` 与 `versions.py`（含 `restore()` 与只读预览）统一走 `resolve_in_workspace`；单文件读写限制 `ATOMS_MAX_FILE_BYTES`（默认 512KB，超限 413）；运行期间写/改名/删/回滚一律 409 |
+| 数据膨胀与孤儿数据 | SQLite 启用 `FOREIGN KEY ... ON DELETE CASCADE`（含旧表平滑迁移）；删除项目同步停止任务并清理工作区与快照；快照按 `ATOMS_MAX_SNAPSHOTS` 自动 GC（默认 30 个） |
+| 公网刷量与异常停机 | 按客户端 IP 滑动窗口限流（`ATOMS_RATE_LIMIT_RPM`，默认 120 RPM，跳过 `/api/health` 与静态预览）；全局并发闸（默认 2）+ `max_turns` + 日预算熔断；FastAPI `lifespan` 优雅停机取消活跃任务 |
+| 凭证与路径外泄 | 每次运行独立 `CLAUDE_CONFIG_DIR`；出帧前抹除服务器绝对路径；BYOK 仅存浏览器 `sessionStorage`，不落服务端数据库 |
 
-**网关预检**：发起对话前先对网关做一次 TCP 连通性探测（3 秒，BYOK 探测的是自带地址），不可达时立即返回明确原因，不让用户盯着"运行中"等 CLI 退避重试。
+**预算口径**：按**计费当量 token** 计量：`input×1 + output×5 + cache-read×0.1 + cache-creation×1.25`。
 
-**预算口径**：SDK 报告的 `total_cost_usd` 是客户端按内置价格表的估算，经网关使用非 Claude 命名的模型时不可信。因此日预算按**计费当量 token** 计量：`input×1 + output×5 + cache-read×0.1 + cache-creation×1.25`（实测一轮构建中约 94% 是单价约 1/10 的 cache-read，按原样计数会高估一个数量级）。
-
-**落库体积**：线上一轮曾产生 34135 帧 / 3.9MB（97% 是逐 token 的思维流增量）。线上保持逐 token 的打字机效果，落库前把同一消息的连续增量合并，轮询走独立的轻量状态接口。
+**落库体积优化**：线上保持逐 token 流式体验，落库前合并同一消息连续增量，轮询走独立轻量状态接口。
 
 ## 配置
 
 | 变量 | 默认 | 说明 |
 |---|---|---|
-| `ANTHROPIC_BASE_URL` / `ANTHROPIC_AUTH_TOKEN` | — | 模型网关（必填） |
-| `ATOMS_MODELS` | 空 | 模型下拉可选项，逗号分隔（只列网关实际支持的） |
+| `ANTHROPIC_BASE_URL` / `ANTHROPIC_AUTH_TOKEN` | — | 服务端默认模型网关（必填；也可由用户在页面填写 BYOK） |
+| `ATOMS_MODELS` | 空 | 模型下拉可选项，逗号分隔 |
 | `ATOMS_DAILY_TOKEN_BUDGET` | `20000000` | 日预算（计费当量 token），次日自动恢复 |
 | `ATOMS_MAX_TURNS` | `50` | 单轮最大 agentic 轮数 |
 | `ATOMS_SEMAPHORE` | `2` | 全局并发运行数 |
+| `ATOMS_RATE_LIMIT_RPM` | `120` | 按客户端 IP 每分钟 `/api/*` 限流阈值（`<=0` 关闭） |
+| `ATOMS_MAX_FILE_BYTES` | `524288` | 单文件读写大小上限（字节，默认 512KB） |
+| `ATOMS_MAX_SNAPSHOTS` | `30` | 单项目保留快照上限（超出自动清理最旧快照） |
+| `ATOMS_ALLOW_PRIVATE_GATEWAY_PROBE` | `false` | 设为 `1` 时允许 BYOK 探测回环/私网地址（仅限可信自托管调试） |
 | `ATOMS_DATA_DIR` | `./data` | 数据目录：SQLite、工作区、快照、CLI 配置 |
 | `ATOMS_STATIC_DIR` | 自动探测 | 前端构建产物目录（不设则探测 `frontend/dist` 与 `/app/static`） |
-| `ATOMS_ENABLE_BUILD` | 未启用 | 预留：执行沙箱增量（未实现，见下） |
+| `ATOMS_ENABLE_BUILD` | 未启用 | 预留：执行沙箱增量 |
 
-## 没有做的（及原因）
+## 已知取舍与安全说明
 
-- **注册/登录/权限分享、积分钱包、支付**：非核心流程，公网演示以日预算 + 并发闸兜底。
-- **Atoms Cloud（远端数据库/对象存储/边缘函数）**：独立平台级工程量，放进来只会拖垮主流程。
-- **一键 Publish、可视化点选改元素、多模态上传**：同样砍掉以保核心链路的完成度。
-- **生成应用的持久化后端**：沙箱内不可用 `localStorage`（契约要求 try/catch + 内存降级），数据不落盘。
-- **多模型"竞赛模式"**：未实现。
-
-## 如果继续投入：优先级
-
-1. **执行沙箱**：放开 `package.json`，预览前在隔离环境里 `npm install && build`，再静态服务 `dist/`。设计已留出开关位（`ATOMS_ENABLE_BUILD`），镜像需加装 Node；需要在演示稳定与首屏等待（10–60s、取决于网络）之间做取舍。
-2. **凭证不进智能体环境**：目前 Token 在 CLI 子进程环境里、靠路径牢笼保护；更彻底的做法是把网关 Token 放到智能体环境之外的代理层注入。
-3. **精简版 Atoms Cloud**：给生成应用一个带项目级隔离的键值存储 API，让游戏/工具类应用能存档。
-4. **模板与"创作同款"**：从预置项目派生新项目。
-5. **模型竞赛模式**：同一需求多模型并行生成，择优。
-
-## 实测参考
-
-在默认模型下，一轮"做一个贪吃蛇小游戏"：约 12 分钟、10 个文件、SDK 估算成本数美元量级。不同模型的耗时与成本差异很大——给评审使用前，建议在 `ATOMS_MODELS` 里配置并选用更快的模型。
-
-## 排障
-
-| 现象 | 原因与处理 |
-|---|---|
-| 首页横幅"智能体对话暂不可用"、对话立刻返回"模型网关不可达" | `ANTHROPIC_BASE_URL` 未配置/不可达。容器内访问宿主机上的网关要用 `host.docker.internal` |
-| 对话返回"模型网关可达"但很快报认证/权限错误 | 网关拒绝了凭证：检查 `ANTHROPIC_AUTH_TOKEN`；部分本地代理只接受宿主机上发起的请求 |
-| 首页横幅"演示暂停"（`/api/health` 的 `budget.exhausted`） | 当日 token 预算用完，次日自动恢复；或调高 `ATOMS_DAILY_TOKEN_BUDGET` / 在页面里填自己的网关 Key |
-| 对话返回"忙碌" | 并发已达 `ATOMS_SEMAPHORE`（默认 2），等一轮结束 |
-| 长任务中刷新页面 | 不影响任务；页面每 3 秒轮询运行状态，结束后自动回放 |
-| `/api/health` 里 `gateway.reachable=false` 但 `ok=true` | 应用本身正常，只是模型网关不可达；预置项目仍可浏览 |
-| BYOK 弹窗里留空 Token 保存不了 | 服务端要求 `base_url` 与 `token` 同时非空（空 token 绝不回落服务端凭证） |
+- **定时任务页面（`ScheduledTasksView`）**：当前为**本地规划草稿**，仅保存在浏览器 `localStorage`，暂未接入后端 Cron/队列调度器，不会按时间自动触发执行；界面已通过标签与横幅明确标注。
+- **账户鉴权、多租户与 Atoms Cloud**：为聚焦核心构建链路，未引入登录注册、远端数据库/对象存储与一键 Publish；公网演示以限流 + 并发闸 + 日预算熔断兜底。
+- **传递依赖审计说明**：`pptxgenjs@4.0.0` 间接依赖 `image-size`（存在一条针对 JXL/HEIF/ICNS 文件头解析的高危 npm audit 告警）。本项目导出链路仅向 `pptxgenjs` 传入纯前端 `<canvas>` 生成的 PNG/JPEG data URL，不解析用户上传的任意二进制图片格式，该路径在当前实现中不可达；后续升级 `pptxgenjs` 时可一并消除。
+- **执行沙箱与凭证代理化**：当前零构建契约与 CLI 子进程环境注入是演示稳定性与工程复杂度的务实取舍；后续优先演进方向为隔离构建沙箱与进程外网关 Token 代理注入。
 
 ## 项目结构
 
-```
+```text
+.github/workflows/ci.yml   CI 门禁：pytest + vitest + vue-tsc + vite build + docker build
+.env.example               根目录环境变量模板
 backend/app/
-  main.py        FastAPI 装配：API 路由 + 预览 + 静态托管
-  chat.py        chat SSE / stop：预算熔断、单项目锁、全局并发闸
+  main.py                  FastAPI 装配、lifespan 优雅停机、限流中间件、/api/gateway/probe
+  chat.py                  chat SSE / run/stream 重连 / stop
+  gateway.py               网关探测与 SSRF 防护
+  projects.py              项目 CRUD（含重命名/删除）、版本预览与回滚、ZIP 导出
+  files.py                 文件读写/重命名/删除与单文件上限校验
+  versions.py              快照、安全恢复、只读预览、保留上限 GC
+  presets.py               预置作品同步与失败回滚克隆
+  preview.py               沙箱静态服务 + 错误探针 + Slides 桥接脚本
+  db.py                    SQLite 初始化与外键级联迁移
   agent/
-    runner.py    后台 turn：消费 query() → 帧总线 → 落库/快照/预算/取消
-    stream.py    StreamAssembler：SDK 消息 → 语义事件
-    agui.py      AguiEncoder：语义事件 → AG-UI 帧
-    cage.py      PreToolUse 路径牢笼 + PostToolUse 文件追踪
-    options.py   ClaudeAgentOptions 构造 + 提示组装
-    personas.py   Mike / Emma / Bob / Alex
-  preview.py     沙箱静态服务 + 错误探针注入
-  files.py versions.py projects.py db.py seed.py
-  gateway.py     网关可达性预检（对话前即时提示；/api/health 暴露）
-backend/seed/     预置演示项目
-frontend/src/    Vue 3 SPA：stores/agui.ts（事件分发器）+ 工作台各面板
+    runner.py stream.py agui.py cage.py options.py personas.py
+    skills/*.md            8 位角色独立 Skill Prompt（含 _shared_contract 与 slides）
+backend/tests/             pytest 测试集
+frontend/src/
+  views/                   Home / Workbench / SlidesWorkbench
+  components/              ChatPanel / EditorPane / TerminalPane / VersionsPane / ApiConfigModal / ScheduledTasksView / ProjectGrid / ProjectsView
+  composables/             useProjectRun（响应式 pid 切换防串数据）/ usePreviewReload
+  slides/                  pptxLayout / exportPptx（JPEG 压缩 + 阴影 + 伪元素 + 备注）/ messages
 ```
 
-## 测试
+## 测试与 CI
 
 ```bash
-.venv/bin/pytest -q                       # 后端
-cd frontend && npx vitest run             # 前端
-.venv/bin/python scripts/spike_sdk.py     # 真机验证 SDK：网关 / 牢笼 / 配置隔离
+.venv/bin/pytest -q                          # 后端单元测试
+npm --prefix frontend test                   # 前端 Vitest 单元测试
+npm --prefix frontend run lint               # vue-tsc 类型检查
+npm --prefix frontend run build              # Vite 生产构建
 ```
+
+仓库已配置 `.github/workflows/ci.yml`，在 Push / PR 时自动执行上述后端测试、前端测试、类型检查、前端构建与 Docker 镜像构建冒烟验证。

@@ -81,13 +81,18 @@ function removeTask(id: string) {
 <template>
   <section class="w-full max-w-[1160px] mx-auto px-5 sm:px-9 pt-7 sm:pt-9 pb-14">
     <!-- Header -->
-    <div class="flex flex-wrap items-center justify-between gap-4 mb-6">
+    <div class="flex flex-wrap items-center justify-between gap-4 mb-5">
       <div>
-        <h1 class="text-[22px] sm:text-[24px] font-semibold tracking-[-0.02em] text-[#171717]">
-          定时任务
-        </h1>
+        <div class="flex flex-wrap items-center gap-2.5">
+          <h1 class="text-[22px] sm:text-[24px] font-semibold tracking-[-0.02em] text-[#171717]">
+            定时任务
+          </h1>
+          <span class="px-2 py-0.5 rounded-md bg-[#FEF3C7] border border-[#FDE68A] text-[11px] font-medium text-[#92400E]">
+            本地规划草稿
+          </span>
+        </div>
         <p class="mt-1 text-[13px] text-[#71717A]">
-          按计划自动触发智能体执行调研、汇报或项目维护指令。
+          用于规划后续周期性指令草稿，暂未接入后端定时调度执行器。
         </p>
       </div>
 
@@ -99,8 +104,22 @@ function removeTask(id: string) {
         <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
           <path stroke-linecap="round" stroke-linejoin="round" d="M12 5v14M5 12h14" />
         </svg>
-        <span>{{ formOpen ? "收起表单" : "新建定时任务" }}</span>
+        <span>{{ formOpen ? "收起表单" : "新建规划草稿" }}</span>
       </button>
+    </div>
+
+    <!-- Honest Local-Only Notice Banner -->
+    <div
+      role="status"
+      class="mb-6 rounded-2xl bg-[#FFFBEB] border border-[#FDE68A] px-4 py-3 flex items-start gap-2.5 text-[12.5px] leading-relaxed text-[#92400E]"
+    >
+      <svg class="w-4 h-4 shrink-0 mt-0.5 text-[#D97706]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true">
+        <circle cx="12" cy="12" r="9" />
+        <path stroke-linecap="round" d="M12 8v4m0 3.5h.01" />
+      </svg>
+      <span>
+        当前版本仅将任务草稿保存在当前浏览器的 <code class="font-mono text-[11.5px] px-1 py-0.5 rounded bg-[#FEF3C7]">localStorage</code> 中，<strong>暂未接入后端定时调度器，不会按时间自动触发智能体执行</strong>。
+      </span>
     </div>
 
     <!-- Inline Create Form -->
@@ -216,16 +235,16 @@ function removeTask(id: string) {
           <path stroke-linecap="round" stroke-linejoin="round" d="M12 7v5l3.2 2" />
         </svg>
       </div>
-      <div class="text-[15px] font-medium text-[#171717]">还没有定时任务</div>
+      <div class="text-[15px] font-medium text-[#171717]">还没有任务草稿</div>
       <p class="mt-1.5 text-[13px] text-[#71717A]">
-        创建一个周期性任务，配置频率和提示词指令，随时启停管理。
+        创建一个本地规划草稿，先整理好频率与提示词，后续接入调度器即可直接复用。
       </p>
       <button
         type="button"
         class="mt-5 inline-flex items-center h-9 px-4 rounded-xl bg-[#171717] hover:bg-[#27272A] text-[13px] font-medium text-white transition"
         @click="openCreateForm"
       >
-        创建第一个定时任务
+        创建第一个草稿
       </button>
     </div>
 

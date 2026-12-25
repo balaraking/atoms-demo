@@ -1,8 +1,10 @@
 <script setup lang="ts">
+import { onBeforeUnmount, onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
 
 import { projectPath } from "../projectPath";
 import { useByokStore } from "../stores/byok";
+import { useWorkspaceStore } from "../stores/workspace";
 import type { GatewayStatus, Project } from "../types";
 
 export type SidebarNavKey = "home" | "projects" | "templates" | "schedules";
@@ -19,10 +21,15 @@ const emit = defineEmits<{
   closeMobile: [];
   navigate: [key: SidebarNavKey];
   refresh: [];
+  switchWorkspace: [workspaceId: string];
 }>();
 
 const router = useRouter();
 const byok = useByokStore();
+const workspace = useWorkspaceStore();
+
+const wsMenuOpen = ref(false);
+const wsMenuEl = ref<HTMLElement | null>(null);
 
 function openProject(p: Project) {
   emit("closeMobile");
@@ -33,6 +40,37 @@ function onNavClick(key: SidebarNavKey) {
   emit("navigate", key);
   emit("closeMobile");
 }
+
+function selectWorkspace(id: string) {
+  wsMenuOpen.value = false;
+  if (id !== workspace.activeId) {
+    workspace.select(id);
+    emit("switchWorkspace", id);
+  }
+}
+
+function openCreateWorkspace() {
+  wsMenuOpen.value = false;
+  workspace.openCreateModal();
+}
+
+function workspaceInitial(name: string): string {
+  const ch = (name || "A").trim().charAt(0);
+  return ch ? ch.toUpperCase() : "A";
+}
+
+function onDocClick(ev: MouseEvent) {
+  if (wsMenuOpen.value && wsMenuEl.value && !wsMenuEl.value.contains(ev.target as Node)) {
+    wsMenuOpen.value = false;
+  }
+}
+
+onMounted(() => {
+  document.addEventListener("click", onDocClick);
+});
+onBeforeUnmount(() => {
+  document.removeEventListener("click", onDocClick);
+});
 </script>
 
 <template>
@@ -73,28 +111,85 @@ function onNavClick(key: SidebarNavKey) {
       </button>
     </div>
 
-    <!-- API Workspace Entry Card (replaces user account switcher) -->
-    <div class="px-3 pb-2.5">
+    <!-- Workspace Switcher & Creator Dropdown -->
+    <div ref="wsMenuEl" class="relative px-3 pb-2.5">
       <button
         type="button"
+        aria-haspopup="menu"
+        :aria-expanded="wsMenuOpen"
         class="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl bg-white/85 hover:bg-white border border-[#E6E6EA] transition text-left shadow-[0_1px_2px_rgba(0,0,0,0.02)]"
-        @click="byok.openModal()"
+        @click.stop="wsMenuOpen = !wsMenuOpen"
       >
-        <span
-          class="w-6 h-6 rounded-[7px] flex items-center justify-center text-[12px] font-bold text-white shrink-0"
-          :class="byok.configured ? 'bg-[#2563EB]' : 'bg-[#18181B]'"
-        >
-          A
+        <span class="w-6 h-6 rounded-[7px] bg-[#18181B] flex items-center justify-center text-[12px] font-bold text-white shrink-0">
+          {{ workspaceInitial(workspace.activeName) }}
         </span>
         <span class="min-w-0 flex-1">
           <span class="block text-[13px] font-medium text-[#171717] truncate">
-            {{ byok.configured ? byok.hostLabel : "Atoms 本地工作区" }}
+            {{ workspace.activeName }}
           </span>
         </span>
-        <svg class="w-3.5 h-3.5 text-[#71717A] shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <svg
+          class="w-3.5 h-3.5 text-[#71717A] shrink-0 transition-transform"
+          :class="wsMenuOpen ? 'rotate-180' : ''"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+        >
           <path stroke-linecap="round" stroke-linejoin="round" d="M6 9l6 6 6-6" />
         </svg>
       </button>
+
+      <div
+        v-if="wsMenuOpen"
+        role="menu"
+        class="absolute left-3 right-3 top-full mt-1.5 z-40 rounded-2xl bg-white border border-[#E6E6EA] shadow-[0_12px_36px_rgba(0,0,0,0.1)] p-1.5"
+      >
+        <div class="px-2.5 py-1 text-[11px] font-medium text-[#8E8E93]">切换工作区</div>
+        <div class="max-h-[220px] overflow-y-auto space-y-0.5">
+          <button
+            v-for="ws in workspace.list"
+            :key="ws.id"
+            type="button"
+            role="menuitem"
+            class="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl text-left transition"
+            :class="ws.id === workspace.activeId ? 'bg-[#F4F4F5] text-[#171717]' : 'text-[#3F3F46] hover:bg-[#FAFAFA]'"
+            @click="selectWorkspace(ws.id)"
+          >
+            <span class="flex items-center gap-2 min-w-0">
+              <span class="w-5 h-5 rounded-md bg-[#18181B] text-white text-[11px] font-semibold flex items-center justify-center shrink-0">
+                {{ workspaceInitial(ws.name) }}
+              </span>
+              <span class="text-[13px] font-medium truncate">{{ ws.name }}</span>
+            </span>
+            <span class="flex items-center gap-1.5 shrink-0">
+              <span class="text-[11px] text-[#8E8E93] tabular-nums">{{ ws.project_count }}</span>
+              <svg
+                v-if="ws.id === workspace.activeId"
+                class="w-3.5 h-3.5 text-[#171717]"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2.2"
+              >
+                <path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" />
+              </svg>
+            </span>
+          </button>
+        </div>
+        <div class="my-1 border-t border-[#F1F1F4]"></div>
+        <button
+          type="button"
+          role="menuitem"
+          class="w-full flex items-center gap-2 px-2.5 py-2 rounded-xl text-[13px] font-medium text-[#171717] hover:bg-[#F4F4F5] transition"
+          @click="openCreateWorkspace"
+        >
+          <svg class="w-4 h-4 text-[#52525B] shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M12 5v14M5 12h14" />
+          </svg>
+          <span>新建工作区</span>
+        </button>
+      </div>
     </div>
 
     <!-- Primary Nav + Recent -->
@@ -204,7 +299,7 @@ function onNavClick(key: SidebarNavKey) {
         <div class="flex items-center gap-2.5 min-w-0">
           <span
             class="w-8 h-8 rounded-xl flex items-center justify-center shrink-0"
-            :class="byok.configured ? 'bg-[#ECFDF5] text-[#15803D]' : 'bg-[#F4F4F5] text-[#27272A]'"
+            :class="byok.configured || byok.envConfigured ? 'bg-[#ECFDF5] text-[#15803D]' : 'bg-[#F4F4F5] text-[#27272A]'"
           >
             <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
               <path stroke-linecap="round" stroke-linejoin="round" d="M15 7a4 4 0 11-7.54 1.88L3 13.34V17h3.66l1.34-1.34V14h1.66l1.52-1.52A4 4 0 0115 7z" />
@@ -212,10 +307,22 @@ function onNavClick(key: SidebarNavKey) {
           </span>
           <div class="min-w-0">
             <div class="text-[13px] font-semibold text-[#171717] truncate">
-              {{ byok.configured ? "自定义 API 已就绪" : "配置 API 与 Key" }}
+              {{
+                byok.configured
+                  ? "自定义 API 已就绪"
+                  : byok.envConfigured
+                    ? "服务端 .env 已配置"
+                    : "配置 API 与 Key"
+              }}
             </div>
             <div class="text-[11px] text-[#71717A] truncate mt-0.5">
-              {{ byok.configured ? `${byok.hostLabel} · ${byok.maskedKey}` : "无需登录，填 Key 即刻构建" }}
+              {{
+                byok.configured
+                  ? `${byok.hostLabel} · ${byok.maskedKey}`
+                  : byok.envConfigured
+                    ? `${byok.effectiveHostLabel} · ••••••••`
+                    : "无需登录，填 Key 即刻构建"
+              }}
             </div>
           </div>
         </div>
@@ -229,6 +336,9 @@ function onNavClick(key: SidebarNavKey) {
         <div class="text-[12px] text-[#71717A] truncate">
           <template v-if="byok.configured">
             <span class="text-[#15803D] font-medium">BYOK 已配置</span>
+          </template>
+          <template v-else-if="byok.envConfigured">
+            <span class="text-[#15803D] font-medium">使用 .env 默认</span>
           </template>
           <template v-else-if="gateway?.reachable">
             <span>服务端网关可用</span>

@@ -20,6 +20,7 @@ import {
 } from "../slides/templates";
 import { useByokStore } from "../stores/byok";
 import { usePendingStore } from "../stores/pending";
+import { useWorkspaceStore } from "../stores/workspace";
 
 const props = defineProps<{
   models: string[];
@@ -33,6 +34,7 @@ const emit = defineEmits<{
 const router = useRouter();
 const pending = usePendingStore();
 const byok = useByokStore();
+const workspace = useWorkspaceStore();
 
 const prompt = ref("");
 const projectName = ref("");
@@ -137,6 +139,7 @@ async function submit() {
       name: projectName.value.trim() || message.slice(0, 20),
       mode: "slides",
       model: selectedModel,
+      workspace_id: workspace.activeId,
     });
     pending.set(project.id, buildSlidesFirstMessage(message, selectedStyle.value));
     emit("created");

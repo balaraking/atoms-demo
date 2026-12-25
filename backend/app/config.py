@@ -31,6 +31,11 @@ class Settings:
     max_thinking_tokens: int = 4096
     # 前端构建产物目录；None = 不托管（开发期由 Vite dev server 提供页面）
     static_dir: Path | None = None
+    # 安全与资源上限
+    allow_private_gateway_probe: bool = False
+    rate_limit_rpm: int = 120
+    max_file_bytes: int = 512 * 1024
+    max_snapshots_per_project: int = 30
 
     @property
     def workspaces_dir(self) -> Path:
@@ -62,19 +67,24 @@ class Settings:
 
 
 def load_env_file(path: Path | None = None) -> None:
-    """把 backend/.env 的 KEY=VALUE 注入环境（已存在的变量不覆盖）。
+    """把 backend/.env 与仓库根 .env 的 KEY=VALUE 注入环境（已存在的变量不覆盖）。
 
     不引入 python-dotenv：格式刻意简单，注释与空行忽略。
     """
-    env_path = path or Path(__file__).resolve().parent.parent / ".env"
-    if not env_path.exists():
-        return
-    for line in env_path.read_text(encoding="utf-8").splitlines():
-        line = line.strip()
-        if not line or line.startswith("#") or "=" not in line:
+    candidates = (
+        (path,)
+        if path is not None
+        else (Path(__file__).resolve().parent.parent / ".env", _REPO_ROOT / ".env")
+    )
+    for env_path in candidates:
+        if not env_path.exists():
             continue
-        key, value = line.split("=", 1)
-        os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
+        for line in env_path.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, value = line.split("=", 1)
+            os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
 
 
 @lru_cache(maxsize=1)
@@ -95,6 +105,11 @@ def get_settings() -> Settings:
         effort=os.environ.get("ATOMS_EFFORT", "medium").strip() or "medium",
         max_thinking_tokens=int(os.environ.get("ATOMS_MAX_THINKING_TOKENS", "4096")),
         static_dir=_resolve_static_dir(os.environ.get("ATOMS_STATIC_DIR", "")),
+        allow_private_gateway_probe=os.environ.get("ATOMS_ALLOW_PRIVATE_GATEWAY_PROBE", "").strip().lower()
+        in ("1", "true", "yes", "on"),
+        rate_limit_rpm=max(0, int(os.environ.get("ATOMS_RATE_LIMIT_RPM", "120"))),
+        max_file_bytes=max(1024, int(os.environ.get("ATOMS_MAX_FILE_BYTES", str(512 * 1024)))),
+        max_snapshots_per_project=max(1, int(os.environ.get("ATOMS_MAX_SNAPSHOTS", "30"))),
     )
 
 

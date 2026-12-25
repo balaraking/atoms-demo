@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import io
+import re
+import shutil
 import zipfile
 
 from fastapi import APIRouter, HTTPException
@@ -12,7 +14,13 @@ from . import db, runs, versions
 from .config import get_settings
 from .db import get_conn
 from .files import list_workspace_files
-from .schemas import ProjectCreate, ProjectFavoriteUpdate
+from .schemas import (
+    ProjectCreate,
+    ProjectFavoriteUpdate,
+    ProjectUpdate,
+    WorkspaceCreate,
+    WorkspaceUpdate,
+)
 
 router = APIRouter(prefix="/api", tags=["projects"])
 
@@ -28,6 +36,7 @@ def _project_dict(row) -> dict:
     ws = get_settings().workspace_of(row["id"])
     return {
         "id": row["id"],
+        "workspace_id": row["workspace_id"] or db.DEFAULT_WORKSPACE_ID,
         "name": row["name"],
         "mode": row["mode"],
         "model": row["model"],
@@ -38,16 +47,139 @@ def _project_dict(row) -> dict:
     }
 
 
+def _workspace_dict(row, project_count: int = 0) -> dict:
+    return {
+        "id": row["id"],
+        "name": row["name"],
+        "is_default": row["id"] == db.DEFAULT_WORKSPACE_ID,
+        "project_count": int(project_count),
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+    }
+
+
+def _ensure_workspace(conn, wid: str) -> str:
+    target = (wid or "").strip() or db.DEFAULT_WORKSPACE_ID
+    row = conn.execute("SELECT id FROM workspaces WHERE id = ?", (target,)).fetchone()
+    if row is None:
+        raise HTTPException(404, "工作区不存在")
+    return target
+
+
+def _safe_zip_filename(pid: str) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9._-]", "_", pid) or "project"
+    return f"{cleaned}.zip"
+
+
 @router.get("/models")
 def list_models():
     return {"models": list(get_settings().models)}
 
 
-@router.get("/projects")
-def list_projects():
+@router.get("/workspaces")
+def list_workspaces():
     conn = get_conn()
     try:
-        rows = conn.execute("SELECT * FROM projects ORDER BY updated_at DESC").fetchall()
+        rows = conn.execute(
+            "SELECT w.*, COUNT(p.id) AS project_count"
+            " FROM workspaces w LEFT JOIN projects p ON p.workspace_id = w.id"
+            " GROUP BY w.id"
+            " ORDER BY CASE WHEN w.id = ? THEN 0 ELSE 1 END, w.created_at ASC",
+            (db.DEFAULT_WORKSPACE_ID,),
+        ).fetchall()
+    finally:
+        conn.close()
+    return [_workspace_dict(r, r["project_count"]) for r in rows]
+
+
+@router.post("/workspaces")
+def create_workspace(body: WorkspaceCreate):
+    wid = db.new_project_id()
+    now = db.now_iso()
+    conn = get_conn()
+    try:
+        conn.execute(
+            "INSERT INTO workspaces(id, name, created_at, updated_at) VALUES (?, ?, ?, ?)",
+            (wid, body.name, now, now),
+        )
+        conn.commit()
+        row = conn.execute("SELECT * FROM workspaces WHERE id = ?", (wid,)).fetchone()
+    finally:
+        conn.close()
+    return _workspace_dict(row, 0)
+
+
+@router.patch("/workspaces/{wid}")
+def update_workspace(wid: str, body: WorkspaceUpdate):
+    conn = get_conn()
+    try:
+        existing = conn.execute("SELECT * FROM workspaces WHERE id = ?", (wid,)).fetchone()
+        if existing is None:
+            raise HTTPException(404, "工作区不存在")
+        conn.execute(
+            "UPDATE workspaces SET name = ?, updated_at = ? WHERE id = ?",
+            (body.name, db.now_iso(), wid),
+        )
+        conn.commit()
+        row = conn.execute(
+            "SELECT w.*, COUNT(p.id) AS project_count"
+            " FROM workspaces w LEFT JOIN projects p ON p.workspace_id = w.id"
+            " WHERE w.id = ? GROUP BY w.id",
+            (wid,),
+        ).fetchone()
+    finally:
+        conn.close()
+    return _workspace_dict(row, row["project_count"])
+
+
+@router.delete("/workspaces/{wid}")
+async def delete_workspace(wid: str):
+    if wid == db.DEFAULT_WORKSPACE_ID:
+        raise HTTPException(400, "默认工作区不可删除")
+    conn = get_conn()
+    try:
+        existing = conn.execute("SELECT id FROM workspaces WHERE id = ?", (wid,)).fetchone()
+        if existing is None:
+            raise HTTPException(404, "工作区不存在")
+        pids = [
+            r["id"]
+            for r in conn.execute("SELECT id FROM projects WHERE workspace_id = ?", (wid,)).fetchall()
+        ]
+    finally:
+        conn.close()
+
+    from .chat import stop_run
+
+    for pid in pids:
+        if pid in runs.RUNS:
+            await stop_run(pid)
+
+    conn = get_conn()
+    try:
+        conn.execute("DELETE FROM projects WHERE workspace_id = ?", (wid,))
+        conn.execute("DELETE FROM workspaces WHERE id = ?", (wid,))
+        conn.commit()
+    finally:
+        conn.close()
+
+    settings = get_settings()
+    for pid in pids:
+        shutil.rmtree(settings.workspace_of(pid), ignore_errors=True)
+        shutil.rmtree(settings.snapshots_of(pid), ignore_errors=True)
+    return {"ok": True, "id": wid, "deleted_projects": len(pids)}
+
+
+@router.get("/projects")
+def list_projects(workspace_id: str | None = None):
+    conn = get_conn()
+    try:
+        if workspace_id:
+            rows = conn.execute(
+                "SELECT * FROM projects WHERE workspace_id = ? ORDER BY updated_at DESC",
+                (workspace_id.strip(),),
+            ).fetchall()
+        else:
+            rows = conn.execute("SELECT * FROM projects ORDER BY updated_at DESC").fetchall()
     finally:
         conn.close()
     return [_project_dict(r) for r in rows]
@@ -60,19 +192,68 @@ def create_project(body: ProjectCreate):
     name = (body.name or "").strip() or "未命名项目"
     conn = get_conn()
     try:
+        workspace_id = _ensure_workspace(conn, body.workspace_id or db.DEFAULT_WORKSPACE_ID)
         conn.execute(
-            "INSERT INTO projects(id, name, mode, model, created_at, updated_at)"
-            " VALUES (?, ?, ?, ?, ?, ?)",
-            (pid, name, body.mode, body.model, now, now),
+            "INSERT INTO projects(id, workspace_id, name, mode, model, created_at, updated_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (pid, workspace_id, name, body.mode, body.model, now, now),
         )
         conn.commit()
     finally:
         conn.close()
     get_settings().workspace_of(pid).mkdir(parents=True, exist_ok=True)
     return {
-        "id": pid, "name": name, "mode": body.mode, "model": body.model,
-        "favorited": False, "created_at": now, "updated_at": now,
+        "id": pid,
+        "workspace_id": workspace_id,
+        "name": name,
+        "mode": body.mode,
+        "model": body.model,
+        "favorited": False,
+        "created_at": now,
+        "updated_at": now,
     }
+
+
+@router.patch("/projects/{pid}")
+def update_project(pid: str, body: ProjectUpdate):
+    conn = get_conn()
+    try:
+        _project_row(conn, pid)
+        conn.execute(
+            "UPDATE projects SET name = ?, updated_at = ? WHERE id = ?",
+            (body.name, db.now_iso(), pid),
+        )
+        conn.commit()
+        row = _project_row(conn, pid)
+    finally:
+        conn.close()
+    return _project_dict(row)
+
+
+@router.delete("/projects/{pid}")
+async def delete_project(pid: str):
+    conn = get_conn()
+    try:
+        _project_row(conn, pid)
+    finally:
+        conn.close()
+
+    if pid in runs.RUNS:
+        from .chat import stop_run
+
+        await stop_run(pid)
+
+    conn = get_conn()
+    try:
+        conn.execute("DELETE FROM projects WHERE id = ?", (pid,))
+        conn.commit()
+    finally:
+        conn.close()
+
+    settings = get_settings()
+    shutil.rmtree(settings.workspace_of(pid), ignore_errors=True)
+    shutil.rmtree(settings.snapshots_of(pid), ignore_errors=True)
+    return {"ok": True, "id": pid}
 
 
 @router.patch("/projects/{pid}/favorite")
@@ -129,6 +310,19 @@ def project_run_status(pid: str):
     return runs.run_status(pid)
 
 
+@router.get("/projects/{pid}/versions/{seq}")
+def preview_version(pid: str, seq: int, path: str = ""):
+    conn = get_conn()
+    try:
+        _project_row(conn, pid)
+    finally:
+        conn.close()
+    try:
+        return versions.get_version_file(pid, seq, path)
+    except FileNotFoundError as exc:
+        raise HTTPException(404, str(exc))
+
+
 @router.post("/projects/{pid}/versions/{seq}/restore")
 def restore_version(pid: str, seq: int):
     if pid in runs.RUNS:
@@ -142,6 +336,8 @@ def restore_version(pid: str, seq: int):
         return versions.restore(pid, seq)
     except FileNotFoundError as exc:
         raise HTTPException(404, str(exc))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
 
 
 @router.get("/projects/{pid}/export")
@@ -160,5 +356,5 @@ def export_project(pid: str):
     return Response(
         content=buf.getvalue(),
         media_type="application/zip",
-        headers={"Content-Disposition": f'attachment; filename="{pid}.zip"'},
+        headers={"Content-Disposition": f'attachment; filename="{_safe_zip_filename(pid)}"'},
     )

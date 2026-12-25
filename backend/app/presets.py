@@ -31,6 +31,7 @@ MAX_PRESET_FILES = 200
 class PresetClone(BaseModel):
     name: str | None = None
     model: str | None = None
+    workspace_id: str | None = None
 
 
 def _default_seed_dir() -> Path:
@@ -164,7 +165,12 @@ def list_presets() -> list[dict]:
     return [dict(r) for r in rows]
 
 
-def clone(preset_id: str, name: str | None = None, model: str | None = None) -> dict:
+def clone(
+    preset_id: str,
+    name: str | None = None,
+    model: str | None = None,
+    workspace_id: str | None = None,
+) -> dict:
     """把预置克隆为一个新项目：写入工作区 + v1 版本。返回值同项目详情里的 project。"""
     conn = get_conn()
     try:
@@ -187,25 +193,35 @@ def clone(preset_id: str, name: str | None = None, model: str | None = None) -> 
     mode = preset["mode"]
 
     ws = get_settings().workspace_of(pid)
-    ws.mkdir(parents=True, exist_ok=True)
-    for f in files:
-        target = resolve_in_workspace(ws, f["path"])
-        if target is None:
-            raise ValueError(f"预置文件路径越界：{f['path']}")
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(f["content"], encoding="utf-8")
-
-    conn = get_conn()
     try:
-        conn.execute(
-            "INSERT INTO projects(id, name, mode, model, created_at, updated_at)"
-            " VALUES (?, ?, ?, ?, ?, ?)",
-            (pid, project_name, mode, model, now, now),
-        )
-        conn.commit()
-    finally:
-        conn.close()
-    versions.snapshot(pid, "preset", f"来自预置：{preset['title']}")
+        ws.mkdir(parents=True, exist_ok=True)
+        for f in files:
+            target = resolve_in_workspace(ws, f["path"])
+            if target is None:
+                raise ValueError(f"预置文件路径越界：{f['path']}")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(f["content"], encoding="utf-8")
+
+        target_ws = (workspace_id or "").strip() or db.DEFAULT_WORKSPACE_ID
+        conn = get_conn()
+        try:
+            ws_row = conn.execute("SELECT id FROM workspaces WHERE id = ?", (target_ws,)).fetchone()
+            if ws_row is None:
+                target_ws = db.DEFAULT_WORKSPACE_ID
+            conn.execute(
+                "INSERT INTO projects(id, workspace_id, name, mode, model, created_at, updated_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (pid, target_ws, project_name, mode, model, now, now),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        versions.snapshot(pid, "preset", f"来自预置：{preset['title']}")
+    except Exception:
+        import shutil
+
+        shutil.rmtree(ws, ignore_errors=True)
+        raise
 
     conn = get_conn()
     try:
@@ -223,7 +239,7 @@ def presets_list() -> list[dict]:
 @router.post("/{preset_id}/clone")
 def presets_clone(preset_id: str, body: PresetClone) -> dict:
     try:
-        return clone(preset_id, body.name, body.model)
+        return clone(preset_id, body.name, body.model, body.workspace_id)
     except LookupError as exc:
         raise HTTPException(404, str(exc))
     except ValueError as exc:

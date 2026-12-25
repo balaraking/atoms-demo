@@ -2,17 +2,21 @@
 
 from __future__ import annotations
 
-from contextlib import asynccontextmanager
+import asyncio
+import time
+from collections import defaultdict, deque
+from contextlib import asynccontextmanager, suppress
 from importlib.metadata import PackageNotFoundError, version
 from typing import AsyncIterator
 
 from fastapi import FastAPI
+from fastapi.responses import JSONResponse
 from starlette.datastructures import Headers
-
 from starlette.staticfiles import StaticFiles
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from .config import get_settings
+from .schemas import GatewayProbeRequest
 
 
 def _app_version() -> str:
@@ -36,7 +40,23 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     from . import presets
 
     presets.sync()
-    yield
+    try:
+        yield
+    finally:
+        # 优雅停机：取消仍在运行中的后台 agent 任务，避免进程退出留下孤儿任务
+        from . import runs
+
+        active_tasks = [
+            state.task
+            for state in list(runs.RUNS.values())
+            if state.task is not None and not state.task.done()
+        ]
+        for task in active_tasks:
+            task.cancel()
+        if active_tasks:
+            with suppress(Exception):
+                await asyncio.wait(active_tasks, timeout=5.0)
+        runs.RUNS.clear()
 
 
 def create_app() -> FastAPI:
@@ -55,14 +75,38 @@ def create_app() -> FastAPI:
         from . import db, gateway
 
         # ok 只表示应用自身存活；gateway / budget 另报，供运维与首页横幅使用
+        settings = get_settings()
         used = db.daily_tokens(db.today())
-        limit = get_settings().daily_token_budget
+        limit = settings.daily_token_budget
         return {
             "ok": True,
             "version": _app_version(),
             "gateway": gateway.cached_status(),
+            "env_config": {
+                "base_url": settings.anthropic_base_url.strip(),
+                "api_key_configured": bool(settings.anthropic_auth_token.strip()),
+                "default_model": settings.models[0] if settings.models else "",
+            },
             "budget": {"used": used, "limit": limit, "exhausted": used >= limit},
         }
+
+    @app.post("/api/gateway/probe")
+    async def probe_gateway(body: GatewayProbeRequest) -> dict:
+        """供前端配置弹窗点击“测试连接”复用后端探测与 SSRF 校验逻辑。"""
+        from . import gateway
+
+        url = (body.base_url or "").strip()
+        if not url:
+            return {"configured": False, "reachable": False, "detail": "请先填写 API Base URL"}
+        try:
+            return await asyncio.wait_for(
+                asyncio.to_thread(gateway.status, None, url, block_private=True),
+                timeout=4.0,
+            )
+        except asyncio.TimeoutError:
+            return {"configured": True, "reachable": False, "detail": "网关探测超时"}
+
+    app.add_middleware(_RateLimitMiddleware)
 
     # 单容器形态：前端构建产物由 FastAPI 托管（必须挂在所有路由之后——catch-all）。
     # hash 路由，无需 SPA 回退；Starlette StaticFiles 自带点路径与越界防护。
@@ -71,6 +115,45 @@ def create_app() -> FastAPI:
         app.mount("/", _NoCacheHtml(StaticFiles(directory=str(static_dir), html=True)), name="spa")
 
     return app
+
+
+class _RateLimitMiddleware:
+    """轻量按客户端 IP 滑动窗口限流（仅作用于 /api/*，跳过健康检查与静态预览）。"""
+
+    WINDOW_SECONDS = 60.0
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+        self._hits: dict[str, deque[float]] = defaultdict(deque)
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        path = scope.get("path", "")
+        limit = get_settings().rate_limit_rpm
+        if limit <= 0 or not path.startswith("/api/") or path == "/api/health":
+            await self.app(scope, receive, send)
+            return
+
+        client = scope.get("client")
+        ip = client[0] if client else "unknown"
+        now = time.monotonic()
+        cutoff = now - self.WINDOW_SECONDS
+        bucket = self._hits[ip]
+        while bucket and bucket[0] < cutoff:
+            bucket.popleft()
+        if len(bucket) >= limit:
+            resp = JSONResponse({"detail": "请求过于频繁，请稍后再试"}, status_code=429)
+            await resp(scope, receive, send)
+            return
+        bucket.append(now)
+        if len(self._hits) > 2048:
+            # 定期清理长时间无请求的 IP，控制内存占用
+            stale = [k for k, v in self._hits.items() if not v or v[-1] < cutoff]
+            for k in stale:
+                self._hits.pop(k, None)
+        await self.app(scope, receive, send)
 
 
 class _NoCacheHtml:

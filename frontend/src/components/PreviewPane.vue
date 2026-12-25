@@ -1,20 +1,93 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, toRef } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, toRef, watch } from "vue";
 
+import { usePreviewReload } from "../composables/usePreviewReload";
+import {
+  hasIndexHtml,
+  probePreviewReady,
+  resolvePreviewPlaceholder,
+  shouldShowPreviewFrame,
+} from "../previewState";
 import { useAguiStore } from "../stores/agui";
 import type { PreviewError } from "../types";
-import { usePreviewReload } from "../composables/usePreviewReload";
 
-const props = defineProps<{
-  pid: string;
-  mobile?: boolean;
-  reloadTick?: number;
-}>();
+const props = withDefaults(
+  defineProps<{
+    pid: string;
+    files?: string[];
+    loading?: boolean;
+    mobile?: boolean;
+    reloadTick?: number;
+  }>(),
+  { files: () => [], loading: false, mobile: false, reloadTick: 0 },
+);
 
 const emit = defineEmits<{ autofix: [errors: PreviewError[]] }>();
 
 const agui = useAguiStore();
 const { reloadTick } = usePreviewReload(toRef(props, "reloadTick"));
+
+const probeOk = ref(false);
+const frameKey = ref(0);
+let probeController: AbortController | null = null;
+
+const hasIndex = computed(() => hasIndexHtml(props.files));
+const showFrame = computed(() =>
+  shouldShowPreviewFrame({ hasIndex: hasIndex.value, probeOk: probeOk.value }),
+);
+const placeholder = computed(() =>
+  resolvePreviewPlaceholder({
+    loading: props.loading,
+    runActive: agui.runActive,
+    kind: "app",
+  }),
+);
+
+function abortProbe() {
+  if (probeController) {
+    probeController.abort();
+    probeController = null;
+  }
+}
+
+async function verifyPreview(nextTick: number) {
+  abortProbe();
+  if (!hasIndex.value) {
+    probeOk.value = false;
+    return;
+  }
+  const controller = new AbortController();
+  probeController = controller;
+  const ok = await probePreviewReady(props.pid, controller.signal);
+  if (controller.signal.aborted || probeController !== controller) return;
+  probeController = null;
+  probeOk.value = ok;
+  if (ok) {
+    frameKey.value = nextTick;
+  }
+}
+
+watch(
+  () => props.pid,
+  () => {
+    probeOk.value = false;
+    frameKey.value = 0;
+    void verifyPreview(reloadTick.value);
+  },
+);
+
+watch(
+  [hasIndex, reloadTick],
+  ([indexPresent, tick]) => {
+    if (!indexPresent) {
+      abortProbe();
+      probeOk.value = false;
+      return;
+    }
+    void verifyPreview(tick);
+  },
+  { immediate: true },
+);
 
 function onPreviewMessage(event: MessageEvent) {
   const data = event.data;
@@ -27,7 +100,10 @@ function onPreviewMessage(event: MessageEvent) {
 }
 
 onMounted(() => window.addEventListener("message", onPreviewMessage));
-onBeforeUnmount(() => window.removeEventListener("message", onPreviewMessage));
+onBeforeUnmount(() => {
+  abortProbe();
+  window.removeEventListener("message", onPreviewMessage);
+});
 
 const frameClasses = computed(() =>
   props.mobile
@@ -40,7 +116,7 @@ const frameClasses = computed(() =>
   <div class="h-full flex flex-col bg-white">
     <!-- Runtime Error / AI Auto-Fix Banner -->
     <div
-      v-if="agui.errors.length > 0"
+      v-if="showFrame && agui.errors.length > 0"
       class="flex items-center justify-between gap-2 px-4 py-2 bg-[#FEF2F2] border-b border-[#FECACA] shrink-0"
     >
       <span class="text-[13px] text-[#B91C1C] truncate">
@@ -66,19 +142,27 @@ const frameClasses = computed(() =>
       </div>
     </div>
 
-    <!-- Full-Bleed Preview Frame (matching image_ee120d4b.png) -->
+    <!-- Full-Bleed Preview Frame or Clean Empty State -->
     <div
+      v-if="showFrame"
       class="flex-1 flex items-stretch justify-center overflow-hidden"
       :class="mobile ? 'bg-[#F4F4F5] px-4' : 'bg-white'"
     >
       <iframe
-        :key="reloadTick"
+        :key="frameKey"
         :src="`/preview/${pid}/`"
         sandbox="allow-scripts allow-forms allow-pointer-lock"
         :class="frameClasses"
         class="h-full bg-white transition-all"
         title="应用实时预览"
       ></iframe>
+    </div>
+
+    <div
+      v-else
+      class="flex-1 flex items-center justify-center bg-white text-[13px] text-[#8E8E93]"
+    >
+      {{ placeholder }}
     </div>
   </div>
 </template>

@@ -20,9 +20,11 @@ const props = withDefaults(
     reloadKey?: number | string;
     /** 为 false 时不加载（用于缩略图懒加载） */
     load?: boolean;
+    /** 为 false 时屏蔽 iframe 内部指针事件（用于左侧缩略图，让点击直达按钮） */
+    interactive?: boolean;
     label?: string;
   }>(),
-  { reloadKey: 0, load: true, label: "幻灯片预览" },
+  { reloadKey: 0, load: true, interactive: true, label: "幻灯片预览" },
 );
 
 const emit = defineEmits<{ state: [state: SlidesState] }>();
@@ -79,6 +81,7 @@ defineExpose({ goTo });
       :title="label"
       sandbox="allow-scripts allow-forms allow-pointer-lock"
       class="block"
+      :class="!interactive ? 'pointer-events-none' : ''"
       :style="frameStyle"
     ></iframe>
   </div>

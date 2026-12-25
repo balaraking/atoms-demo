@@ -2,7 +2,7 @@
 import { computed, ref } from "vue";
 import { useRouter } from "vue-router";
 
-import { buildAutofixBody, readByok } from "../byok";
+import { buildAutofixBody, readByok, type ByokConfig } from "../byok";
 import ApiConfigModal from "../components/ApiConfigModal.vue";
 import ChatPanel from "../components/ChatPanel.vue";
 import EditorPane from "../components/EditorPane.vue";
@@ -12,7 +12,7 @@ import VersionsPane from "../components/VersionsPane.vue";
 import { useProjectRun } from "../composables/useProjectRun";
 import { useAguiStore } from "../stores/agui";
 import { useByokStore } from "../stores/byok";
-import type { Mode, PreviewError } from "../types";
+import type { ChatUpdatePayload, Mode, PreviewError } from "../types";
 
 const props = defineProps<{ pid: string }>();
 const router = useRouter();
@@ -31,7 +31,7 @@ const {
   loadDetail,
   sendChat,
   stop,
-} = useProjectRun(props.pid);
+} = useProjectRun(() => props.pid);
 const tab = ref<"preview" | "editor" | "terminal" | "versions">("preview");
 const chatCollapsed = ref(false);
 const previewMobile = ref(false);
@@ -41,7 +41,7 @@ async function onSend(payload: {
   message: string;
   mode: Mode;
   model: string | null;
-  byok?: any;
+  byok?: ByokConfig;
 }) {
   mode.value = payload.mode;
   await sendChat(payload);
@@ -308,13 +308,19 @@ function fmtDuration(ms: number | null): string {
             type="button"
             class="h-8 px-3 rounded-full text-[12px] font-medium border transition whitespace-nowrap"
             :class="
-              hasByok
+              hasByok || byok.envConfigured
                 ? 'bg-[#ECFDF5] border-[#BBF7D0] text-[#15803D] hover:bg-[#DCFCE7]'
                 : 'bg-white border-[#3B82F6]/45 text-[#2563EB] hover:bg-[#EFF6FF]'
             "
             @click="byok.openModal()"
           >
-            {{ hasByok ? `API · ${byok.hostLabel}` : "配置 API Key" }}
+            {{
+              hasByok
+                ? `API · ${byok.hostLabel}`
+                : byok.envConfigured
+                  ? `API · ${byok.effectiveHostLabel}`
+                  : "配置 API Key"
+            }}
           </button>
 
           <a
@@ -349,7 +355,7 @@ function fmtDuration(ms: number | null): string {
           :has-byok="hasByok"
           @send="onSend"
           @stop="onStop"
-          @update="(u: any) => { if (u.mode) mode = u.mode; if (u.model !== undefined) model = u.model }"
+          @update="(u: ChatUpdatePayload) => { if (u.mode) mode = u.mode; if (u.model !== undefined) model = u.model }"
         />
       </section>
 
@@ -366,6 +372,8 @@ function fmtDuration(ms: number | null): string {
         <PreviewPane
           v-show="tab === 'preview'"
           :pid="pid"
+          :files="detail?.files ?? []"
+          :loading="!detail && !loadError"
           :mobile="previewMobile"
           :reload-tick="previewReloadTick"
           @autofix="onAutofix"

@@ -18,6 +18,8 @@ const emit = defineEmits<{
   refresh: [];
   goHome: [];
   toggleFavorite: [projectId: string, favorited: boolean];
+  renameProject: [project: Project];
+  deleteProject: [project: Project];
 }>();
 
 const router = useRouter();
@@ -36,6 +38,16 @@ function isFavorite(p: Project): boolean {
 function onToggleFavorite(p: Project) {
   openMenuId.value = null;
   emit("toggleFavorite", p.id, !isFavorite(p));
+}
+
+function onRename(p: Project) {
+  openMenuId.value = null;
+  emit("renameProject", p);
+}
+
+function onDelete(p: Project) {
+  openMenuId.value = null;
+  emit("deleteProject", p);
 }
 
 function openProject(p: Project) {
@@ -275,6 +287,15 @@ onBeforeUnmount(() => {
                 <span>{{ isFavorite(p) ? "取消收藏" : "收藏项目" }}</span>
               </button>
 
+              <button
+                type="button"
+                role="menuitem"
+                class="w-full text-left px-3 py-2 rounded-lg text-[13px] text-[#27272A] hover:bg-[#F4F4F5] transition flex items-center gap-2"
+                @click="onRename(p)"
+              >
+                <span>重命名</span>
+              </button>
+
               <a
                 role="menuitem"
                 :href="`/api/projects/${p.id}/export`"
@@ -284,6 +305,17 @@ onBeforeUnmount(() => {
               >
                 <span>导出 ZIP</span>
               </a>
+
+              <div class="my-1 border-t border-[#F1F1F4]"></div>
+
+              <button
+                type="button"
+                role="menuitem"
+                class="w-full text-left px-3 py-2 rounded-lg text-[13px] text-[#DC2626] hover:bg-[#FEF2F2] transition flex items-center gap-2"
+                @click="onDelete(p)"
+              >
+                <span>删除项目</span>
+              </button>
             </div>
           </div>
         </div>

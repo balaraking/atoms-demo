@@ -196,8 +196,6 @@ def _extra_semantics(
                 if write_tools is not None and tid:
                     write_tools[tid] = fp
                 yield ("files.changed", {"changed": [fp]})
-        elif name == "Bash" and write_tools is not None and tid:
-            write_tools[tid] = ""
         if name in _SUBAGENT_TOOLS:
             subagent = tool_input.get("subagent_type")
             if subagent:

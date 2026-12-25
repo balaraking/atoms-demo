@@ -9,10 +9,47 @@ from pydantic import BaseModel, field_validator
 Mode = Literal["engineer", "team", "slides"]
 
 
+class WorkspaceCreate(BaseModel):
+    name: str
+
+    @field_validator("name")
+    @classmethod
+    def _non_empty_workspace_name(cls, value: str) -> str:
+        value = (value or "").strip()
+        if not value:
+            raise ValueError("工作区名称不能为空")
+        return value[:40]
+
+
+class WorkspaceUpdate(BaseModel):
+    name: str
+
+    @field_validator("name")
+    @classmethod
+    def _non_empty_workspace_name(cls, value: str) -> str:
+        value = (value or "").strip()
+        if not value:
+            raise ValueError("工作区名称不能为空")
+        return value[:40]
+
+
 class ProjectCreate(BaseModel):
     name: str | None = None
     mode: Mode = "engineer"
     model: str | None = None
+    workspace_id: str | None = None
+
+
+class ProjectUpdate(BaseModel):
+    name: str
+
+    @field_validator("name")
+    @classmethod
+    def _non_empty_name(cls, value: str) -> str:
+        value = (value or "").strip()
+        if not value:
+            raise ValueError("项目名称不能为空")
+        return value[:80]
 
 
 class ProjectFavoriteUpdate(BaseModel):
@@ -22,6 +59,15 @@ class ProjectFavoriteUpdate(BaseModel):
 class FileWrite(BaseModel):
     path: str
     content: str
+
+
+class FileRename(BaseModel):
+    old_path: str
+    new_path: str
+
+
+class GatewayProbeRequest(BaseModel):
+    base_url: str
 
 
 class ByokConfig(BaseModel):

@@ -1,20 +1,20 @@
-import { onBeforeUnmount, onMounted, ref, type Ref } from "vue";
+import { onBeforeUnmount, onMounted, ref, toValue, watch, type MaybeRefOrGetter, type Ref } from "vue";
 
 import { getProject, getRunStatus, listModels, listProjectFiles, stopProject } from "../api";
-import { readByok } from "../byok";
+import { readByok, type ByokConfig } from "../byok";
 import { parseSSEStream } from "../sse";
 import { didTurnStart, mergeWorkspaceFiles, useAguiStore } from "../stores/agui";
 import { useByokStore } from "../stores/byok";
 import { usePendingStore } from "../stores/pending";
-import type { AguiFrame, Mode, ProjectDetail } from "../types";
+import type { AguiFrame, Mode, PreviewErrorContext, ProjectDetail } from "../types";
 
 export interface ChatPayload {
   message: string;
   mode: Mode;
   model: string | null;
-  byok?: any;
+  byok?: ByokConfig;
   bugfix?: boolean;
-  error_context?: any;
+  error_context?: PreviewErrorContext;
 }
 
 export interface UserEntry {
@@ -35,11 +35,11 @@ const MAX_REATTACH_RETRIES = 2;
 
 /**
  * 一个项目的运行逻辑，普通工作台与幻灯片工作台共用：
- * - 加载项目详情并回放历史
+ * - 支持传入 Ref / getter，在同路由组件复用切换项目时自动中断旧流并重载新项目
  * - 若退出重进时任务仍在运行，立即通过 GET /run/stream 重放已缓冲事件并实时续接流
  * - 运行期间按文件变更事件即时更新工作区文件列表，无需等整轮完成
  */
-export function useProjectRun(pid: string, options: UseProjectRunOptions = {}): {
+export function useProjectRun(pid: MaybeRefOrGetter<string>, options: UseProjectRunOptions = {}): {
   detail: Ref<ProjectDetail | null>;
   userEntries: Ref<UserEntry[]>;
   mode: Ref<Mode>;
@@ -56,7 +56,7 @@ export function useProjectRun(pid: string, options: UseProjectRunOptions = {}): 
 
   const detail = ref<ProjectDetail | null>(null);
   const userEntries = ref<UserEntry[]>([]);
-  const mode = ref<Mode>("engineer");
+  const mode = ref<Mode>(options.fixedMode ?? "engineer");
   const model = ref("");
   const models = ref<string[]>([]);
   const loadError = ref("");
@@ -67,6 +67,11 @@ export function useProjectRun(pid: string, options: UseProjectRunOptions = {}): 
   let streamController: AbortController | null = null;
   let unmounted = false;
   let userSeq = 0;
+  let epoch = 0;
+
+  const currentPid = () => toValue(pid);
+  const isStale = (expectedEpoch: number, expectedPid: string) =>
+    unmounted || expectedEpoch !== epoch || currentPid() !== expectedPid;
 
   function abortStream() {
     if (streamController) {
@@ -93,11 +98,11 @@ export function useProjectRun(pid: string, options: UseProjectRunOptions = {}): 
     }
   }
 
-  async function refreshWorkspaceFiles() {
-    if (unmounted || !detail.value) return;
+  async function refreshWorkspaceFiles(expectedEpoch = epoch, expectedPid = currentPid()) {
+    if (isStale(expectedEpoch, expectedPid) || !detail.value) return;
     try {
-      const res = await listProjectFiles(pid);
-      if (unmounted || !detail.value) return;
+      const res = await listProjectFiles(expectedPid);
+      if (isStale(expectedEpoch, expectedPid) || !detail.value) return;
       if (Array.isArray(res.files)) {
         detail.value = { ...detail.value, files: mergeWorkspaceFiles([], [], res.files) };
       }
@@ -106,15 +111,15 @@ export function useProjectRun(pid: string, options: UseProjectRunOptions = {}): 
     }
   }
 
-  function scheduleFilesSync() {
+  function scheduleFilesSync(expectedEpoch = epoch, expectedPid = currentPid()) {
     clearFilesSyncTimer();
     filesSyncTimer = setTimeout(() => {
       filesSyncTimer = null;
-      void refreshWorkspaceFiles();
+      void refreshWorkspaceFiles(expectedEpoch, expectedPid);
     }, FILES_SYNC_DEBOUNCE_MS);
   }
 
-  function applyLiveFilesFromFrame(frame: AguiFrame) {
+  function applyLiveFilesFromFrame(frame: AguiFrame, expectedEpoch: number, expectedPid: string) {
     if (!detail.value || !frame || typeof frame !== "object") return;
     if (frame.type === "CUSTOM" && frame.name === "files.changed") {
       const changed: string[] = Array.isArray(frame.value?.changed) ? frame.value.changed : [];
@@ -124,7 +129,7 @@ export function useProjectRun(pid: string, options: UseProjectRunOptions = {}): 
       const nextFiles = mergeWorkspaceFiles(detail.value.files, changed, snapshot);
       detail.value = { ...detail.value, files: nextFiles };
       if (snapshot === null) {
-        scheduleFilesSync();
+        scheduleFilesSync(expectedEpoch, expectedPid);
       }
       return;
     }
@@ -137,20 +142,19 @@ export function useProjectRun(pid: string, options: UseProjectRunOptions = {}): 
         tool &&
         (tool.toolName === "Write" ||
           tool.toolName === "Edit" ||
-          tool.toolName === "MultiEdit" ||
-          tool.toolName === "Bash")
+          tool.toolName === "MultiEdit")
       ) {
-        scheduleFilesSync();
+        scheduleFilesSync(expectedEpoch, expectedPid);
       }
     }
   }
 
-  async function loadDetailInternal(reattachRetry: number) {
+  async function loadDetailInternal(reattachRetry: number, expectedEpoch = epoch, expectedPid = currentPid()) {
     abortStream();
     stopPolling();
     clearFilesSyncTimer();
-    const d = await getProject(pid);
-    if (unmounted) return;
+    const d = await getProject(expectedPid);
+    if (isStale(expectedEpoch, expectedPid)) return;
     detail.value = d;
     loadError.value = "";
     mode.value = options.fixedMode ?? ((d.project.mode as Mode) || "engineer");
@@ -166,61 +170,61 @@ export function useProjectRun(pid: string, options: UseProjectRunOptions = {}): 
     }
     if (d.run.active) {
       agui.runActive = true;
-      void attachActiveRun(reattachRetry);
+      void attachActiveRun(reattachRetry, expectedEpoch, expectedPid);
     }
   }
 
   async function loadDetail() {
-    await loadDetailInternal(0);
+    await loadDetailInternal(0, epoch, currentPid());
   }
 
-  async function attachActiveRun(retryCount: number) {
-    if (unmounted) return;
+  async function attachActiveRun(retryCount: number, expectedEpoch: number, expectedPid: string) {
+    if (isStale(expectedEpoch, expectedPid)) return;
     abortStream();
     stopPolling();
     const controller = new AbortController();
     streamController = controller;
     let sawTerminal = false;
     try {
-      const res = await fetch(`/api/projects/${pid}/run/stream`, {
+      const res = await fetch(`/api/projects/${expectedPid}/run/stream`, {
         signal: controller.signal,
       });
-      if (unmounted) return;
+      if (isStale(expectedEpoch, expectedPid)) return;
       if (res.status === 204) {
-        await loadDetail();
+        await loadDetailInternal(0, expectedEpoch, expectedPid);
         return;
       }
       if (!res.ok) {
-        startPolling();
+        startPolling(expectedEpoch, expectedPid);
         return;
       }
       for await (const frame of parseSSEStream(res)) {
-        if (unmounted) return;
+        if (isStale(expectedEpoch, expectedPid)) return;
         agui.dispatch(frame);
-        applyLiveFilesFromFrame(frame);
+        applyLiveFilesFromFrame(frame, expectedEpoch, expectedPid);
         if (frame.type === "RUN_FINISHED" || frame.type === "RUN_ERROR") {
           sawTerminal = true;
         }
       }
     } catch {
-      if (unmounted || controller.signal.aborted) return;
+      if (isStale(expectedEpoch, expectedPid) || controller.signal.aborted) return;
     } finally {
       if (streamController === controller) {
         streamController = null;
       }
     }
 
-    if (unmounted) return;
+    if (isStale(expectedEpoch, expectedPid)) return;
     if (sawTerminal) {
-      await loadDetail();
+      await loadDetailInternal(0, expectedEpoch, expectedPid);
       return;
     }
     // 非预期断流：先查运行态，未结束则短暂退避重连，避免退回空白等待
     try {
-      const status = await getRunStatus(pid);
-      if (unmounted) return;
+      const status = await getRunStatus(expectedPid);
+      if (isStale(expectedEpoch, expectedPid)) return;
       if (!status.active) {
-        await loadDetail();
+        await loadDetailInternal(0, expectedEpoch, expectedPid);
         return;
       }
     } catch {
@@ -229,33 +233,35 @@ export function useProjectRun(pid: string, options: UseProjectRunOptions = {}): 
     if (retryCount < MAX_REATTACH_RETRIES) {
       retryTimer = setTimeout(() => {
         retryTimer = null;
-        void loadDetailInternal(retryCount + 1);
+        void loadDetailInternal(retryCount + 1, expectedEpoch, expectedPid);
       }, REATTACH_RETRY_MS);
     } else {
-      startPolling();
+      startPolling(expectedEpoch, expectedPid);
     }
   }
 
-  function startPolling() {
+  function startPolling(expectedEpoch = epoch, expectedPid = currentPid()) {
     stopPolling();
     pollTimer = setTimeout(async () => {
-      if (unmounted) return;
+      if (isStale(expectedEpoch, expectedPid)) return;
       try {
-        const status = await getRunStatus(pid);
-        if (unmounted) return;
+        const status = await getRunStatus(expectedPid);
+        if (isStale(expectedEpoch, expectedPid)) return;
         if (!status.active) {
-          await loadDetail();
+          await loadDetailInternal(0, expectedEpoch, expectedPid);
           return;
         }
-        await refreshWorkspaceFiles();
+        await refreshWorkspaceFiles(expectedEpoch, expectedPid);
       } catch {
         /* 网络抖动继续轮询 */
       }
-      if (!unmounted) startPolling();
+      if (!isStale(expectedEpoch, expectedPid)) startPolling(expectedEpoch, expectedPid);
     }, POLL_MS);
   }
 
   async function sendChat(payload: ChatPayload) {
+    const expectedEpoch = epoch;
+    const expectedPid = currentPid();
     abortStream();
     stopPolling();
     clearFilesSyncTimer();
@@ -265,17 +271,17 @@ export function useProjectRun(pid: string, options: UseProjectRunOptions = {}): 
       text: body.message,
       turn: agui.turnCount + 1,
     });
-    const frames: Record<string, any>[] = [];
+    const frames: AguiFrame[] = [];
     const controller = new AbortController();
     streamController = controller;
     try {
-      const res = await fetch(`/api/projects/${pid}/chat`, {
+      const res = await fetch(`/api/projects/${expectedPid}/chat`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
         signal: controller.signal,
       });
-      if (unmounted) return;
+      if (isStale(expectedEpoch, expectedPid)) return;
       if (!res.ok) {
         agui.dispatch({
           type: "RUN_ERROR",
@@ -284,30 +290,58 @@ export function useProjectRun(pid: string, options: UseProjectRunOptions = {}): 
         return;
       }
       for await (const frame of parseSSEStream(res)) {
-        if (unmounted) return;
+        if (isStale(expectedEpoch, expectedPid)) return;
         frames.push(frame);
         agui.dispatch(frame);
-        applyLiveFilesFromFrame(frame);
+        applyLiveFilesFromFrame(frame, expectedEpoch, expectedPid);
       }
     } catch {
-      if (unmounted || controller.signal.aborted) return;
+      if (isStale(expectedEpoch, expectedPid) || controller.signal.aborted) return;
       agui.dispatch({ type: "RUN_ERROR", message: "连接中断" });
       return;
     } finally {
       if (streamController === controller) {
         streamController = null;
       }
-      if (!unmounted && didTurnStart(frames)) {
-        await loadDetail();
+      if (!isStale(expectedEpoch, expectedPid) && didTurnStart(frames)) {
+        await loadDetailInternal(0, expectedEpoch, expectedPid);
       }
     }
   }
 
   async function stop() {
     try {
-      await stopProject(pid);
+      await stopProject(currentPid());
     } catch {
       /* 404 = 已结束 */
+    }
+  }
+
+  async function bootstrapProject(targetPid: string) {
+    const myEpoch = ++epoch;
+    abortStream();
+    stopPolling();
+    clearFilesSyncTimer();
+    detail.value = null;
+    userEntries.value = [];
+    loadError.value = "";
+    agui.reset();
+    try {
+      await loadDetailInternal(0, myEpoch, targetPid);
+    } catch {
+      if (!isStale(myEpoch, targetPid)) {
+        loadError.value = "后端暂未连接";
+      }
+      return;
+    }
+    const first = pending.take(targetPid);
+    if (first && !isStale(myEpoch, targetPid)) {
+      await sendChat({
+        message: first,
+        mode: mode.value,
+        model: model.value || null,
+        byok: readByok(),
+      });
     }
   }
 
@@ -318,25 +352,17 @@ export function useProjectRun(pid: string, options: UseProjectRunOptions = {}): 
     } catch {
       models.value = [];
     }
-    try {
-      await loadDetail();
-    } catch {
-      loadError.value = "后端暂未连接";
-      return;
-    }
-    const first = pending.take(pid);
-    if (first && !unmounted) {
-      await sendChat({
-        message: first,
-        mode: mode.value,
-        model: model.value || null,
-        byok: readByok(),
-      });
-    }
+    await bootstrapProject(currentPid());
+  });
+
+  watch(currentPid, (nextPid, prevPid) => {
+    if (!nextPid || nextPid === prevPid) return;
+    void bootstrapProject(nextPid);
   });
 
   onBeforeUnmount(() => {
     unmounted = true;
+    epoch++;
     abortStream();
     stopPolling();
     clearFilesSyncTimer();

@@ -1,7 +1,23 @@
 export type Mode = "engineer" | "team" | "slides";
 
+export interface Workspace {
+  id: string;
+  name: string;
+  is_default: boolean;
+  project_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface EnvGatewayConfig {
+  base_url: string;
+  api_key_configured: boolean;
+  default_model: string;
+}
+
 export interface Project {
   id: string;
+  workspace_id?: string;
   name: string;
   mode: Mode;
   model: string | null;
@@ -59,3 +75,21 @@ export interface PreviewError {
   line: number;
   col?: number;
 }
+
+export interface PreviewErrorContext {
+  errors: PreviewError[];
+}
+
+export interface VersionDetail {
+  seq: number;
+  summary: string | null;
+  source: string;
+  created_at: string;
+  files: string[];
+}
+
+export interface ChatUpdatePayload {
+  mode?: "engineer" | "team";
+  model?: string;
+}
+

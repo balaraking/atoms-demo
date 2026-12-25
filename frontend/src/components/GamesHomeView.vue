@@ -22,6 +22,7 @@ import {
 import { projectPath } from "../projectPath";
 import { useByokStore } from "../stores/byok";
 import { usePendingStore } from "../stores/pending";
+import { useWorkspaceStore } from "../stores/workspace";
 
 const props = defineProps<{
   models: string[];
@@ -37,6 +38,7 @@ const TITLE_CHARS = "你想创建什么游戏?".split("");
 const router = useRouter();
 const byok = useByokStore();
 const pending = usePendingStore();
+const workspace = useWorkspaceStore();
 
 // ---- Composer State ----
 const prompt = ref("");
@@ -464,6 +466,7 @@ async function submit() {
       name: projectName.value.trim() || message.slice(0, 20),
       mode: "engineer",
       model: selectedModel,
+      workspace_id: workspace.activeId,
     });
     pending.set(project.id, message);
     emit("created");
@@ -751,14 +754,18 @@ onBeforeUnmount(() => {
 
               <button
                 type="button"
+                aria-label="退出游戏模式并返回首页"
                 title="退出游戏专区，返回首页"
-                class="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-[#EEF4FF] hover:bg-[#E0ECFF] text-[#2563EB] text-[13px] font-medium transition cursor-pointer"
+                class="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-[#EEF2FF] border border-[#BFDBFE] hover:bg-[#E0E7FF] text-[#2563EB] text-[13px] font-medium transition whitespace-nowrap shrink-0 cursor-pointer"
                 @click="emit('exitGames')"
               >
-                <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                <svg class="w-4 h-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
                   <path stroke-linecap="round" stroke-linejoin="round" d="M6 12h4M8 10v4M15.5 11.5h.01M17.5 13.5h.01M6.5 6h11A4.5 4.5 0 0122 10.5v3a4.5 4.5 0 01-4.5 4.5h-1.6a2 2 0 01-1.5-.68l-1.05-1.2a1.8 1.8 0 00-2.7 0l-1.05 1.2a2 2 0 01-1.5.68H6.5A4.5 4.5 0 012 13.5v-3A4.5 4.5 0 016.5 6z" />
                 </svg>
                 <span>游戏</span>
+                <svg class="w-3 h-3 opacity-70 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
+                </svg>
               </button>
             </div>
 

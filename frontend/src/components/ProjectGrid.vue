@@ -11,6 +11,8 @@ defineProps<{ projects: Project[] }>();
 
 const emit = defineEmits<{
   toggleFavorite: [projectId: string, favorited: boolean];
+  renameProject: [project: Project];
+  deleteProject: [project: Project];
 }>();
 
 const router = useRouter();
@@ -28,6 +30,16 @@ function toggleMenu(id: string) {
 function onToggleFavorite(p: Project) {
   openMenuId.value = null;
   emit("toggleFavorite", p.id, !p.favorited);
+}
+
+function onRename(p: Project) {
+  openMenuId.value = null;
+  emit("renameProject", p);
+}
+
+function onDelete(p: Project) {
+  openMenuId.value = null;
+  emit("deleteProject", p);
 }
 
 function onDocClick() {
@@ -131,6 +143,14 @@ onBeforeUnmount(() => {
             >
               {{ p.favorited ? "取消收藏" : "收藏项目" }}
             </button>
+            <button
+              type="button"
+              role="menuitem"
+              class="w-full text-left px-3 py-2 rounded-lg text-[13px] text-[#27272A] hover:bg-[#F4F4F5] transition"
+              @click="onRename(p)"
+            >
+              重命名
+            </button>
             <a
               role="menuitem"
               :href="`/api/projects/${p.id}/export`"
@@ -140,6 +160,15 @@ onBeforeUnmount(() => {
             >
               导出 ZIP
             </a>
+            <div class="my-1 border-t border-[#F1F1F4]"></div>
+            <button
+              type="button"
+              role="menuitem"
+              class="w-full text-left px-3 py-2 rounded-lg text-[13px] text-[#DC2626] hover:bg-[#FEF2F2] transition"
+              @click="onDelete(p)"
+            >
+              删除项目
+            </button>
           </div>
         </div>
       </div>

@@ -6,6 +6,7 @@ import { ApiError, clonePreset } from "../api";
 import type { DiscoverItem } from "../data/discover";
 import { projectPath } from "../projectPath";
 import { useByokStore } from "../stores/byok";
+import { useWorkspaceStore } from "../stores/workspace";
 
 const props = defineProps<{
   item: DiscoverItem;
@@ -19,6 +20,7 @@ const emit = defineEmits<{
 
 const router = useRouter();
 const byok = useByokStore();
+const workspace = useWorkspaceStore();
 
 const cloning = ref(false);
 const cloneError = ref("");
@@ -53,7 +55,7 @@ async function handleClone() {
       byok.configured && byok.config?.model
         ? byok.config.model
         : props.models[0] || null;
-    const project = await clonePreset(props.item.presetId, selectedModel);
+    const project = await clonePreset(props.item.presetId, selectedModel, workspace.activeId);
     cloneCountOffset.value += 1;
     emit("cloned");
     router.push(projectPath(project));

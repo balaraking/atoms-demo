@@ -13,9 +13,19 @@ from uuid import uuid4
 
 from .config import get_settings
 
+DEFAULT_WORKSPACE_ID = "default"
+DEFAULT_WORKSPACE_NAME = "Atoms 本地工作区"
+
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS workspaces(
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS projects(
   id TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL DEFAULT 'default',
   name TEXT NOT NULL,
   mode TEXT NOT NULL DEFAULT 'engineer',
   model TEXT,
@@ -33,7 +43,8 @@ CREATE TABLE IF NOT EXISTS messages(
   duration_ms INTEGER,
   usage_json TEXT,
   model TEXT,
-  created_at TEXT NOT NULL
+  created_at TEXT NOT NULL,
+  FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS idx_messages_project ON messages(project_id, id);
 CREATE TABLE IF NOT EXISTS versions(
@@ -44,7 +55,8 @@ CREATE TABLE IF NOT EXISTS versions(
   source TEXT NOT NULL,
   manifest_json TEXT,
   created_at TEXT NOT NULL,
-  UNIQUE(project_id, seq)
+  UNIQUE(project_id, seq),
+  FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS idx_versions_project ON versions(project_id, seq);
 CREATE TABLE IF NOT EXISTS presets(
@@ -60,7 +72,8 @@ CREATE TABLE IF NOT EXISTS preset_files(
   preset_id TEXT NOT NULL,
   path TEXT NOT NULL,
   content TEXT NOT NULL,
-  PRIMARY KEY(preset_id, path)
+  PRIMARY KEY(preset_id, path),
+  FOREIGN KEY (preset_id) REFERENCES presets(id) ON DELETE CASCADE
 );
 CREATE TABLE IF NOT EXISTS daily_usage(
   day TEXT PRIMARY KEY,
@@ -96,6 +109,74 @@ def get_conn() -> sqlite3.Connection:
     return conn
 
 
+def _has_fk_cascade(conn: sqlite3.Connection, table: str) -> bool:
+    rows = conn.execute(f"PRAGMA foreign_key_list({table})").fetchall()
+    return any(str(r["on_delete"]).upper() == "CASCADE" for r in rows)
+
+
+def _migrate_fk_cascade(conn: sqlite3.Connection) -> None:
+    """将旧库缺少 ON DELETE CASCADE 的子表平滑重建为带外键级联的新表。"""
+    if not _has_fk_cascade(conn, "messages"):
+        conn.execute("PRAGMA foreign_keys=OFF")
+        try:
+            conn.executescript(
+                """
+                BEGIN IMMEDIATE;
+                DELETE FROM messages WHERE project_id NOT IN (SELECT id FROM projects);
+                CREATE TABLE messages_new(
+                  id INTEGER PRIMARY KEY AUTOINCREMENT,
+                  project_id TEXT NOT NULL,
+                  role TEXT NOT NULL,
+                  content TEXT NOT NULL DEFAULT '',
+                  events_json TEXT NOT NULL DEFAULT '[]',
+                  cost_usd REAL,
+                  duration_ms INTEGER,
+                  usage_json TEXT,
+                  model TEXT,
+                  created_at TEXT NOT NULL,
+                  FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+                );
+                INSERT INTO messages_new SELECT id, project_id, role, content, events_json,
+                  cost_usd, duration_ms, usage_json, model, created_at FROM messages;
+                DROP TABLE messages;
+                ALTER TABLE messages_new RENAME TO messages;
+                CREATE INDEX IF NOT EXISTS idx_messages_project ON messages(project_id, id);
+                COMMIT;
+                """
+            )
+        finally:
+            conn.execute("PRAGMA foreign_keys=ON")
+
+    if not _has_fk_cascade(conn, "versions"):
+        conn.execute("PRAGMA foreign_keys=OFF")
+        try:
+            conn.executescript(
+                """
+                BEGIN IMMEDIATE;
+                DELETE FROM versions WHERE project_id NOT IN (SELECT id FROM projects);
+                CREATE TABLE versions_new(
+                  id INTEGER PRIMARY KEY AUTOINCREMENT,
+                  project_id TEXT NOT NULL,
+                  seq INTEGER NOT NULL,
+                  summary TEXT,
+                  source TEXT NOT NULL,
+                  manifest_json TEXT,
+                  created_at TEXT NOT NULL,
+                  UNIQUE(project_id, seq),
+                  FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+                );
+                INSERT INTO versions_new SELECT id, project_id, seq, summary, source,
+                  manifest_json, created_at FROM versions;
+                DROP TABLE versions;
+                ALTER TABLE versions_new RENAME TO versions;
+                CREATE INDEX IF NOT EXISTS idx_versions_project ON versions(project_id, seq);
+                COMMIT;
+                """
+            )
+        finally:
+            conn.execute("PRAGMA foreign_keys=ON")
+
+
 def init() -> None:
     get_settings().ensure_dirs()
     conn = get_conn()
@@ -104,6 +185,20 @@ def init() -> None:
         cols = {row["name"] for row in conn.execute("PRAGMA table_info(projects)").fetchall()}
         if "favorited" not in cols:
             conn.execute("ALTER TABLE projects ADD COLUMN favorited INTEGER NOT NULL DEFAULT 0")
+        if "workspace_id" not in cols:
+            conn.execute(
+                "ALTER TABLE projects ADD COLUMN workspace_id TEXT NOT NULL DEFAULT 'default'"
+            )
+        now = now_iso()
+        conn.execute(
+            "INSERT OR IGNORE INTO workspaces(id, name, created_at, updated_at) VALUES (?, ?, ?, ?)",
+            (DEFAULT_WORKSPACE_ID, DEFAULT_WORKSPACE_NAME, now, now),
+        )
+        conn.execute(
+            "UPDATE projects SET workspace_id = ? WHERE workspace_id IS NULL OR workspace_id = ''",
+            (DEFAULT_WORKSPACE_ID,),
+        )
+        _migrate_fk_cascade(conn)
         conn.commit()
     finally:
         conn.close()

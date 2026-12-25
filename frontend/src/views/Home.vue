@@ -1,8 +1,16 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref } from "vue";
+import { computed, nextTick, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 
-import { ApiError, getHealth, listModels, listProjects, setProjectFavorite } from "../api";
+import {
+  ApiError,
+  deleteProject,
+  getHealth,
+  listModels,
+  listProjects,
+  renameProject,
+  setProjectFavorite,
+} from "../api";
 import agentAvatarsImg from "../assets/agent-avatars.png";
 import ApiConfigModal from "../components/ApiConfigModal.vue";
 import DiscoverDetailView from "../components/DiscoverDetailView.vue";
@@ -13,9 +21,15 @@ import PromptComposer from "../components/PromptComposer.vue";
 import ScheduledTasksView from "../components/ScheduledTasksView.vue";
 import Sidebar, { type SidebarNavKey } from "../components/Sidebar.vue";
 import SlidesHomeView from "../components/SlidesHomeView.vue";
+import WorkspaceCreateModal from "../components/WorkspaceCreateModal.vue";
 import { DISCOVER_ITEMS, findDiscoverItem, type DiscoverItem } from "../data/discover";
 import { SHOWCASE_TEMPLATES, type ShowcaseTemplate } from "../data/templates";
+import { useByokStore } from "../stores/byok";
+import { useWorkspaceStore } from "../stores/workspace";
 import type { GatewayStatus, Project } from "../types";
+
+const byok = useByokStore();
+const workspace = useWorkspaceStore();
 
 const route = useRoute();
 const router = useRouter();
@@ -26,6 +40,16 @@ const loading = ref(true);
 const error = ref("");
 const favoriteError = ref("");
 const gateway = ref<GatewayStatus | null>(null);
+
+const renameModalProject = ref<Project | null>(null);
+const renameDraft = ref("");
+const renameBusy = ref(false);
+const renameError = ref("");
+const renameInputEl = ref<HTMLInputElement | null>(null);
+
+const deleteModalProject = ref<Project | null>(null);
+const deleteBusy = ref(false);
+const deleteError = ref("");
 
 const sidebarCollapsed = ref(false);
 const mobileDrawerOpen = ref(false);
@@ -55,7 +79,7 @@ async function refresh() {
   loading.value = true;
   error.value = "";
   try {
-    projects.value = await listProjects();
+    projects.value = await listProjects(workspace.activeId);
   } catch (e) {
     // 前端独立预览未连后端时静默降级为空列表，保留清晰样式展示
     projects.value = [];
@@ -65,10 +89,16 @@ async function refresh() {
   }
 }
 
+async function refreshAll() {
+  await workspace.load();
+  await refresh();
+}
+
 async function refreshGateway() {
   try {
     const health = await getHealth();
     gateway.value = health.gateway;
+    byok.setEnvConfig(health.env_config ?? null);
   } catch {
     gateway.value = null;
   }
@@ -99,6 +129,56 @@ async function handleToggleFavorite(projectId: string, nextFavorited: boolean) {
       e instanceof ApiError
         ? `保存收藏状态失败（${e.status}），请确认后端服务已启动`
         : "无法连接服务端保存收藏状态，请稍后重试";
+  }
+}
+
+function openRenameModal(p: Project) {
+  renameModalProject.value = p;
+  renameDraft.value = p.name;
+  renameError.value = "";
+  void nextTick(() => renameInputEl.value?.focus());
+}
+
+async function submitRenameProject() {
+  const target = renameModalProject.value;
+  const nextName = renameDraft.value.trim();
+  if (!target || renameBusy.value) return;
+  if (!nextName) {
+    renameError.value = "项目名称不能为空";
+    return;
+  }
+  renameBusy.value = true;
+  renameError.value = "";
+  try {
+    const updated = await renameProject(target.id, nextName);
+    projects.value = projects.value.map((p) => (p.id === target.id ? updated : p));
+    renameModalProject.value = null;
+  } catch (e) {
+    renameError.value = e instanceof ApiError ? `重命名失败（${e.status}）` : "无法连接服务端";
+  } finally {
+    renameBusy.value = false;
+  }
+}
+
+function openDeleteModal(p: Project) {
+  deleteModalProject.value = p;
+  deleteError.value = "";
+}
+
+async function confirmDeleteProject() {
+  const target = deleteModalProject.value;
+  if (!target || deleteBusy.value) return;
+  deleteBusy.value = true;
+  deleteError.value = "";
+  try {
+    await deleteProject(target.id);
+    projects.value = projects.value.filter((p) => p.id !== target.id);
+    deleteModalProject.value = null;
+    void workspace.load();
+  } catch (e) {
+    deleteError.value = e instanceof ApiError ? `删除失败（${e.status}）` : "无法连接服务端";
+  } finally {
+    deleteBusy.value = false;
   }
 }
 
@@ -181,8 +261,15 @@ function handleViewAll() {
   showAll.value = !showAll.value;
 }
 
+watch(
+  () => workspace.activeId,
+  () => {
+    void refresh();
+  },
+);
+
 onMounted(() => {
-  void refresh();
+  void refreshAll();
   void refreshGateway();
   void refreshModels();
 });
@@ -198,7 +285,8 @@ onMounted(() => {
         :gateway="gateway"
         @collapse="sidebarCollapsed = true"
         @navigate="handleNavigate"
-        @refresh="refresh"
+        @refresh="refreshAll"
+        @switch-workspace="() => {}"
       />
     </div>
 
@@ -215,7 +303,8 @@ onMounted(() => {
         :mobile-open="true"
         @close-mobile="mobileDrawerOpen = false"
         @navigate="handleNavigate"
-        @refresh="refresh"
+        @refresh="refreshAll"
+        @switch-workspace="() => {}"
       />
     </div>
 
@@ -260,7 +349,7 @@ onMounted(() => {
       <SlidesHomeView
         v-if="isSlidesPage"
         :models="models"
-        @created="refresh"
+        @created="refreshAll"
         @exit-slides="exitSlidesPage"
       />
 
@@ -268,7 +357,7 @@ onMounted(() => {
       <GamesHomeView
         v-else-if="isGamesPage"
         :models="models"
-        @created="refresh"
+        @created="refreshAll"
         @exit-games="exitGamesPage"
       />
 
@@ -278,7 +367,7 @@ onMounted(() => {
         :item="activeDiscoverItem"
         :models="models"
         @back="exitDiscoverDetail"
-        @cloned="refresh"
+        @cloned="refreshAll"
       />
 
       <!-- Dedicated Historical Projects View -->
@@ -288,9 +377,11 @@ onMounted(() => {
         :loading="loading"
         :error="error"
         :favorite-error="favoriteError"
-        @refresh="refresh"
+        @refresh="refreshAll"
         @go-home="handleNavigate('home')"
         @toggle-favorite="handleToggleFavorite"
+        @rename-project="openRenameModal"
+        @delete-project="openDeleteModal"
       />
 
       <!-- Dedicated Scheduled Tasks View -->
@@ -325,7 +416,7 @@ onMounted(() => {
           <PromptComposer
             ref="composerRef"
             :models="models"
-            @created="refresh"
+            @created="refreshAll"
             @open-slides="openSlidesPage"
             @open-games="openGamesPage"
           />
@@ -465,7 +556,12 @@ onMounted(() => {
               <p v-if="error" class="mb-3 text-[12px] text-[#71717A]">
                 {{ error }}（当前为纯前端预览模式）
               </p>
-              <ProjectGrid :projects="visibleProjects" @toggle-favorite="handleToggleFavorite" />
+              <ProjectGrid
+                :projects="visibleProjects"
+                @toggle-favorite="handleToggleFavorite"
+                @rename-project="openRenameModal"
+                @delete-project="openDeleteModal"
+              />
             </div>
           </div>
 
@@ -502,5 +598,107 @@ onMounted(() => {
 
     <!-- Global API & Key Configuration Modal -->
     <ApiConfigModal :models="models" />
+
+    <!-- Create Workspace Modal -->
+    <WorkspaceCreateModal @created="refresh" />
+
+    <!-- Rename Project Modal -->
+    <Teleport to="body">
+      <div
+        v-if="renameModalProject"
+        class="fixed inset-0 z-50 flex items-center justify-center bg-black/35 backdrop-blur-[2px] p-4"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="rename-project-title"
+        @click.self="renameModalProject = null"
+        @keydown.esc="renameModalProject = null"
+      >
+        <form
+          class="w-full max-w-[400px] rounded-[20px] bg-white border border-[#E6E6EA] shadow-[0_20px_60px_rgba(0,0,0,0.12)] p-6 space-y-4"
+          @submit.prevent="submitRenameProject"
+        >
+          <h2 id="rename-project-title" class="text-[16px] font-semibold text-[#171717]">
+            重命名项目
+          </h2>
+          <div>
+            <label for="rename-project-input" class="sr-only">项目名称</label>
+            <input
+              id="rename-project-input"
+              ref="renameInputEl"
+              v-model="renameDraft"
+              type="text"
+              maxlength="80"
+              placeholder="输入新的项目名称"
+              class="w-full h-10 rounded-xl border border-[#E4E4E7] bg-[#FAFAFA] px-3.5 text-[14px] text-[#171717] focus:bg-white focus:border-[#171717] focus:outline-none"
+            />
+          </div>
+          <p v-if="renameError" role="alert" class="text-[12.5px] text-[#DC2626]">
+            {{ renameError }}
+          </p>
+          <div class="flex justify-end gap-2">
+            <button
+              type="button"
+              class="h-9 px-4 rounded-xl text-[13px] font-medium text-[#52525B] hover:bg-[#F4F4F5]"
+              @click="renameModalProject = null"
+            >
+              取消
+            </button>
+            <button
+              type="submit"
+              class="h-9 px-4 rounded-xl text-[13px] font-medium bg-[#171717] text-white hover:bg-[#27272A] disabled:opacity-50"
+              :disabled="renameBusy || !renameDraft.trim()"
+            >
+              {{ renameBusy ? "保存中…" : "保存" }}
+            </button>
+          </div>
+        </form>
+      </div>
+    </Teleport>
+
+    <!-- Delete Project Confirm Modal -->
+    <Teleport to="body">
+      <div
+        v-if="deleteModalProject"
+        class="fixed inset-0 z-50 flex items-center justify-center bg-black/35 backdrop-blur-[2px] p-4"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="delete-project-title"
+        @click.self="deleteModalProject = null"
+        @keydown.esc="deleteModalProject = null"
+      >
+        <div
+          class="w-full max-w-[400px] rounded-[20px] bg-white border border-[#E6E6EA] shadow-[0_20px_60px_rgba(0,0,0,0.12)] p-6 space-y-4"
+        >
+          <div>
+            <h2 id="delete-project-title" class="text-[16px] font-semibold text-[#171717]">
+              删除项目
+            </h2>
+            <p class="mt-1.5 text-[13px] text-[#52525B] leading-relaxed">
+              确认删除「<strong class="font-medium text-[#171717]">{{ deleteModalProject.name }}</strong>」？这会停止运行中任务，并永久删除项目记录、工作区文件与版本快照。
+            </p>
+          </div>
+          <p v-if="deleteError" role="alert" class="text-[12.5px] text-[#DC2626]">
+            {{ deleteError }}
+          </p>
+          <div class="flex justify-end gap-2">
+            <button
+              type="button"
+              class="h-9 px-4 rounded-xl text-[13px] font-medium text-[#52525B] hover:bg-[#F4F4F5]"
+              @click="deleteModalProject = null"
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              class="h-9 px-4 rounded-xl text-[13px] font-medium bg-[#DC2626] text-white hover:bg-[#B91C1C] disabled:opacity-50"
+              :disabled="deleteBusy"
+              @click="confirmDeleteProject"
+            >
+              {{ deleteBusy ? "删除中…" : "确认删除" }}
+            </button>
+          </div>
+        </div>
+      </div>
+    </Teleport>
   </div>
 </template>

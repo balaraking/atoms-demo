@@ -4,11 +4,13 @@ import { useRouter } from "vue-router";
 
 import { ApiError, createProject, listModels } from "../api";
 import { usePendingStore } from "../stores/pending";
+import { useWorkspaceStore } from "../stores/workspace";
 
 const emit = defineEmits<{ created: [] }>();
 
 const router = useRouter();
 const pending = usePendingStore();
+const workspace = useWorkspaceStore();
 
 const name = ref("");
 const mode = ref<"engineer" | "team">("engineer");
@@ -39,6 +41,7 @@ async function submit() {
       name: name.value.trim() || message.slice(0, 20),
       mode: mode.value,
       model: model.value || null,
+      workspace_id: workspace.activeId,
     });
     pending.set(project.id, message); // 首条消息只在前端，工作台发出后即清
     emit("created");

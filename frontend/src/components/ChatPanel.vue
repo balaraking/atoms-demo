@@ -1,14 +1,13 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from "vue";
 
-import { readByok } from "../byok";
+import { readByok, type ByokConfig } from "../byok";
 import { buildTurnTimelines, describeLiveStatus, type TurnTimeline } from "../chatTimeline";
 import type { AgentProfile } from "../data/agents";
 import { renderMarkdown } from "../markdown";
 import { applyMention, filterMentionAgents, findActiveMention, type ActiveMention } from "../mentions";
 import { useAguiStore, type ChatMessage } from "../stores/agui";
-import { useByokStore } from "../stores/byok";
-import type { Mode } from "../types";
+import type { ChatUpdatePayload, Mode } from "../types";
 import AgentBadge from "./AgentBadge.vue";
 import MentionPicker from "./MentionPicker.vue";
 import MessageBubble from "./MessageBubble.vue";
@@ -32,13 +31,12 @@ const props = defineProps<{
 }>();
 
 const emit = defineEmits<{
-  send: [payload: { message: string; mode: Mode; model: string | null; byok?: any }];
+  send: [payload: { message: string; mode: Mode; model: string | null; byok?: ByokConfig }];
   stop: [];
-  update: [payload: { mode?: "engineer" | "team"; model?: string }];
+  update: [payload: ChatUpdatePayload];
 }>();
 
 const agui = useAguiStore();
-const byok = useByokStore();
 
 const input = ref("");
 const textareaEl = ref<HTMLTextAreaElement | null>(null);
@@ -141,7 +139,7 @@ function onComposerKeydown(e: KeyboardEvent) {
   }
 }
 
-function currentByok(): any | undefined {
+function currentByok(): ByokConfig | undefined {
   return readByok();
 }
 
@@ -592,23 +590,6 @@ watch(
           </div>
 
           <div class="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              aria-label="配置 API 与 Key"
-              :title="hasByok ? `已配置 API（${byok.hostLabel}）` : '配置 API 与 Key'"
-              class="h-8 w-8 rounded-full flex items-center justify-center transition shrink-0"
-              :class="
-                hasByok
-                  ? 'text-[#15803D] bg-[#ECFDF5] hover:bg-[#DCFCE7]'
-                  : 'text-[#52525B] hover:text-[#171717] hover:bg-[#F4F4F5]'
-              "
-              @click="byok.openModal()"
-            >
-              <svg class="w-[16px] h-[16px]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9">
-                <path stroke-linecap="round" stroke-linejoin="round" d="M15 7a4 4 0 11-7.54 1.88L3 13.34V17h3.66l1.34-1.34V14h1.66l1.52-1.52A4 4 0 0115 7z" />
-              </svg>
-            </button>
-
             <!-- Send button -->
             <button
               v-if="!runActive"
