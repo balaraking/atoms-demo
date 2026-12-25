@@ -12,6 +12,7 @@ const SOURCE_META: Record<string, { label: string; cls: string }> = {
   bugfix: { label: "修复", cls: "text-[#B91C1C]" },
   edit: { label: "手动编辑", cls: "text-[#1D4ED8]" },
   restore: { label: "回滚", cls: "text-[#B45309]" },
+  preset: { label: "预置", cls: "text-[#7C3AED]" },
 };
 
 const busySeq = ref<number | null>(null);

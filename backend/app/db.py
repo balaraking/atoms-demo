@@ -47,6 +47,21 @@ CREATE TABLE IF NOT EXISTS versions(
   UNIQUE(project_id, seq)
 );
 CREATE INDEX IF NOT EXISTS idx_versions_project ON versions(project_id, seq);
+CREATE TABLE IF NOT EXISTS presets(
+  id TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  mode TEXT NOT NULL DEFAULT 'engineer',
+  content_hash TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS preset_files(
+  preset_id TEXT NOT NULL,
+  path TEXT NOT NULL,
+  content TEXT NOT NULL,
+  PRIMARY KEY(preset_id, path)
+);
 CREATE TABLE IF NOT EXISTS daily_usage(
   day TEXT PRIMARY KEY,
   tokens INTEGER NOT NULL DEFAULT 0

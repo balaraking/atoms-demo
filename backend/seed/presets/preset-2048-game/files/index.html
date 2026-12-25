@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>2048</title>
+  <!-- 样式分两个文件：base.css 负责页面与左侧面板，board.css 负责棋盘、方块与动画 -->
+  <link rel="stylesheet" href="styles/base.css">
+  <link rel="stylesheet" href="styles/board.css">
+</head>
+<body>
+  <main class="panel">
+
+    <!-- 左半边：标题、计分卡、按钮 -->
+    <section class="side">
+      <h1 class="wordmark">2048</h1>
+
+      <div class="stats">
+        <div class="stat stat-score">
+          <span class="stat-label">Score</span>
+          <span class="stat-value" id="score">0</span>
+        </div>
+        <div class="stat">
+          <span class="stat-label">Best</span>
+          <span class="stat-value" id="best">0</span>
+        </div>
+        <div class="stat">
+          <span class="stat-label">Moves</span>
+          <span class="stat-value" id="moves">0</span>
+        </div>
+      </div>
+
+      <div class="actions">
+        <button class="btn-new" id="new-game" type="button">
+          <span>NEW GAME</span>
+          <svg class="chevron" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M9 5l7 7-7 7" fill="none" stroke="currentColor" stroke-width="3"
+                  stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </button>
+        <button class="btn-undo" id="undo" type="button" disabled title="撤销上一步">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M9 14L4 9l5-5" fill="none" stroke="currentColor" stroke-width="2.4"
+                  stroke-linecap="round" stroke-linejoin="round"/>
+            <path d="M4 9h9a6 6 0 0 1 0 12h-2" fill="none" stroke="currentColor" stroke-width="2.4"
+                  stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+          <span>撤销一步</span>
+        </button>
+      </div>
+    </section>
+
+    <!-- 右半边：棋盘 -->
+    <section class="board" id="board">
+      <!-- 16 个固定的空格子，作为棋盘背景 -->
+      <div class="cells" aria-hidden="true">
+        <div class="cell"></div><div class="cell"></div><div class="cell"></div><div class="cell"></div>
+        <div class="cell"></div><div class="cell"></div><div class="cell"></div><div class="cell"></div>
+        <div class="cell"></div><div class="cell"></div><div class="cell"></div><div class="cell"></div>
+        <div class="cell"></div><div class="cell"></div><div class="cell"></div><div class="cell"></div>
+      </div>
+
+      <!-- 数字方块由 src/renderer.js 动态放在这一层 -->
+      <div class="tiles" id="tiles"></div>
+
+      <!-- 游戏结束遮罩 -->
+      <div class="overlay" id="overlay-over">
+        <p class="overlay-title">游戏结束</p>
+        <p class="overlay-text">没有可以移动的方块了</p>
+        <button class="btn-overlay" id="retry" type="button">再来一局</button>
+      </div>
+
+      <!-- 达到 2048 遮罩 -->
+      <div class="overlay" id="overlay-won">
+        <p class="overlay-title">到达 2048！</p>
+        <p class="overlay-text">要继续冲更高的数字吗？</p>
+        <div class="overlay-actions">
+          <button class="btn-overlay" id="keep-going" type="button">继续挑战</button>
+          <button class="btn-overlay btn-overlay-ghost" id="restart" type="button">再来一局</button>
+        </div>
+      </div>
+    </section>
+
+  </main>
+
+  <script type="module" src="src/main.js"></script>
+</body>
+</html>

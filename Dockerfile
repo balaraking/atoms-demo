@@ -48,6 +48,12 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
+# 构建期校验：包内非 .py 资源（如 agent/skills/*.md）确实随 wheel 装进了 site-packages。
+# 本地跑源码不会暴露漏打包的问题，缺失时若不校验会拖到容器启动 create_app() 才报错。
+RUN cd / \
+    && python -c "from app.agent import personas; [personas.load_skill_prompt(s['skill']) for s in personas.AGENTS_CATALOG]" \
+    || { echo "persona skills missing from the installed package; check [tool.setuptools.package-data] in pyproject.toml"; exit 1; }
+
 WORKDIR /app
 COPY --from=frontend /build/dist /app/static
 COPY backend/seed/ /app/seed/

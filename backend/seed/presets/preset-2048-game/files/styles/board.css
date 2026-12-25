@@ -1,0 +1,193 @@
+/* ============================================================
+   board.css — 棋盘、空格子、数字方块、动画、结束/通关遮罩
+   方块和空格子都按 25% 定位，所以棋盘缩放时不需要改 JS。
+   ============================================================ */
+
+.board {
+  position: relative;
+  width: var(--board);
+  aspect-ratio: 1 / 1.04;            /* 略高于宽，更有实体棋盘的感觉 */
+  padding: var(--gap);
+  border-radius: 22px;
+  background: #2a2019;
+  box-shadow:
+    inset 0 0 0 2px rgba(255, 240, 210, 0.06),
+    0 18px 40px rgba(40, 25, 15, 0.25);
+  touch-action: none;                /* 手指在棋盘上滑动时不要滚动页面 */
+  user-select: none;
+}
+
+/* 空格子层与方块层重叠在一起，都相对棋盘内边距定位 */
+.cells,
+.tiles {
+  position: absolute;
+  inset: calc(var(--gap) / 2);
+}
+
+/* 16 个空格子按 4×4 各就各位：每 4 个一行，用 nth-child 算出列号和行号 */
+.cell {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 25%;
+  height: 25%;
+}
+
+.cell:nth-child(4n + 1) { left: 0; }
+.cell:nth-child(4n + 2) { left: 25%; }
+.cell:nth-child(4n + 3) { left: 50%; }
+.cell:nth-child(4n)     { left: 75%; }
+
+.cell:nth-child(n + 5)  { top: 25%; }
+.cell:nth-child(n + 9)  { top: 50%; }
+.cell:nth-child(n + 13) { top: 75%; }
+
+.cell::before {
+  content: "";
+  position: absolute;
+  inset: calc(var(--gap) / 2);
+  border-radius: 12px;
+  background: #382c23;
+  box-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.35);
+}
+
+/* ---------- 数字方块 ---------- */
+
+.tile {
+  position: absolute;
+  width: 25%;
+  height: 25%;
+  /* 滑动动画：JS 只改 left / top，由这里的 transition 完成移动 */
+  transition: left 120ms ease-in-out, top 120ms ease-in-out;
+}
+
+.tile-face {
+  position: absolute;
+  inset: calc(var(--gap) / 2);
+  display: grid;
+  place-items: center;
+  border-radius: 12px;
+  background: var(--tile-bg);
+  color: var(--tile-ink);
+  font-weight: 800;
+  font-size: calc(var(--cell) * 0.46);
+  line-height: 1;
+  letter-spacing: -0.02em;
+  /* 下边缘一道深色 + 柔和投影，做出有厚度的「实体棋子」效果 */
+  box-shadow:
+    0 4px 0 var(--tile-edge),
+    0 7px 12px rgba(0, 0, 0, 0.35);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 数字越多字号越小 */
+.tile[data-digits="3"] .tile-face { font-size: calc(var(--cell) * 0.36); }
+.tile[data-digits="4"] .tile-face { font-size: calc(var(--cell) * 0.28); }
+.tile[data-digits="5"] .tile-face { font-size: calc(var(--cell) * 0.24); }
+
+/* 各数字的配色：从米白 → 米黄 → 橙 → 珊瑚红，越高越暖 */
+.tile[data-value="2"]     { --tile-bg: #f8f3e6; --tile-edge: #d8cfb8; --tile-ink: #2b211c; }
+.tile[data-value="4"]     { --tile-bg: #e9dcbb; --tile-edge: #cebf95; --tile-ink: #2b211c; }
+.tile[data-value="8"]     { --tile-bg: #f6b878; --tile-edge: #d6945a; --tile-ink: #2b211c; }
+.tile[data-value="16"]    { --tile-bg: #f07a58; --tile-edge: #cd5e42; --tile-ink: #2b1a14; }
+.tile[data-value="32"]    { --tile-bg: #ec6a4c; --tile-edge: #c85237; --tile-ink: #fff6e8; }
+.tile[data-value="64"]    { --tile-bg: #e45a3d; --tile-edge: #bc4630; --tile-ink: #fff6e8; }
+.tile[data-value="128"]   { --tile-bg: #d94f33; --tile-edge: #b23e27; --tile-ink: #fff6e8; }
+.tile[data-value="256"]   { --tile-bg: #c9452e; --tile-edge: #a3361f; --tile-ink: #fff6e8; }
+.tile[data-value="512"]   { --tile-bg: #b53c2a; --tile-edge: #912e1f; --tile-ink: #fff6e8; }
+.tile[data-value="1024"]  { --tile-bg: #a03226; --tile-edge: #7d251b; --tile-ink: #fff6e8; }
+.tile[data-value="2048"]  { --tile-bg: #c6f13c; --tile-edge: #9bc92a; --tile-ink: #1f2a24; }
+.tile[data-value="super"] { --tile-bg: #2b211c; --tile-edge: #100b08; --tile-ink: #c6f13c; }
+
+/* 新出现的方块：从很小弹到正常大小 */
+.tile-spawn .tile-face {
+  animation: spawn 160ms ease 90ms backwards;
+}
+
+@keyframes spawn {
+  from { transform: scale(0.2); opacity: 0.4; }
+  to   { transform: scale(1);   opacity: 1; }
+}
+
+/* 合成出的新方块：先滑到位，再「啵」地放大一下 */
+.tile-merged .tile-face {
+  animation: pop 220ms ease 120ms backwards;
+}
+
+@keyframes pop {
+  0%   { transform: scale(1); }
+  45%  { transform: scale(1.18); }
+  100% { transform: scale(1); }
+}
+
+/* ---------- 遮罩：游戏结束 / 通关 ---------- */
+
+.overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  border-radius: inherit;
+  background: rgba(38, 29, 23, 0.82);
+  color: #f6efe0;
+  text-align: center;
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 250ms ease, visibility 250ms ease;
+}
+
+.overlay.is-visible {
+  opacity: 1;
+  visibility: visible;
+}
+
+.overlay-title {
+  margin: 0;
+  font-size: 40px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+}
+
+.overlay-text {
+  margin: 0 0 14px;
+  font-size: 15px;
+  color: rgba(246, 239, 224, 0.75);
+}
+
+.overlay-actions {
+  display: flex;
+  gap: 10px;
+}
+
+.btn-overlay {
+  padding: 12px 24px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--lime);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: transform 120ms ease;
+}
+
+.btn-overlay:hover  { transform: translateY(-1px); }
+.btn-overlay:active { transform: scale(0.97); }
+
+.btn-overlay-ghost {
+  background: transparent;
+  border: 1px solid rgba(246, 239, 224, 0.5);
+  color: #f6efe0;
+}
+
+/* 用户设置了「减少动态效果」时，去掉滑动动画 */
+@media (prefers-reduced-motion: reduce) {
+  .tile,
+  .overlay { transition: none; }
+  .tile-spawn .tile-face,
+  .tile-merged .tile-face { animation: none; }
+}

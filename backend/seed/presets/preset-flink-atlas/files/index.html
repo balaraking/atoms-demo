@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Flink 流处理交互学习手册</title>
+  <meta name="description" content="面向流计算工程师的 Apache Flink 交互式学习手册：章节阅读、阅读进度与窗口 / Watermark 实验。" />
+  <link rel="stylesheet" href="./styles/main.css" />
+</head>
+<body>
+  <!-- ===== 顶栏 ===== -->
+  <header class="topbar">
+    <div class="container topbar__inner">
+      <a class="brand" href="#top">Flink Atlas</a>
+      <nav aria-label="站内导航">
+        <a href="#chapters">章节</a>
+        <a href="#lab">实验室</a>
+      </nav>
+      <div class="topbar__right">
+        <div class="overall" aria-live="polite">
+          <span id="overall-text">已完成 0 / 6</span>
+          <div class="bar"><i id="overall-bar"></i></div>
+        </div>
+        <div class="search">
+          <input id="search" type="search" placeholder="搜索章节，如 Watermark、Checkpoint" aria-label="搜索章节" />
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- ===== Hero ===== -->
+    <section class="hero" id="top">
+      <div class="hero__text">
+        <p class="eyebrow">Apache Flink · 交互式学习手册</p>
+        <h1>Mastering Streaming Data Engineering</h1>
+        <p class="hero__sub">用可以动手的实验，理解 Flink 的核心机制</p>
+        <p class="hero__desc">从事件流、Watermark、窗口到状态、检查点与 Exactly-Once，六章内容配合两个可调参数的实验室，帮助你在半小时内建立对流处理的直觉。</p>
+        <div class="hero__actions">
+          <a class="btn btn--primary" href="#chapters">开始学习</a>
+          <a class="btn btn--ghost" href="#chapters">浏览章节</a>
+        </div>
+      </div>
+      <!-- 右侧数据流图由 src/flow.js 用内联 SVG 绘制 -->
+      <div class="hero__diagram" id="hero-diagram"></div>
+    </section>
+
+    <!-- ===== 章节 ===== -->
+    <section class="section" id="chapters">
+      <div class="section__head">
+        <h2>章节</h2>
+        <p>点击卡片开始阅读，进度会自动保存</p>
+      </div>
+      <div class="grid" id="chapter-grid"></div>
+      <p class="empty" id="empty-state" hidden>
+        没有找到与「<b id="empty-query"></b>」匹配的章节。<br />
+        试试 Watermark、Window、Checkpoint、Exactly-Once 等关键词。
+      </p>
+    </section>
+
+    <!-- ===== 实验室 ===== -->
+    <section class="section section--alt" id="lab">
+      <div class="section__head">
+        <h2>实验室</h2>
+        <p>调整参数，右侧结果实时更新</p>
+      </div>
+
+      <!-- 实验一：窗口与水位线 -->
+      <article class="lab" id="lab-windows">
+        <h3>实验一 · 窗口与水位线</h3>
+        <p class="lab__intro">选择窗口类型和参数，观察事件如何落入彩色窗口带。乱序到达且早于当前 Watermark 的事件会作为迟到数据被丢弃（标红）。</p>
+        <div class="lab__layout">
+          <div class="controls">
+            <div class="control">
+              <label for="win-type">窗口类型</label>
+              <select id="win-type">
+                <option value="tumbling">滚动窗口 Tumbling</option>
+                <option value="sliding">滑动窗口 Sliding</option>
+                <option value="session">会话窗口 Session</option>
+              </select>
+            </div>
+            <div class="control" id="win-size-group">
+              <label for="win-size">窗口大小 <output id="win-size-value">10 秒</output></label>
+              <input id="win-size" type="range" min="5" max="30" step="5" value="10" />
+            </div>
+            <div class="control" id="win-slide-group" hidden>
+              <label for="win-slide">滑动步长 Slide <output id="win-slide-value">5 秒</output></label>
+              <input id="win-slide" type="range" min="1" max="15" step="1" value="5" />
+            </div>
+            <div class="control" id="win-gap-group" hidden>
+              <label for="win-gap">会话间隔 Gap <output id="win-gap-value">5 秒</output></label>
+              <input id="win-gap" type="range" min="1" max="15" step="1" value="5" />
+            </div>
+            <div class="control">
+              <label for="win-disorder">事件时间乱序程度 <output id="win-disorder-value">50%</output></label>
+              <input id="win-disorder" type="range" min="0" max="100" step="5" value="50" />
+            </div>
+            <div class="control">
+              <label for="win-delay">Watermark 延迟 D <output id="win-delay-value">3 秒</output></label>
+              <input id="win-delay" type="range" min="0" max="15" step="1" value="3" />
+            </div>
+            <div class="control">
+              <label for="win-count">事件数量 <output id="win-count-value">16 条</output></label>
+              <input id="win-count" type="range" min="8" max="24" step="1" value="16" />
+            </div>
+          </div>
+          <div class="result">
+            <div class="stats" id="win-summary"></div>
+            <p class="lab__explain" id="win-explain"></p>
+            <div id="win-timeline"></div>
+            <div class="chips">
+              <span class="chips__label">到达顺序（事件时间）</span>
+              <span id="win-arrival" class="chips"></span>
+            </div>
+          </div>
+        </div>
+      </article>
+
+      <!-- 实验二：Watermark 步进 -->
+      <article class="lab" id="lab-watermark">
+        <h3>实验二 · Watermark 步进</h3>
+        <p class="lab__intro">逐条送入带事件时间的数据，观察 Watermark 如何推进、窗口何时触发、哪些事件会被判为迟到。打开"允许延迟"后，迟到数据会在一段时间内被接受并让窗口再次触发。</p>
+        <div class="lab__layout">
+          <div class="controls">
+            <div class="control--inline">
+              <div class="control">
+                <label for="wm-size">窗口大小（秒）</label>
+                <input id="wm-size" type="number" min="2" max="30" value="10" />
+              </div>
+              <div class="control">
+                <label for="wm-delay">Watermark 延迟 D（秒）</label>
+                <input id="wm-delay" type="number" min="0" max="20" value="3" />
+              </div>
+            </div>
+            <label class="control--check"><input id="wm-allow" type="checkbox" /> 允许延迟（allowedLateness）</label>
+            <div class="control">
+              <label for="wm-lateness">允许延迟 L（秒）</label>
+              <input id="wm-lateness" type="number" min="1" max="30" value="5" disabled />
+            </div>
+            <div class="lab__buttons">
+              <button class="btn btn--primary small" id="wm-next">下一步 →</button>
+              <button class="btn btn--small" id="wm-finish">结束流</button>
+              <button class="btn btn--small" id="wm-reset">重置</button>
+            </div>
+          </div>
+          <div class="result">
+            <div class="wm-status">
+              <span class="wm-value">当前 Watermark<b id="wm-value">—</b></span>
+              <span class="wm-detail" id="wm-detail"></span>
+            </div>
+            <div id="wm-timeline"></div>
+            <div class="chips">
+              <span class="chips__label">输入队列</span>
+              <span id="wm-queue" class="chips"></span>
+            </div>
+            <ol class="log" id="wm-log" aria-live="polite"></ol>
+          </div>
+        </div>
+      </article>
+    </section>
+  </main>
+
+  <footer class="container" style="padding: 28px 0 40px; color: var(--muted); font-size: 13px;">
+    Flink 流处理交互学习手册 · 基于 Apache Flink 1.x DataStream API 概念编写 · 进度保存在本浏览器中
+  </footer>
+
+  <!-- ===== 阅读面板（页内展开，不跳转） ===== -->
+  <div class="reader-backdrop" id="reader-backdrop" hidden></div>
+  <aside class="reader" id="reader" role="dialog" aria-modal="true" aria-labelledby="reader-title" hidden>
+    <div class="reader__head">
+      <div>
+        <h2 id="reader-title"></h2>
+        <p class="reader__meta" id="reader-meta"></p>
+      </div>
+      <button class="reader__close" id="reader-close" aria-label="关闭阅读面板">×</button>
+    </div>
+    <div class="reader__body" id="reader-body"></div>
+    <div class="reader__foot">
+      <span id="reader-progress-text">阅读进度 0%</span>
+      <div class="bar"><i id="reader-bar"></i></div>
+      <button class="btn btn--small" id="reader-complete">标记完成</button>
+      <div class="reader__nav">
+        <button class="btn btn--small" id="reader-prev">← 上一章</button>
+        <button class="btn btn--small" id="reader-next">下一章 →</button>
+      </div>
+    </div>
+  </aside>
+
+  <script type="module" src="./src/app.js"></script>
+</body>
+</html>

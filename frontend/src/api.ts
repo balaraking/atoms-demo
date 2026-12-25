@@ -46,6 +46,13 @@ export const createProject = (body: {
   model?: string | null;
 }) => api<Project>("/api/projects", { method: "POST", body: JSON.stringify(body) });
 
+/** 克隆预置作品：新项目的工作区里直接是预置源码（v1 版本），不经过 agent。 */
+export const clonePreset = (presetId: string, model: string | null = null) =>
+  api<Project>(`/api/presets/${encodeURIComponent(presetId)}/clone`, {
+    method: "POST",
+    body: JSON.stringify({ model }),
+  });
+
 export const getProject = (pid: string) => api<ProjectDetail>(`/api/projects/${pid}`);
 
 export const setProjectFavorite = (pid: string, favorited: boolean) =>

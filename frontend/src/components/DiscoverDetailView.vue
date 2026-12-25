@@ -2,11 +2,10 @@
 import { onBeforeUnmount, ref } from "vue";
 import { useRouter } from "vue-router";
 
-import { ApiError, createProject } from "../api";
-import { buildCloneProjectPayload, type DiscoverItem } from "../data/discover";
+import { ApiError, clonePreset } from "../api";
+import type { DiscoverItem } from "../data/discover";
 import { projectPath } from "../projectPath";
 import { useByokStore } from "../stores/byok";
-import { usePendingStore } from "../stores/pending";
 
 const props = defineProps<{
   item: DiscoverItem;
@@ -20,7 +19,6 @@ const emit = defineEmits<{
 
 const router = useRouter();
 const byok = useByokStore();
-const pending = usePendingStore();
 
 const cloning = ref(false);
 const cloneError = ref("");
@@ -50,21 +48,21 @@ async function handleClone() {
   cloning.value = true;
   cloneError.value = "";
   try {
+    // 预置克隆：后端直接把预置源码写进新项目的工作区，不发消息、不消耗 token
     const selectedModel =
       byok.configured && byok.config?.model
         ? byok.config.model
         : props.models[0] || null;
-    // TODO: 后续接入后端预置源码克隆时，可按 props.item.presetId 调用预置克隆接口直接写入工作区文件
-    const payload = buildCloneProjectPayload(props.item, selectedModel);
-    const project = await createProject(payload);
+    const project = await clonePreset(props.item.presetId, selectedModel);
     cloneCountOffset.value += 1;
-    pending.set(project.id, props.item.clonePrompt);
     emit("cloned");
     router.push(projectPath(project));
   } catch (e) {
     cloneError.value =
       e instanceof ApiError
-        ? `克隆失败（${e.status}），请确认后端服务已启动`
+        ? e.status === 404
+          ? "这个作品还没有预置源码，暂时无法克隆"
+          : `克隆失败（${e.status}），请确认后端服务已启动`
         : "无法连接到服务端，请确认后端已启动后再试";
   } finally {
     cloning.value = false;

@@ -33,6 +33,11 @@ build-backend = "setuptools.build_meta"
 where = ["backend"]
 exclude = ["tests*"]
 
+# 非 .py 的包内资源必须显式声明，否则不会进 wheel/site-packages（镜像里启动时才报
+# FileNotFoundError）。skills/ 不是包（无 __init__.py），按所属包 app.agent 声明。
+[tool.setuptools.package-data]
+"app.agent" = ["skills/*.md"]
+
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["backend/tests"]

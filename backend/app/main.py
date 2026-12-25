@@ -32,15 +32,20 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     from . import seed
 
     seed.seed_if_empty()
+    # 预置作品每次启动都同步（数据库在数据卷里：换机器 / 重建卷后靠这一步带回）
+    from . import presets
+
+    presets.sync()
     yield
 
 
 def create_app() -> FastAPI:
     app = FastAPI(title="Atoms Demo", lifespan=_lifespan)
 
-    from . import chat, files, preview, projects
+    from . import chat, files, preview, presets, projects
 
     app.include_router(projects.router)
+    app.include_router(presets.router)
     app.include_router(files.router)
     app.include_router(preview.router)
     app.include_router(chat.router)

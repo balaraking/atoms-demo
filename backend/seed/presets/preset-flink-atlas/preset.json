@@ -1,0 +1,1 @@
+{"id": "preset-flink-atlas", "title": "Flink 流处理交互学习手册", "description": "面向流计算工程师的交互式学习手册，内置 Source → KeyBy → State → Sink 数据流图与可调参数实验室。", "mode": "engineer"}

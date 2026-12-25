@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { buildCloneProjectPayload, DISCOVER_ITEMS, findDiscoverItem } from "./discover";
+import { DISCOVER_ITEMS, findDiscoverItem } from "./discover";
 import { buildTemplateSubmissionMessage, SHOWCASE_TEMPLATES } from "./templates";
 
 describe("Discover showcase data", () => {
@@ -10,7 +10,7 @@ describe("Discover showcase data", () => {
       expect(item.author).toBe("atoms");
       expect(item.presetId).toBeTruthy();
       expect(item.coverImage).toBeTruthy();
-      expect(item.clonePrompt.length).toBeGreaterThan(20);
+      expect(item.mode).toBe("engineer");
     }
   });
 
@@ -19,13 +19,11 @@ describe("Discover showcase data", () => {
     expect(findDiscoverItem("unknown-id")).toBeNull();
   });
 
-  it("buildCloneProjectPayload 去掉末尾标点并生成克隆项目名", () => {
-    const payload = buildCloneProjectPayload(DISCOVER_ITEMS[0], "claude-sonnet-4-6");
-    expect(payload).toEqual({
-      name: "帮我生成一个小游戏（克隆）",
-      mode: "engineer",
-      model: "claude-sonnet-4-6",
-    });
+  it("每个作品的 presetId 与后端随仓库发布的预置 id 一一对应", () => {
+    expect(DISCOVER_ITEMS.map((item) => item.presetId).sort()).toEqual([
+      "preset-2048-game",
+      "preset-flink-atlas",
+    ]);
   });
 });
 
