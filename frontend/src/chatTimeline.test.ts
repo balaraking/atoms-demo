@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 
-import { buildTurnTimelines, describeLiveStatus, formatToolStep } from "./chatTimeline";
+import {
+  buildTurnTimelines,
+  describeLiveStatus,
+  formatToolStep,
+  summarizeReasoningLine,
+} from "./chatTimeline";
 import type { ActivityItem, ChatMessage, ReasoningBlock, TerminalEvent } from "./stores/agui";
 
 const T0 = 1760000000000;
@@ -206,5 +211,47 @@ describe("describeLiveStatus", () => {
         reasoningActive: false,
       }),
     ).toBe("Alex 正在输出");
+  });
+});
+
+describe("summarizeReasoningLine", () => {
+  it("提取最新有效行并去除 Markdown 列表前缀与尾随空行", () => {
+    expect(summarizeReasoningLine("")).toBe("");
+    expect(summarizeReasoningLine("   \n\n  ")).toBe("");
+    expect(summarizeReasoningLine("先看结构\n\n1. 封面 — 冬季阿勒泰 7 天深度游\n   ")).toBe(
+      "封面 — 冬季阿勒泰 7 天深度游",
+    );
+    expect(summarizeReasoningLine("Line 1\n- 规划排版与配色\n")).toBe("规划排版与配色");
+  });
+
+  it("纯思考阶段（stepCount === 0）依然保留完整 reasoning 节点和耗时信息", () => {
+    const turns = buildTurnTimelines({
+      userEntries: [{ key: 1, text: "制作一份 9 页幻灯片", turn: 1 }],
+      messages: [],
+      terminalEvents: [],
+      activity: [{ key: 1, turn: 1, kind: "reasoning", reasoningId: "r1", epochMs: T0 }],
+      reasonings: [
+        {
+          id: "r1",
+          turn: 1,
+          text: "先确定每页主题与节奏\n2. 路线总览",
+          done: true,
+          startedMs: T0,
+          endedMs: T0 + 2400,
+        },
+      ],
+      runActive: false,
+      defaultAgent: "alex",
+    });
+
+    expect(turns).toHaveLength(1);
+    expect(turns[0].stepCount).toBe(0);
+    expect(turns[0].hasAssistantContent).toBe(true);
+    expect(turns[0].processNodes).toHaveLength(1);
+    const node = turns[0].processNodes[0];
+    expect(node.kind).toBe("reasoning");
+    if (node.kind === "reasoning") {
+      expect(node.durationSec).toBe("2.4s");
+    }
   });
 });

@@ -12,6 +12,7 @@ import type { Mode } from "../types";
 import AgentBadge from "./AgentBadge.vue";
 import MentionPicker from "./MentionPicker.vue";
 import MessageBubble from "./MessageBubble.vue";
+import ReasoningNode from "./ReasoningNode.vue";
 import ToolGroupCard from "./ToolGroupCard.vue";
 
 const props = defineProps<{
@@ -367,39 +368,15 @@ watch(
                     <!-- Reasoning Node -->
                     <template v-if="node.kind === 'reasoning'">
                       <span
-                        class="absolute -left-[20.5px] top-3 w-2 h-2 rounded-full bg-[#D4D4D8] ring-2 ring-[#F7F7F8]"
+                        class="absolute -left-[20.5px] top-[6px] w-2 h-2 rounded-full ring-2 ring-[#F7F7F8]"
+                        :class="!node.block.done && runActive ? 'bg-[#3B82F6] animate-pulse' : 'bg-[#D4D4D8]'"
                         aria-hidden="true"
                       ></span>
-                      <details
-                        :open="!node.block.done && runActive"
-                        class="group rounded-xl border border-[#E6E6EA] bg-white px-3 py-2"
-                      >
-                        <summary
-                          class="list-none [&::-webkit-details-marker]:hidden text-[12px] text-[#52525B] cursor-pointer select-none font-medium flex items-center justify-between gap-2"
-                        >
-                          <span class="inline-flex items-center gap-1.5">
-                            <svg
-                              class="w-3.5 h-3.5 text-[#8E8E93] transition-transform group-open:rotate-90 shrink-0"
-                              viewBox="0 0 24 24"
-                              fill="none"
-                              stroke="currentColor"
-                              stroke-width="2"
-                              aria-hidden="true"
-                            >
-                              <path stroke-linecap="round" stroke-linejoin="round" d="M9 6l6 6-6 6" />
-                            </svg>
-                            <span>{{ !node.block.done && runActive ? "思考中…" : "查看思考过程" }}</span>
-                          </span>
-                          <span v-if="node.durationSec" class="text-[11px] text-[#A1A1AA] tabular-nums">
-                            {{ node.durationSec }}
-                          </span>
-                        </summary>
-                        <div
-                          class="mt-2 text-[12px] text-[#52525B] whitespace-pre-wrap break-words overflow-x-hidden leading-relaxed max-h-48 overflow-y-auto"
-                        >
-                          {{ node.block.text }}
-                        </div>
-                      </details>
+                      <ReasoningNode
+                        :block="node.block"
+                        :duration-sec="node.durationSec"
+                        :active="!node.block.done && runActive"
+                      />
                     </template>
 
                     <!-- Narration Node (interleaved explanation before tool call) -->
@@ -436,40 +413,23 @@ watch(
                 </div>
               </template>
 
-              <!-- Reasoning-only before any tool call (no fake "已处理 0 步" toggle) -->
+              <!-- Reasoning-only before any tool call: same borderless Atoms timeline rail (no white box) -->
               <template v-else>
-                <div v-for="node in turn.processNodes" :key="node.key">
-                  <details
-                    v-if="node.kind === 'reasoning'"
-                    :open="!node.block.done && runActive"
-                    class="group rounded-xl border border-[#E6E6EA] bg-white px-3.5 py-2.5"
-                  >
-                    <summary
-                      class="list-none [&::-webkit-details-marker]:hidden text-[12px] text-[#52525B] cursor-pointer select-none font-medium flex items-center justify-between gap-2"
-                    >
-                      <span class="inline-flex items-center gap-1.5">
-                        <svg
-                          class="w-3.5 h-3.5 text-[#8E8E93] transition-transform group-open:rotate-90 shrink-0"
-                          viewBox="0 0 24 24"
-                          fill="none"
-                          stroke="currentColor"
-                          stroke-width="2"
-                          aria-hidden="true"
-                        >
-                          <path stroke-linecap="round" stroke-linejoin="round" d="M9 6l6 6-6 6" />
-                        </svg>
-                        <span>{{ !node.block.done && runActive ? "思考中…" : "查看思考过程" }}</span>
-                      </span>
-                      <span v-if="node.durationSec" class="text-[11px] text-[#A1A1AA] tabular-nums">
-                        {{ node.durationSec }}
-                      </span>
-                    </summary>
-                    <div
-                      class="mt-2 text-[12px] text-[#52525B] whitespace-pre-wrap break-words overflow-x-hidden leading-relaxed max-h-48 overflow-y-auto"
-                    >
-                      {{ node.block.text }}
-                    </div>
-                  </details>
+                <div class="relative ml-[6px] pl-4 border-l border-dashed border-[#D4D4D8] space-y-2.5">
+                  <div v-for="node in turn.processNodes" :key="node.key" class="relative">
+                    <template v-if="node.kind === 'reasoning'">
+                      <span
+                        class="absolute -left-[20.5px] top-[6px] w-2 h-2 rounded-full ring-2 ring-[#F7F7F8]"
+                        :class="!node.block.done && runActive ? 'bg-[#3B82F6] animate-pulse' : 'bg-[#D4D4D8]'"
+                        aria-hidden="true"
+                      ></span>
+                      <ReasoningNode
+                        :block="node.block"
+                        :duration-sec="node.durationSec"
+                        :active="!node.block.done && runActive"
+                      />
+                    </template>
+                  </div>
                 </div>
               </template>
             </div>

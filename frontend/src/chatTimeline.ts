@@ -140,6 +140,21 @@ function formatReasoningDuration(block: ReasoningBlock): string | null {
 }
 
 /**
+ * 提取思考文本中最新一条非空有效行，用于折叠态单行微弱预览（避免白框大段倾泻）。
+ */
+export function summarizeReasoningLine(text: string): string {
+  const lines = text.split(/\r?\n/);
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const cleaned = lines[i]
+      .replace(/^[\s>*#-]+/, "")
+      .replace(/^\d+\.\s+/, "")
+      .trim();
+    if (cleaned) return cleaned;
+  }
+  return "";
+}
+
+/**
  * 将平铺的 messages / terminalEvents / activity / reasonings 组装成按轮次组织的交错时间线：
  * - 每一轮只展示一次角色头（如 Alex | 工程师 22:11）
  * - 过滤掉空白文本块（解决截断产生的闪烁光标/空"复制"气泡）
