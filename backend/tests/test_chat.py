@@ -262,6 +262,72 @@ def test_run_status_endpoint_is_lightweight(client):
     RUNS.pop(pid, None)
 
 
+def test_run_stream_returns_204_when_idle_and_404_when_missing(client):
+    assert client.get("/api/projects/nope/run/stream").status_code == 404
+    pid = make_project(client)
+    assert client.get(f"/api/projects/{pid}/run/stream").status_code == 204
+
+
+def test_run_stream_replays_buffered_frames_and_tails_to_completion(client):
+    pid = make_project(client)
+    bus = EventBus()
+    bus.publish({"type": "RUN_STARTED", "threadId": pid, "runId": "r1"})
+    bus.publish({"type": "TEXT_MESSAGE_START", "messageId": "m1"})
+    bus.publish({"type": "TEXT_MESSAGE_CONTENT", "messageId": "m1", "delta": "正在"})
+    bus.publish({"type": "TEXT_MESSAGE_CONTENT", "messageId": "m1", "delta": "构建"})
+    bus.publish({"type": "RUN_FINISHED", "threadId": pid, "runId": "r1", "result": {}})
+    bus.finished.set()
+    RUNS[pid] = RunState(project_id=pid, turn_id="r1", task=None, bus=bus)
+    try:
+        r = client.get(f"/api/projects/{pid}/run/stream")
+        assert r.status_code == 200
+        frames = parse_frames(r.text)
+        assert frames[0]["type"] == "RUN_STARTED"
+        assert frames[-1]["type"] == "RUN_FINISHED"
+        contents = [f["delta"] for f in frames if f["type"] == "TEXT_MESSAGE_CONTENT"]
+        assert contents == ["正在构建"]
+    finally:
+        RUNS.pop(pid, None)
+
+
+async def test_incremental_files_snapshot_emitted_after_write_completes(tmp_path, monkeypatch):
+    monkeypatch.setenv("ATOMS_DATA_DIR", str(tmp_path / "data"))
+    get_settings.cache_clear()
+    db.init()
+    pid = db.new_project_id()
+    ws = get_settings().workspace_of(pid)
+    ws.mkdir(parents=True, exist_ok=True)
+    conn = db.get_conn()
+    conn.execute(
+        "INSERT INTO projects(id, name, mode, created_at, updated_at) VALUES (?,?,?,?,?)",
+        (pid, "实时文件", "engineer", db.now_iso(), db.now_iso()),
+    )
+    conn.commit()
+    conn.close()
+
+    async def write_two_files(*, prompt: str, options):
+        yield AssistantMessage(content=[ToolUseBlock("t1", "Write", {"file_path": "index.html", "content": "<h1>hi</h1>"})])
+        (ws / "index.html").write_text("<h1>hi</h1>", encoding="utf-8")
+        yield UserMessage(content=[ToolResultBlock("t1", "ok")])
+        yield AssistantMessage(content=[ToolUseBlock("t2", "Write", {"file_path": "style.css", "content": "body{}"})])
+        (ws / "style.css").write_text("body{}", encoding="utf-8")
+        yield UserMessage(content=[ToolResultBlock("t2", "ok")])
+        yield ResultMessage(result="done", usage={})
+
+    monkeypatch.setattr(runner, "QUERY_FN", write_two_files)
+    bus = EventBus()
+    from app.schemas import ChatRequest
+
+    await runner.run_turn(pid, "t", ChatRequest(message="hi"), bus)
+    snapshots = [
+        f["value"]["files"]
+        for f in bus.buffer
+        if f.get("type") == "CUSTOM" and f.get("name") == "files.changed" and "files" in (f.get("value") or {})
+    ]
+    assert snapshots == [["index.html"], ["index.html", "style.css"]]
+    get_settings.cache_clear()
+
+
 # ---- 隐私：日志对公网可见，不得出现服务器本机绝对路径 ----
 
 async def test_frames_never_leak_absolute_workspace_path(tmp_path, monkeypatch):

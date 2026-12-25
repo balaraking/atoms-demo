@@ -3,13 +3,17 @@ import { computed, nextTick, onMounted, ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
 
 import { ApiError, getHealth, listModels, listProjects, setProjectFavorite } from "../api";
+import agentAvatarsImg from "../assets/agent-avatars.png";
 import ApiConfigModal from "../components/ApiConfigModal.vue";
+import DiscoverDetailView from "../components/DiscoverDetailView.vue";
+import GamesHomeView from "../components/GamesHomeView.vue";
 import ProjectGrid from "../components/ProjectGrid.vue";
 import ProjectsView from "../components/ProjectsView.vue";
 import PromptComposer from "../components/PromptComposer.vue";
 import ScheduledTasksView from "../components/ScheduledTasksView.vue";
 import Sidebar, { type SidebarNavKey } from "../components/Sidebar.vue";
 import SlidesHomeView from "../components/SlidesHomeView.vue";
+import { DISCOVER_ITEMS, findDiscoverItem, type DiscoverItem } from "../data/discover";
 import { SHOWCASE_TEMPLATES, type ShowcaseTemplate } from "../data/templates";
 import type { GatewayStatus, Project } from "../types";
 
@@ -34,13 +38,17 @@ const showcaseEl = ref<HTMLElement | null>(null);
 const mainScrollEl = ref<HTMLElement | null>(null);
 
 const isSlidesPage = computed(() => route.name === "slides-home");
+const isGamesPage = computed(() => route.name === "games-home");
+const activeDiscoverItem = computed<DiscoverItem | null>(() =>
+  route.name === "discover-detail" ? findDiscoverItem(String(route.params.id || "")) : null,
+);
 
 const visibleProjects = computed(() =>
   showAll.value ? projects.value : projects.value.slice(0, 6),
 );
 
 const visibleTemplates = computed(() =>
-  showAll.value ? SHOWCASE_TEMPLATES : SHOWCASE_TEMPLATES.slice(0, 3),
+  showAll.value ? SHOWCASE_TEMPLATES : SHOWCASE_TEMPLATES.slice(0, 6),
 );
 
 async function refresh() {
@@ -109,9 +117,37 @@ function exitSlidesPage() {
   });
 }
 
+function openGamesPage() {
+  activeNav.value = "home";
+  router.push({ name: "games-home" });
+  mainScrollEl.value?.scrollTo({ top: 0 });
+}
+
+function exitGamesPage() {
+  activeNav.value = "home";
+  router.push({ name: "home" });
+  nextTick(() => {
+    mainScrollEl.value?.scrollTo({ top: 0 });
+    composerRef.value?.focusInput();
+  });
+}
+
+function openDiscoverDetail(item: DiscoverItem) {
+  activeNav.value = "home";
+  router.push({ name: "discover-detail", params: { id: item.id } });
+  mainScrollEl.value?.scrollTo({ top: 0 });
+}
+
+function exitDiscoverDetail() {
+  activeNav.value = "home";
+  showcaseTab.value = "discover";
+  router.push({ name: "home" });
+  mainScrollEl.value?.scrollTo({ top: 0 });
+}
+
 function handleNavigate(key: SidebarNavKey) {
   activeNav.value = key;
-  if (isSlidesPage.value) {
+  if (isSlidesPage.value || isGamesPage.value || activeDiscoverItem.value) {
     router.push({ name: "home" });
   }
   if (key === "projects" || key === "schedules") {
@@ -133,20 +169,16 @@ function handleNavigate(key: SidebarNavKey) {
 }
 
 function useTemplate(tpl: ShowcaseTemplate) {
-  composerRef.value?.setPromptText(tpl.prompt, tpl.mode);
+  composerRef.value?.applyTemplate(tpl);
   mainScrollEl.value?.scrollTo({ top: 0, behavior: "smooth" });
 }
 
-function templateAccentBg(accent: ShowcaseTemplate["accent"]): string {
-  const map: Record<ShowcaseTemplate["accent"], string> = {
-    blue: "bg-[#F3F6FD]",
-    emerald: "bg-[#F2FAF6]",
-    amber: "bg-[#FDF8F0]",
-    violet: "bg-[#F7F5FD]",
-    rose: "bg-[#FDF4F6]",
-    slate: "bg-[#F6F6F8]",
-  };
-  return map[accent];
+function handleViewAll() {
+  if (showcaseTab.value === "projects") {
+    handleNavigate("projects");
+    return;
+  }
+  showAll.value = !showAll.value;
 }
 
 onMounted(() => {
@@ -232,6 +264,23 @@ onMounted(() => {
         @exit-slides="exitSlidesPage"
       />
 
+      <!-- Dedicated Light-Themed Games Landing View with Playable Breakout (/games) -->
+      <GamesHomeView
+        v-else-if="isGamesPage"
+        :models="models"
+        @created="refresh"
+        @exit-games="exitGamesPage"
+      />
+
+      <!-- Discover Detail & Clone View (/discover/:id) -->
+      <DiscoverDetailView
+        v-else-if="activeDiscoverItem"
+        :item="activeDiscoverItem"
+        :models="models"
+        @back="exitDiscoverDetail"
+        @cloned="refresh"
+      />
+
       <!-- Dedicated Historical Projects View -->
       <ProjectsView
         v-else-if="activeNav === 'projects'"
@@ -254,17 +303,14 @@ onMounted(() => {
       <template v-else>
         <!-- Centered Hero Section -->
         <section class="w-full max-w-[1060px] mx-auto px-4 sm:px-8 pt-10 sm:pt-20 pb-10 flex flex-col items-center">
-          <!-- Minimalist Atoms Geometric Centerpiece Motif -->
-          <div class="mb-5 flex items-center justify-center" aria-hidden="true">
-            <svg class="w-[152px] h-[54px]" viewBox="0 0 152 54" fill="none">
-              <rect x="49" y="10" width="54" height="34" rx="10" fill="#FFFFFF" stroke="#E4E4E7" stroke-width="1.4" />
-              <circle cx="66" cy="27" r="6.5" fill="#171717" />
-              <circle cx="80.5" cy="22" r="3.2" fill="#2563EB" />
-              <circle cx="84.5" cy="31.5" r="4.2" fill="#E4E4E7" />
-              <path d="M22 27h19M111 27h19" stroke="#E4E4E7" stroke-width="1.4" stroke-linecap="round" stroke-dasharray="3 4" />
-              <rect x="10" y="21" width="12" height="12" rx="4" fill="#FFFFFF" stroke="#E4E4E7" stroke-width="1.3" />
-              <rect x="130" y="21" width="12" height="12" rx="4" fill="#FFFFFF" stroke="#E4E4E7" stroke-width="1.3" />
-            </svg>
+          <!-- Agent Team Avatars Row -->
+          <div class="mb-5 flex items-center justify-center">
+            <img
+              :src="agentAvatarsImg"
+              alt="Atoms 智能体团队头像"
+              class="h-[46px] sm:h-[58px] w-auto max-w-full object-contain select-none pointer-events-none"
+              draggable="false"
+            />
           </div>
 
           <!-- Reference Headline -->
@@ -281,6 +327,7 @@ onMounted(() => {
             :models="models"
             @created="refresh"
             @open-slides="openSlidesPage"
+            @open-games="openGamesPage"
           />
         </section>
 
@@ -340,6 +387,7 @@ onMounted(() => {
 
             <div class="flex items-center gap-3">
               <button
+                v-if="showcaseTab === 'projects'"
                 type="button"
                 class="text-[13px] text-[#71717A] hover:text-[#171717] transition whitespace-nowrap"
                 @click="refresh"
@@ -349,9 +397,9 @@ onMounted(() => {
               <button
                 type="button"
                 class="inline-flex items-center gap-1 text-[13px] font-medium text-[#27272A] hover:text-[#171717] transition whitespace-nowrap"
-                @click="showAll = !showAll"
+                @click="handleViewAll"
               >
-                <span>{{ showAll ? "收起" : "查看全部" }}</span>
+                <span>查看全部</span>
                 <svg class="w-3.5 h-3.5 text-[#71717A]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                   <path stroke-linecap="round" stroke-linejoin="round" d="M9 6l6 6-6 6" />
                 </svg>
@@ -359,102 +407,91 @@ onMounted(() => {
             </div>
           </div>
 
-          <!-- Discover Tab: Existing projects (if any) + starter inspiration cards -->
-          <div v-if="showcaseTab === 'discover'" class="space-y-6">
-            <div v-if="!loading && projects.length > 0">
-              <ProjectGrid :projects="visibleProjects" />
-            </div>
-
-            <div>
-              <div v-if="projects.length > 0" class="text-[13px] font-medium text-[#71717A] mb-3">精选模板灵感</div>
-              <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-                <button
-                  v-for="tpl in visibleTemplates"
-                  :key="tpl.id"
-                  type="button"
-                  class="group text-left rounded-2xl border border-[#ECECEF] bg-white hover:border-[#CFCFD8] hover:shadow-[0_6px_24px_rgba(0,0,0,0.04)] transition overflow-hidden flex flex-col"
-                  @click="useTemplate(tpl)"
-                >
-                  <div
-                    class="h-[116px] w-full border-b border-[#F1F1F4] px-4 pt-3.5 pb-3 flex flex-col justify-between"
-                    :class="templateAccentBg(tpl.accent)"
-                  >
-                    <div class="flex items-center justify-between">
-                      <span class="text-[11px] font-medium text-[#52525B]">{{ tpl.category }}</span>
-                      <span class="text-[11px] text-[#8E8E93]">{{ tpl.mode === "team" ? "Team" : "Engineer" }}</span>
-                    </div>
-                    <div class="rounded-lg bg-white/95 border border-[#EBEBEF] p-2.5 shadow-[0_1px_2px_rgba(0,0,0,0.02)]">
-                      <div class="h-2 w-1/2 rounded bg-[#E4E4E7]"></div>
-                      <div class="mt-2 h-2 w-4/5 rounded bg-[#F1F1F4]"></div>
-                      <div class="mt-1.5 h-2 w-3/5 rounded bg-[#F1F1F4]"></div>
-                    </div>
-                  </div>
-                  <div class="p-4 flex-1 flex flex-col justify-between gap-2">
-                    <div>
-                      <div class="text-[14px] font-semibold text-[#171717] group-hover:text-[#2563EB] transition">
-                        {{ tpl.title }}
-                      </div>
-                      <p class="mt-1 text-[12px] leading-relaxed text-[#71717A] line-clamp-2">
-                        {{ tpl.description }}
-                      </p>
-                    </div>
-                    <div class="text-[12px] font-medium text-[#27272A] group-hover:text-[#171717] pt-1">
-                      填入提示词 →
-                    </div>
-                  </div>
-                </button>
+          <!-- Discover Tab: 2 curated items authored by atoms, click to open detail & clone -->
+          <div v-if="showcaseTab === 'discover'" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
+            <button
+              v-for="item in DISCOVER_ITEMS"
+              :key="item.id"
+              type="button"
+              class="group text-left rounded-[16px] border border-[#EAEAEE] bg-white hover:border-[#CFCFD8] shadow-[0_1px_2px_rgba(0,0,0,0.02)] hover:shadow-[0_8px_24px_rgba(0,0,0,0.05)] transition overflow-hidden flex flex-col cursor-pointer"
+              @click="openDiscoverDetail(item)"
+            >
+              <div class="aspect-[16/10] w-full bg-[#F5F4F0] border-b border-[#F1F1F4] overflow-hidden">
+                <img
+                  :src="item.coverImage"
+                  :alt="item.title"
+                  class="w-full h-full object-cover group-hover:scale-[1.02] transition duration-300"
+                />
               </div>
-            </div>
+              <div class="px-4 py-3.5 flex items-center gap-3">
+                <span
+                  class="w-9 h-9 rounded-full bg-[#3B82F6] text-white text-[15px] font-semibold flex items-center justify-center shrink-0"
+                  aria-hidden="true"
+                >
+                  {{ item.authorInitial }}
+                </span>
+                <div class="min-w-0 flex-1">
+                  <div class="text-[14.5px] font-semibold text-[#171717] truncate group-hover:text-[#2563EB] transition">
+                    {{ item.title }}
+                  </div>
+                  <div class="mt-0.5 flex items-center gap-1.5 text-[12.5px] text-[#71717A]">
+                    <span>{{ item.author }}</span>
+                    <span aria-hidden="true">·</span>
+                    <span class="inline-flex items-center gap-1 tabular-nums">
+                      <svg class="w-3.5 h-3.5 text-[#8E8E93]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M2 12s3.8-6.5 10-6.5S22 12 22 12s-3.8 6.5-10 6.5S2 12 2 12z" />
+                        <circle cx="12" cy="12" r="2.6" />
+                      </svg>
+                      <span>{{ item.views }}</span>
+                    </span>
+                  </div>
+                </div>
+              </div>
+            </button>
           </div>
 
-          <!-- Projects Tab -->
+          <!-- Projects Tab: User's generated projects with live first-screen artifact thumbnails -->
           <div v-else-if="showcaseTab === 'projects'">
-            <div v-if="loading" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-              <div v-for="i in 3" :key="i" class="h-[194px] rounded-2xl border border-[#ECECEF] bg-[#FAFAFA] animate-pulse"></div>
+            <div v-if="loading" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
+              <div v-for="i in 3" :key="i" class="rounded-[16px] border border-[#EAEAEE] bg-white overflow-hidden animate-pulse">
+                <div class="aspect-[16/10] bg-[#F4F4F5]"></div>
+                <div class="px-4 py-3.5 space-y-2">
+                  <div class="h-4 w-2/3 rounded bg-[#ECECEF]"></div>
+                  <div class="h-3 w-1/3 rounded bg-[#F4F4F5]"></div>
+                </div>
+              </div>
             </div>
             <div v-else>
               <p v-if="error" class="mb-3 text-[12px] text-[#71717A]">
                 {{ error }}（当前为纯前端预览模式）
               </p>
-              <ProjectGrid :projects="visibleProjects" />
+              <ProjectGrid :projects="visibleProjects" @toggle-favorite="handleToggleFavorite" />
             </div>
           </div>
 
-          <!-- Templates Tab -->
-          <div v-else class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+          <!-- Templates Tab: Visual website templates, click attaches image + prompt into composer -->
+          <div v-else class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
             <button
-              v-for="tpl in SHOWCASE_TEMPLATES"
+              v-for="tpl in visibleTemplates"
               :key="tpl.id"
               type="button"
-              class="group text-left rounded-2xl border border-[#ECECEF] bg-white hover:border-[#CFCFD8] hover:shadow-[0_6px_24px_rgba(0,0,0,0.04)] transition overflow-hidden flex flex-col"
+              class="group text-left rounded-[16px] border border-[#EAEAEE] bg-white hover:border-[#CFCFD8] shadow-[0_1px_2px_rgba(0,0,0,0.02)] hover:shadow-[0_8px_24px_rgba(0,0,0,0.05)] transition overflow-hidden flex flex-col cursor-pointer"
               @click="useTemplate(tpl)"
             >
-              <div
-                class="h-[116px] w-full border-b border-[#F1F1F4] px-4 pt-3.5 pb-3 flex flex-col justify-between"
-                :class="templateAccentBg(tpl.accent)"
-              >
-                <div class="flex items-center justify-between">
-                  <span class="text-[11px] font-medium text-[#52525B]">{{ tpl.category }}</span>
-                  <span class="text-[11px] text-[#8E8E93]">{{ tpl.mode === "team" ? "Team" : "Engineer" }}</span>
-                </div>
-                <div class="rounded-lg bg-white/95 border border-[#EBEBEF] p-2.5 shadow-[0_1px_2px_rgba(0,0,0,0.02)]">
-                  <div class="h-2 w-1/2 rounded bg-[#E4E4E7]"></div>
-                  <div class="mt-2 h-2 w-4/5 rounded bg-[#F1F1F4]"></div>
-                  <div class="mt-1.5 h-2 w-3/5 rounded bg-[#F1F1F4]"></div>
-                </div>
+              <div class="aspect-[16/10] w-full bg-[#F5F5F7] border-b border-[#F1F1F4] overflow-hidden">
+                <img
+                  :src="tpl.image"
+                  :alt="tpl.title"
+                  class="w-full h-full object-cover group-hover:scale-[1.02] transition duration-300"
+                />
               </div>
-              <div class="p-4 flex-1 flex flex-col justify-between gap-2">
-                <div>
-                  <div class="text-[14px] font-semibold text-[#171717] group-hover:text-[#2563EB] transition">
-                    {{ tpl.title }}
-                  </div>
-                  <p class="mt-1 text-[12px] leading-relaxed text-[#71717A] line-clamp-2">
-                    {{ tpl.description }}
-                  </p>
+              <div class="px-4 py-3.5 flex items-center justify-between gap-2">
+                <div class="text-[14.5px] font-semibold text-[#171717] truncate group-hover:text-[#2563EB] transition">
+                  {{ tpl.title }}
                 </div>
-                <div class="text-[12px] font-medium text-[#27272A] group-hover:text-[#171717] pt-1">
-                  填入提示词 →
-                </div>
+                <span class="text-[12px] text-[#8E8E93] opacity-0 group-hover:opacity-100 transition shrink-0">
+                  使用模板 →
+                </span>
               </div>
             </button>
           </div>

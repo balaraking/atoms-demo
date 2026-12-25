@@ -183,6 +183,12 @@ function fmtDuration(ms: number | null): string {
               <path stroke-linecap="round" stroke-linejoin="round" d="M8 9l-4 3 4 3M16 9l4 3-4 3M13.5 6l-3 12" />
             </svg>
             <span v-if="tab === 'editor'">代码</span>
+            <span
+              v-if="(detail?.files.length ?? 0) > 0"
+              class="text-[11px] tabular-nums text-[#71717A]"
+            >
+              {{ detail?.files.length }}
+            </span>
           </button>
 
           <button

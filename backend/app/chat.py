@@ -14,7 +14,7 @@ import json
 from uuid import uuid4
 
 from fastapi import APIRouter, HTTPException
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 
 from . import db, gateway, runs
 from .agent.runner import EventBus, run_turn
@@ -42,6 +42,27 @@ def _sse_single(frame: dict) -> StreamingResponse:
         yield f"data: {json.dumps(frame, ensure_ascii=False)}\n\n"
 
     return StreamingResponse(gen(), media_type="text/event-stream", headers=_SSE_HEADERS)
+
+
+def _sse_from_bus(bus: EventBus, *, compact_replay: bool = False) -> StreamingResponse:
+    async def stream():
+        q = bus.subscribe(compact_replay=compact_replay)
+        try:
+            while True:
+                try:
+                    frame = await asyncio.wait_for(q.get(), timeout=HEARTBEAT_SECONDS)
+                except asyncio.TimeoutError:
+                    if bus.finished.is_set() and q.empty():
+                        break
+                    yield ": ping\n\n"
+                    continue
+                yield f"data: {json.dumps(frame, ensure_ascii=False)}\n\n"
+                if frame.get("type") in ("RUN_FINISHED", "RUN_ERROR"):
+                    break
+        finally:
+            bus.unsubscribe(q)
+
+    return StreamingResponse(stream(), media_type="text/event-stream", headers=_SSE_HEADERS)
 
 
 def _require_project(pid: str) -> None:
@@ -122,22 +143,20 @@ async def chat(pid: str, req: ChatRequest):
     )
     runs.RUNS[pid] = runs.RunState(project_id=pid, turn_id=turn_id, task=task, bus=bus)
 
-    async def stream():
-        q = bus.subscribe()
-        try:
-            while True:
-                try:
-                    frame = await asyncio.wait_for(q.get(), timeout=HEARTBEAT_SECONDS)
-                except asyncio.TimeoutError:
-                    yield ": ping\n\n"
-                    continue
-                yield f"data: {json.dumps(frame, ensure_ascii=False)}\n\n"
-                if frame.get("type") in ("RUN_FINISHED", "RUN_ERROR"):
-                    break
-        finally:
-            bus.unsubscribe(q)
+    return _sse_from_bus(bus)
 
-    return StreamingResponse(stream(), media_type="text/event-stream", headers=_SSE_HEADERS)
+
+@router.get("/{pid}/run/stream")
+async def stream_active_run(pid: str):
+    """重连进行中的 turn：重放本轮已缓冲帧，并继续实时推送后续事件。
+
+    若任务已结束（204），前端应立即拉取项目详情以展示已落库的最终记录。
+    """
+    _require_project(pid)
+    state = runs.RUNS.get(pid)
+    if state is None or state.bus is None:
+        return Response(status_code=204)
+    return _sse_from_bus(state.bus, compact_replay=True)
 
 
 async def stop_run(pid: str) -> bool:

@@ -2,9 +2,11 @@
 import { computed, ref, watch } from "vue";
 
 import { ApiError, readProjectFile, writeProjectFile } from "../api";
+import { normalizeWorkspacePath, useAguiStore } from "../stores/agui";
 
 const props = defineProps<{ pid: string; files: string[]; disabled: boolean }>();
 const emit = defineEmits<{ saved: [] }>();
+const agui = useAguiStore();
 
 const selected = ref("");
 const openTabs = ref<string[]>([]);
@@ -137,6 +139,19 @@ watch(
     }
   },
   { immediate: true },
+);
+
+watch(
+  () => agui.filesRevision,
+  () => {
+    if (!selected.value || dirty.value) return;
+    const changed = agui.filesChanged
+      .map((p) => normalizeWorkspacePath(p))
+      .filter((p): p is string => Boolean(p));
+    if (changed.includes(selected.value) || (!content.value && props.files.includes(selected.value))) {
+      void open(selected.value);
+    }
+  },
 );
 </script>
 

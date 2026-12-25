@@ -49,6 +49,34 @@ export function didTurnStart(frames: AguiFrame[]): boolean {
   return frames.some((f) => f && f.type === "RUN_STARTED");
 }
 
+/** 归一化工作区相对路径（剥离 ./ 前缀，过滤隐藏文件与越界路径） */
+export function normalizeWorkspacePath(raw: string): string | null {
+  if (typeof raw !== "string") return null;
+  let p = raw.trim().replace(/\\/g, "/");
+  while (p.startsWith("./")) p = p.slice(2);
+  p = p.replace(/^\/+/, "");
+  if (!p) return null;
+  const parts = p.split("/").filter(Boolean);
+  if (parts.length === 0) return null;
+  if (parts.some((seg) => seg === ".." || seg.startsWith("."))) return null;
+  return parts.join("/");
+}
+
+/** 将实时增量变更或服务端完整文件快照合并为有序工作区文件清单 */
+export function mergeWorkspaceFiles(
+  existing: readonly string[],
+  changed: readonly string[],
+  snapshot?: readonly string[] | null,
+): string[] {
+  const source = Array.isArray(snapshot) ? snapshot : [...existing, ...changed];
+  const unique = new Set<string>();
+  for (const item of source) {
+    const norm = normalizeWorkspacePath(item);
+    if (norm) unique.add(norm);
+  }
+  return [...unique].sort();
+}
+
 export interface TerminalEvent {
   key: number;
   kind: "tool" | "tool_result" | "stage" | "cage" | "run" | "stat" | "error";
@@ -155,6 +183,10 @@ export const useAguiStore = defineStore("agui", {
     reasoningText: "",
     reasoningActive: false,
     filesChanged: [] as string[],
+    /** 服务端在写文件完成后下发的权威工作区文件快照（null 表示尚未下发） */
+    workspaceFiles: null as string[] | null,
+    /** 每次收到 files.changed 时自增，供编辑器与预览实时感知 */
+    filesRevision: 0,
     runActive: false,
     errors: [] as PreviewError[],
     collectErrors: false, // run.active 期间静音（生成中途模块 404 是常态）
@@ -180,6 +212,8 @@ export const useAguiStore = defineStore("agui", {
       this.reasoningText = "";
       this.reasoningActive = false;
       this.filesChanged = [];
+      this.workspaceFiles = null;
+      this.filesRevision = 0;
       this.runActive = false;
       this.errors = [];
       this.collectErrors = false;
@@ -502,10 +536,32 @@ export const useAguiStore = defineStore("agui", {
         default: {
           if (frame.type === "CUSTOM") {
             if (frame.name === "files.changed") {
-              const changed: string[] = frame.value?.changed || [];
+              const changed: string[] = Array.isArray(frame.value?.changed) ? frame.value.changed : [];
+              const snapshot: string[] | null = Array.isArray(frame.value?.files)
+                ? frame.value.files
+                : null;
               this.filesChanged = changed;
-              // 与 Write/Edit 卡片重复：只进运行日志，不进对话时间线
-              term({ inTimeline: false, kind: "tool", label: "📝 文件更新", detail: changed.join(", "), tone: "muted" });
+              const nextFiles = mergeWorkspaceFiles(this.workspaceFiles ?? [], changed, snapshot);
+              if (snapshot !== null || nextFiles.length > 0) {
+                this.workspaceFiles = nextFiles;
+              }
+              this.filesRevision += 1;
+              // 避免同一次 Write 的 tool.started 与 tool.completed 在终端打两条重复日志
+              const normalizedChanged = changed
+                .map((p) => normalizeWorkspacePath(p) ?? p)
+                .filter(Boolean);
+              const detailText = normalizedChanged.join(", ");
+              const recentFileEv = this.terminalEvents
+                .slice(-2)
+                .reverse()
+                .find((e) => e.label === "📝 文件更新");
+              const isDup =
+                snapshot !== null &&
+                recentFileEv !== undefined &&
+                recentFileEv.detail === detailText;
+              if (!isDup && detailText) {
+                term({ inTimeline: false, kind: "tool", label: "📝 文件更新", detail: detailText, tone: "muted" });
+              }
             } else if (frame.name === "cage.denied") {
               term({
                 kind: "cage",

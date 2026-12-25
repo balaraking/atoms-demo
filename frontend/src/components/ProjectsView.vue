@@ -5,6 +5,7 @@ import { useRouter } from "vue-router";
 import { projectPath } from "../projectPath";
 import { filterProjects, formatProjectDate, type ProjectFilter } from "../projectsMeta";
 import type { Project } from "../types";
+import ProjectThumbnail from "./ProjectThumbnail.vue";
 
 const props = defineProps<{
   projects: Project[];
@@ -199,40 +200,28 @@ onBeforeUnmount(() => {
         class="group relative rounded-[18px] bg-white border border-[#E6E6EA] hover:border-[#CFCFD8] shadow-[0_1px_3px_rgba(0,0,0,0.02)] hover:shadow-[0_8px_24px_rgba(0,0,0,0.05)] transition flex flex-col cursor-pointer"
         @click="openProject(p)"
       >
-        <!-- 16:10 Project Thumbnail Surface -->
-        <div
-          class="aspect-[16/10] w-full rounded-t-[17px] bg-[#F2F2F5] relative flex items-center justify-center overflow-hidden"
-        >
-          <!-- Subtle Atoms Emblem Placeholder -->
-          <div
-            class="w-14 h-14 rounded-full bg-[#E5E5EA] group-hover:scale-[1.03] transition flex items-center justify-center"
-            aria-hidden="true"
-          >
-            <svg class="w-9 h-9 text-[#FAFAFC]" viewBox="0 0 24 24" fill="currentColor">
-              <circle cx="9.2" cy="9.2" r="3.4" />
-              <circle cx="15.4" cy="14.8" r="2.5" />
-              <circle cx="15.8" cy="8.4" r="1.6" />
-            </svg>
-          </div>
+        <!-- 16:10 Project Thumbnail Surface (real first-screen preview or Atoms emblem) -->
+        <div class="rounded-t-[17px] overflow-hidden">
+          <ProjectThumbnail :project="p">
+            <!-- Mode Label for Slides -->
+            <span
+              v-if="p.mode === 'slides'"
+              class="absolute top-3 left-3 z-10 px-2 py-0.5 rounded-md bg-white/85 backdrop-blur-xs text-[11px] font-medium text-[#52525B]"
+            >
+              幻灯片
+            </span>
 
-          <!-- Mode Label for Slides -->
-          <span
-            v-if="p.mode === 'slides'"
-            class="absolute top-3 left-3 text-[11px] font-medium text-[#52525B]"
-          >
-            幻灯片
-          </span>
-
-          <!-- Favorite Indicator -->
-          <span
-            v-if="isFavorite(p)"
-            title="已收藏"
-            class="absolute top-3 right-3 h-7 w-7 rounded-full bg-white/90 border border-[#ECECEF] flex items-center justify-center text-[#D97706] shadow-[0_1px_2px_rgba(0,0,0,0.04)]"
-          >
-            <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-              <path d="M12 2.75l2.92 5.92 6.53.95-4.72 4.6 1.11 6.5L12 17.65l-5.84 3.07 1.11-6.5-4.72-4.6 6.53-.95L12 2.75z" />
-            </svg>
-          </span>
+            <!-- Favorite Indicator -->
+            <span
+              v-if="isFavorite(p)"
+              title="已收藏"
+              class="absolute top-3 right-3 z-10 h-7 w-7 rounded-full bg-white/92 border border-[#ECECEF] flex items-center justify-center text-[#D97706] shadow-[0_1px_2px_rgba(0,0,0,0.04)]"
+            >
+              <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <path d="M12 2.75l2.92 5.92 6.53.95-4.72 4.6 1.11 6.5L12 17.65l-5.84 3.07 1.11-6.5-4.72-4.6 6.53-.95L12 2.75z" />
+              </svg>
+            </span>
+          </ProjectThumbnail>
         </div>
 
         <!-- Card Footer -->

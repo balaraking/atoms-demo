@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
 
-import { useAguiStore } from "./agui";
+import { mergeWorkspaceFiles, normalizeWorkspacePath, useAguiStore } from "./agui";
 
 const T0 = 1760000000000;
 
@@ -284,3 +284,64 @@ describe("activity timeline", () => {
     expect(s.reasonings).toEqual([]);
   });
 });
+
+// ============ 实时文件列表同步（边创建边展示）============
+
+describe("live workspace files sync", () => {
+  it("normalizeWorkspacePath 规范化相对路径并过滤隐藏/越权路径", () => {
+    expect(normalizeWorkspacePath("./index.html")).toBe("index.html");
+    expect(normalizeWorkspacePath("src\\game\\snake.ts")).toBe("src/game/snake.ts");
+    expect(normalizeWorkspacePath(" /src//app.js ")).toBe("src/app.js");
+    expect(normalizeWorkspacePath(".atoms-meta.json")).toBeNull();
+    expect(normalizeWorkspacePath("src/.hidden.ts")).toBeNull();
+    expect(normalizeWorkspacePath("../etc/passwd")).toBeNull();
+    expect(normalizeWorkspacePath("")).toBeNull();
+  });
+
+  it("mergeWorkspaceFiles 增量合并并去重排序；存在服务端快照时以快照为准", () => {
+    expect(mergeWorkspaceFiles(["style.css"], ["./index.html", "style.css", "src/main.js"])).toEqual([
+      "index.html",
+      "src/main.js",
+      "style.css",
+    ]);
+    expect(
+      mergeWorkspaceFiles(["old.js", "index.html"], ["app.js"], ["./index.html", "app.js"]),
+    ).toEqual(["app.js", "index.html"]);
+  });
+
+  it("CUSTOM files.changed 增量更新 workspaceFiles 与 filesRevision，且对连续相同文件日志去重", () => {
+    const s = useAguiStore();
+    s.dispatch(frame("RUN_STARTED"));
+    // Write 开始时先发 changed（尚无快照）
+    s.dispatch(frame("CUSTOM", { name: "files.changed", value: { changed: ["./index.html"] } }));
+    expect(s.workspaceFiles).toEqual(["index.html"]);
+    expect(s.filesRevision).toBe(1);
+
+    // Write 完成后再发带完整磁盘快照的同文件事件：更新快照与 revision，但终端不重复刷同一行
+    s.dispatch(
+      frame("CUSTOM", {
+        name: "files.changed",
+        value: { changed: ["index.html"], files: ["index.html"] },
+      }),
+    );
+    expect(s.workspaceFiles).toEqual(["index.html"]);
+    expect(s.filesRevision).toBe(2);
+    const fileLogs = s.terminalEvents.filter((e) => e.label === "📝 文件更新");
+    expect(fileLogs).toHaveLength(1);
+
+    // 第二个文件创建后，workspaceFiles 立即包含两个文件
+    s.dispatch(
+      frame("CUSTOM", {
+        name: "files.changed",
+        value: { changed: ["style.css"], files: ["index.html", "style.css"] },
+      }),
+    );
+    expect(s.workspaceFiles).toEqual(["index.html", "style.css"]);
+    expect(s.filesRevision).toBe(3);
+
+    s.reset();
+    expect(s.workspaceFiles).toBeNull();
+    expect(s.filesRevision).toBe(0);
+  });
+});
+

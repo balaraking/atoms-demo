@@ -55,9 +55,10 @@ class EventBus:
         self._subscribers: list[asyncio.Queue] = []
         self.finished = asyncio.Event()
 
-    def subscribe(self) -> asyncio.Queue:
+    def subscribe(self, *, compact_replay: bool = False) -> asyncio.Queue:
         q: asyncio.Queue = asyncio.Queue()
-        for frame in self.buffer:  # 晚订阅者重放全部历史
+        replay = compact_frames(self.buffer) if compact_replay else self.buffer
+        for frame in replay:  # 晚订阅者重放全部历史
             q.put_nowait(frame)
         self._subscribers.append(q)
         return q
@@ -176,24 +177,46 @@ def _to_dict(value: Any) -> dict:
         return {}
 
 
-def _extra_semantics(etype: str, payload: dict, agent_tools: dict[str, str]):
+def _extra_semantics(
+    etype: str,
+    payload: dict,
+    agent_tools: dict[str, str],
+    write_tools: dict[str, str] | None = None,
+    list_files: Callable[[], list[str]] | None = None,
+    last_files: list[str] | None = None,
+):
     """主语义事件之外派生的事件（files.changed / stage）。"""
     if etype == "tool.started":
         name = payload.get("tool_name")
         tool_input = payload.get("tool_input") or {}
+        tid = str(payload.get("tool_use_id") or "")
         if name in _WRITE_TOOLS:
             fp = tool_input.get("file_path") or tool_input.get("path")
             if isinstance(fp, str) and fp:
+                if write_tools is not None and tid:
+                    write_tools[tid] = fp
                 yield ("files.changed", {"changed": [fp]})
+        elif name == "Bash" and write_tools is not None and tid:
+            write_tools[tid] = ""
         if name in _SUBAGENT_TOOLS:
             subagent = tool_input.get("subagent_type")
             if subagent:
-                agent_tools[str(payload.get("tool_use_id") or "")] = str(subagent)
+                agent_tools[tid] = str(subagent)
                 yield ("stage", {"agent": str(subagent), "stage": "start"})
     elif etype == "tool.completed":
         tid = str(payload.get("tool_use_id") or "")
-        if tid in agent_tools:
+        is_subagent = tid in agent_tools
+        if is_subagent:
             yield ("stage", {"agent": agent_tools[tid], "stage": "done"})
+        if list_files is not None and last_files is not None and not payload.get("is_error"):
+            written_fp = write_tools.pop(tid, None) if write_tools is not None else None
+            if written_fp is not None or is_subagent:
+                current_files = list_files()
+                added_or_changed = [f for f in current_files if f not in last_files]
+                changed = [written_fp] if written_fp else added_or_changed
+                if written_fp or current_files != last_files:
+                    last_files[:] = current_files
+                    yield ("files.changed", {"changed": changed or current_files, "files": current_files})
 
 
 async def run_turn(
@@ -224,10 +247,15 @@ async def run_turn(
 
     from ..files import list_workspace_files
 
-    async def _consume_once(prompt: str, options: Any) -> dict | None:
+    def _snapshot_files() -> list[str]:
+        return list_workspace_files(ws) if ws.is_dir() else []
+
+    async def _consume_once(prompt: str, options: Any, initial_files: list[str]) -> dict | None:
         """消费一轮 query()。返回错误 dict（已编码前拦截）或 None（成功/未出错）。"""
         nonlocal agen, final_text, usage, cost
         agent_tools: dict[str, str] = {}
+        write_tools: dict[str, str] = {}
+        tracked_files = list(initial_files)
         assembler = StreamAssembler()
         encoder = AguiEncoder(thread_id=project_id, run_id=turn_id)
         agen = q_fn(prompt=prompt, options=options)
@@ -244,7 +272,14 @@ async def run_turn(
             for etype, payload in assembler.process(message):
                 for frame in encoder.encode(etype, payload):
                     emit(frame)
-                for extra_type, extra_payload in _extra_semantics(etype, payload, agent_tools):
+                for extra_type, extra_payload in _extra_semantics(
+                    etype,
+                    payload,
+                    agent_tools,
+                    write_tools=write_tools,
+                    list_files=_snapshot_files,
+                    last_files=tracked_files,
+                ):
                     for frame in encoder.encode(extra_type, extra_payload):
                         emit(frame)
             if cls == "ResultMessage":
@@ -293,7 +328,7 @@ async def run_turn(
         )
 
         for attempt in (1, 2):
-            error = await _consume_once(prompt, options)
+            error = await _consume_once(prompt, options, files)
             if error is None:
                 break
             retryable = (

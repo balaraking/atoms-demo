@@ -10,6 +10,8 @@ export const router = createRouter({
   routes: [
     { path: "/", name: "home", component: Home },
     { path: "/slides", name: "slides-home", component: Home },
+    { path: "/games", name: "games-home", component: Home },
+    { path: "/discover/:id", name: "discover-detail", component: Home },
     { path: "/w/:pid", name: "workbench", component: Workbench, props: true },
     { path: "/s/:pid", name: "slides", component: SlidesWorkbench, props: true },
   ],

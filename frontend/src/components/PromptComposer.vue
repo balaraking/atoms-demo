@@ -4,7 +4,13 @@ import { useRouter } from "vue-router";
 
 import { ApiError, createProject } from "../api";
 import type { AgentProfile } from "../data/agents";
-import { STARTER_CHIPS, type StarterChip } from "../data/templates";
+import {
+  buildTemplateSubmissionMessage,
+  STARTER_CHIPS,
+  type ShowcaseTemplate,
+  type StarterChip,
+  type TemplateAttachment,
+} from "../data/templates";
 import { applyMention, filterMentionAgents, findActiveMention, type ActiveMention } from "../mentions";
 import { projectPath } from "../projectPath";
 import { VIDEO_NOTICE } from "../slides/home";
@@ -20,6 +26,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   created: [];
   openSlides: [];
+  openGames: [];
 }>();
 
 const router = useRouter();
@@ -28,6 +35,7 @@ const byok = useByokStore();
 
 const prompt = ref("");
 const projectName = ref("");
+const attachedTemplate = ref<TemplateAttachment | null>(null);
 const showNameRow = ref(false);
 const mode = ref<Mode>("engineer");
 const model = ref("");
@@ -137,9 +145,31 @@ function setPromptText(text: string, targetMode?: Mode) {
   textareaEl.value?.focus();
 }
 
+function applyTemplate(tpl: ShowcaseTemplate) {
+  attachedTemplate.value = {
+    id: tpl.id,
+    title: tpl.title,
+    image: tpl.image,
+  };
+  prompt.value = tpl.prompt;
+  mode.value = tpl.mode;
+  error.value = "";
+  nextTick(() => {
+    textareaEl.value?.focus();
+  });
+}
+
+function clearAttachedTemplate() {
+  attachedTemplate.value = null;
+}
+
 function applyChip(chip: StarterChip) {
   if (chip.icon === "slides") {
     emit("openSlides");
+    return;
+  }
+  if (chip.icon === "game") {
+    emit("openGames");
     return;
   }
   if (chip.icon === "video") {
@@ -178,12 +208,13 @@ async function submit() {
   error.value = "";
   try {
     const selectedModel = byok.configured && byok.config?.model ? byok.config.model : model.value || null;
+    const finalMessage = buildTemplateSubmissionMessage(message, attachedTemplate.value);
     const project = await createProject({
-      name: projectName.value.trim() || message.slice(0, 20),
+      name: projectName.value.trim() || attachedTemplate.value?.title || message.slice(0, 20),
       mode: mode.value,
       model: selectedModel,
     });
-    pending.set(project.id, message);
+    pending.set(project.id, finalMessage);
     emit("created");
     router.push(projectPath(project));
   } catch (e) {
@@ -195,6 +226,8 @@ async function submit() {
 
 defineExpose({
   setPromptText,
+  applyTemplate,
+  clearAttachedTemplate,
   focusInput: () => textareaEl.value?.focus(),
 });
 </script>
@@ -216,6 +249,35 @@ defineExpose({
       </div>
 
       <div class="px-5 pt-4 pb-2">
+        <!-- Attached Template Reference Image Preview (模板选中后的参考图) -->
+        <div
+          v-if="attachedTemplate"
+          class="mb-3 inline-flex items-center gap-3 max-w-full rounded-2xl border border-[#E6E6EA] bg-[#FAFAFB] p-2 pr-3"
+        >
+          <img
+            :src="attachedTemplate.image"
+            :alt="attachedTemplate.title"
+            class="w-[82px] h-[52px] rounded-xl object-cover border border-[#E4E4E7] shrink-0"
+          />
+          <div class="min-w-0">
+            <div class="text-[11px] font-medium text-[#71717A]">参考模板图片</div>
+            <div class="text-[13.5px] font-semibold text-[#171717] truncate max-w-[260px]">
+              {{ attachedTemplate.title }}
+            </div>
+          </div>
+          <button
+            type="button"
+            aria-label="移除参考模板图片"
+            title="移除参考图"
+            class="ml-1 h-6 w-6 rounded-full flex items-center justify-center text-[#71717A] hover:text-[#171717] hover:bg-[#ECECEF] transition shrink-0"
+            @click="clearAttachedTemplate"
+          >
+            <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M6 6l12 12M18 6L6 18" />
+            </svg>
+          </button>
+        </div>
+
         <textarea
           ref="textareaEl"
           v-model="prompt"

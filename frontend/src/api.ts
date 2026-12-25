@@ -69,6 +69,9 @@ export const restoreVersion = (pid: string, seq: number) =>
     { method: "POST" },
   );
 
+export const listProjectFiles = (pid: string) =>
+  api<{ files: string[] }>(`/api/projects/${pid}/files`);
+
 export const readProjectFile = (pid: string, path: string) =>
   api<{ path: string; content: string }>(
     `/api/projects/${pid}/files?path=${encodeURIComponent(path)}`,

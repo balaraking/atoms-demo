@@ -25,12 +25,14 @@ def _project_row(conn, pid: str):
 
 
 def _project_dict(row) -> dict:
+    ws = get_settings().workspace_of(row["id"])
     return {
         "id": row["id"],
         "name": row["name"],
         "mode": row["mode"],
         "model": row["model"],
         "favorited": bool(row["favorited"]),
+        "has_preview": (ws / "index.html").is_file(),
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
     }

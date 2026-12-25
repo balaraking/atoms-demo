@@ -6,6 +6,7 @@ export interface Project {
   mode: Mode;
   model: string | null;
   favorited?: boolean;
+  has_preview?: boolean;
   created_at: string;
   updated_at: string;
 }
