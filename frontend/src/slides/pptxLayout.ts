@@ -296,8 +296,13 @@ function normalizeStops(stops: GradientStop[]): GradientStop[] {
 }
 
 function directionToAngleDeg(raw: string): number | null {
-  // Strip optional CSS Color 4 interpolation method, e.g. "in oklch to bottom"
-  const d = raw.trim().toLowerCase().replace(/^in\s+[\w-]+(?:\s+[\w-]+\s+hue)?\s*/, "");
+  // Strip optional CSS Color 4 interpolation method, e.g. "in oklch to bottom" or "160deg in oklch"
+  const d = raw
+    .trim()
+    .toLowerCase()
+    .replace(/^in\s+[\w-]+(?:\s+[\w-]+\s+hue)?\s*/, "")
+    .replace(/\s+in\s+[\w-]+(?:\s+[\w-]+\s+hue)?$/, "")
+    .trim();
   const deg = d.match(/^(-?[\d.]+)deg$/);
   if (deg) return Number(deg[1]);
   const turn = d.match(/^(-?[\d.]+)turn$/);

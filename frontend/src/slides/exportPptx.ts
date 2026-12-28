@@ -3,6 +3,8 @@ import PptxGenJS from "pptxgenjs";
 import { readProjectFile } from "../api";
 import { normalizeWorkspacePath } from "../stores/agui";
 import {
+  PPTX_HEIGHT_IN,
+  PPTX_WIDTH_IN,
   SLIDE_DESIGN_HEIGHT,
   SLIDE_DESIGN_WIDTH,
   alphaToTransparency,
@@ -210,11 +212,19 @@ function paintStyleBackground(
     style: CSSStyleDeclaration,
     cw: number,
     ch: number,
+    layerOpacity = 1,
 ): boolean {
   const bgColor = resolveCssColor(style.backgroundColor);
   const bgImage = style.backgroundImage && style.backgroundImage !== "none" ? style.backgroundImage : "";
   const hasVisibleColor = bgColor !== null && bgColor.alpha > 0.01;
+  const clampedOpacity = Math.min(1, Math.max(0, Number.isFinite(layerOpacity) ? layerOpacity : 1));
+  if (clampedOpacity <= 0.01) return false;
   let painted = false;
+
+  ctx.save();
+  if (clampedOpacity < 0.999) {
+    ctx.globalAlpha = clampedOpacity;
+  }
 
   if (hasVisibleColor && bgColor) {
     ctx.fillStyle = rgbaCss(bgColor.hex, bgColor.alpha);
@@ -279,6 +289,7 @@ function paintStyleBackground(
       }
     }
   }
+  ctx.restore();
   return painted;
 }
 
@@ -350,28 +361,77 @@ function isFullBleedBgPseudo(pst: CSSStyleDeclaration | null, cw: number, ch: nu
   return hasImage || (bgColor !== null && bgColor.alpha > 0.01);
 }
 
-/** Composite effective slide background bottom-to-top (html -> body -> ancestors -> slide + full-bleed pseudos). */
+function sampleCanvasFallbackHex(ctx: CanvasRenderingContext2D, cw: number, ch: number): string {
+  try {
+    const pts: Array<[number, number]> = [
+      [Math.round(cw * 0.5), Math.round(ch * 0.5)],
+      [8, 8],
+      [Math.max(0, cw - 9), 8],
+      [8, Math.max(0, ch - 9)],
+      [Math.max(0, cw - 9), Math.max(0, ch - 9)],
+    ];
+    let r = 0;
+    let g = 0;
+    let b = 0;
+    let count = 0;
+    for (const [x, y] of pts) {
+      const px = ctx.getImageData(x, y, 1, 1).data;
+      if (px[3] >= 200) {
+        r += px[0];
+        g += px[1];
+        b += px[2];
+        count++;
+      }
+    }
+    if (count > 0) {
+      const toHex = (v: number) =>
+        Math.min(255, Math.max(0, Math.round(v / count)))
+          .toString(16)
+          .toUpperCase()
+          .padStart(2, "0");
+      return `${toHex(r)}${toHex(g)}${toHex(b)}`;
+    }
+  } catch {
+    /* ignore canvas readback errors */
+  }
+  return "FFFFFF";
+}
+
+/**
+ * Composite effective slide background bottom-to-top (html -> body -> ancestors -> slide + full-bleed pseudos).
+ * Returns a solid fallback hex color for `<p:bg>` plus an optional lossless PNG data URL to place as a
+ * full-bleed bottom `<p:pic>` layer so WPS/PowerPoint/Keynote never drop dark gradient backgrounds.
+ */
 function resolveSlideBackground(
     slideEl: HTMLElement,
     doc: Document,
     win: Window,
-    slideIndex: number,
-): { bg: { data?: string; path?: string; color?: string }; consumedSlidePseudos: Set<"::before" | "::after"> } {
+): {
+  fallbackColor: string;
+  imageDataUrl: string | null;
+  consumedSlidePseudos: Set<"::before" | "::after">;
+} {
   const cw = SLIDE_DESIGN_WIDTH;
   const ch = SLIDE_DESIGN_HEIGHT;
-  const chain: CSSStyleDeclaration[] = [];
+  const chain: Array<{ style: CSSStyleDeclaration; opacity: number }> = [];
   const consumedSlidePseudos = new Set<"::before" | "::after">();
   const seen = new Set<Element>();
 
   const pushElWithPseudos = (el: Element | null, includePseudos: boolean, isSlide: boolean) => {
     if (!el || seen.has(el)) return;
     seen.add(el);
-    chain.push(win.getComputedStyle(el));
+    const elStyle = win.getComputedStyle(el);
+    const rawElOp = Number(elStyle.opacity);
+    const elOpacity = Number.isFinite(rawElOp) ? Math.min(1, Math.max(0, rawElOp)) : 1;
+    // Slide element opacity also applies to content; keep base slide bg opaque unless explicitly faded
+    chain.push({ style: elStyle, opacity: isSlide ? 1 : elOpacity });
     if (includePseudos) {
       for (const pseudo of ["::before", "::after"] as const) {
         const pst = win.getComputedStyle(el, pseudo);
         if (isFullBleedBgPseudo(pst, cw, ch)) {
-          chain.push(pst);
+          const rawPOp = Number(pst.opacity);
+          const pOpacity = Number.isFinite(rawPOp) ? Math.min(1, Math.max(0, rawPOp)) : 1;
+          chain.push({ style: pst, opacity: pOpacity });
           if (isSlide) consumedSlidePseudos.add(pseudo);
         }
       }
@@ -392,16 +452,20 @@ function resolveSlideBackground(
     pushElWithPseudos(ancestors[i], isSlide, isSlide);
   }
 
-  const hasAnyImage = chain.some((st) => st.backgroundImage && st.backgroundImage !== "none");
+  const hasAnyImage = chain.some((item) => item.style.backgroundImage && item.style.backgroundImage !== "none");
   const visibleColors = chain
-      .map((st) => resolveCssColor(st.backgroundColor))
+      .map((item) => {
+        const c = resolveCssColor(item.style.backgroundColor);
+        return c ? { hex: c.hex, alpha: c.alpha * item.opacity } : null;
+      })
       .filter((c): c is ParsedColor => c !== null && c.alpha > 0.01);
 
   if (!hasAnyImage) {
     const topOpaque = [...visibleColors].reverse().find((c) => c.alpha >= 0.99);
     const fallback = topOpaque ?? visibleColors[visibleColors.length - 1];
     return {
-      bg: { color: fallback ? fallback.hex : "FFFFFF" },
+      fallbackColor: fallback ? fallback.hex : "FFFFFF",
+      imageDataUrl: null,
       consumedSlidePseudos,
     };
   }
@@ -409,8 +473,8 @@ function resolveSlideBackground(
   const canvas = document.createElement("canvas");
   canvas.width = cw;
   canvas.height = ch;
-  const ctx = canvas.getContext("2d");
-  if (!ctx) return { bg: { color: "FFFFFF" }, consumedSlidePseudos };
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  if (!ctx) return { fallbackColor: "FFFFFF", imageDataUrl: null, consumedSlidePseudos };
 
   // Start from the bottom-most opaque background color if present so translucent glows never flash white
   const firstOpaque = visibleColors.find((c) => c.alpha >= 0.99);
@@ -418,13 +482,18 @@ function resolveSlideBackground(
   ctx.fillRect(0, 0, cw, ch);
 
   let painted = false;
-  for (const st of chain) {
-    if (paintStyleBackground(ctx, st, cw, ch)) painted = true;
+  for (const item of chain) {
+    if (paintStyleBackground(ctx, item.style, cw, ch, item.opacity)) painted = true;
   }
-  if (!painted) return { bg: { color: "FFFFFF" }, consumedSlidePseudos };
-  // Use a unique path per slide so PowerPoint/WPS never deduplicate or drop slide backgrounds
+  if (!painted) {
+    return { fallbackColor: "FFFFFF", imageDataUrl: null, consumedSlidePseudos };
+  }
+
+  // Sample actual rendered canvas color as solid <p:bg> fallback, and emit lossless PNG as bottom <p:pic>
+  const fallbackColor = sampleCanvasFallbackHex(ctx, cw, ch);
   return {
-    bg: { data: canvas.toDataURL("image/jpeg", 0.88), path: `slide-bg-${slideIndex + 1}.jpeg` },
+    fallbackColor,
+    imageDataUrl: canvas.toDataURL("image/png"),
     consumedSlidePseudos,
   };
 }
@@ -777,7 +846,6 @@ async function renderSlideToPptx(
     slideEl: HTMLElement,
     win: Window,
     doc: Document,
-    slideIndex: number,
     note?: string,
 ) {
   const slide = pptx.addSlide();
@@ -786,9 +854,19 @@ async function renderSlideToPptx(
   }
   const slideRect = slideEl.getBoundingClientRect();
 
-  // 1) Composite slide background (html -> body -> ancestors -> slide + full-bleed pseudos)
-  const { bg, consumedSlidePseudos } = resolveSlideBackground(slideEl, doc, win, slideIndex);
-  slide.background = bg;
+  // 1) Composite slide background with solid <p:bg> fallback + full-bleed bottom PNG <p:pic>
+  // (avoids <a:lum/> blipFill quirks in WPS/Keynote/QuickLook viewers).
+  const { fallbackColor, imageDataUrl, consumedSlidePseudos } = resolveSlideBackground(slideEl, doc, win);
+  slide.background = { color: fallbackColor };
+  if (imageDataUrl) {
+    slide.addImage({
+      data: imageDataUrl,
+      x: 0,
+      y: 0,
+      w: PPTX_WIDTH_IN,
+      h: PPTX_HEIGHT_IN,
+    });
+  }
 
   if (!consumedSlidePseudos.has("::before")) {
     renderPseudoElement(pptx, slide, slideEl, "::before", { x: 0, y: 0, w: SLIDE_DESIGN_WIDTH, h: SLIDE_DESIGN_HEIGHT }, slideEl, win);
@@ -1106,7 +1184,7 @@ export async function exportDeckToPptx(source: DeckSource): Promise<ExportPptxRe
       }
       // Force layout before measuring rects
       void el.getBoundingClientRect();
-      await renderSlideToPptx(pptx, el, win, doc, idx, source.speakerNotes?.[idx + 1]);
+      await renderSlideToPptx(pptx, el, win, doc, source.speakerNotes?.[idx + 1]);
     }
 
     await pptx.writeFile({ fileName: source.fileName });

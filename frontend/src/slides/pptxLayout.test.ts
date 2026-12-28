@@ -247,7 +247,7 @@ describe("pptxLayout", () => {
 
     const mockResolver = (raw: string) =>
       raw.startsWith("oklch(") ? { hex: "081426", alpha: 1 } : null;
-    const grad = parseLinearGradient("linear-gradient(160deg, oklch(0.18 0.05 260) 0%, #070d1b 100%)", mockResolver);
+    const grad = parseLinearGradient("linear-gradient(160deg in oklch, oklch(0.18 0.05 260) 0%, #070d1b 100%)", mockResolver);
     expect(grad).toEqual({
       angleDeg: 160,
       stops: [
