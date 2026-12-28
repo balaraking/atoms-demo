@@ -79,6 +79,12 @@ CREATE TABLE IF NOT EXISTS daily_usage(
   day TEXT PRIMARY KEY,
   tokens INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS preview_storage(
+  project_id TEXT PRIMARY KEY,
+  data_json TEXT NOT NULL DEFAULT '{}',
+  updated_at INTEGER NOT NULL DEFAULT 0,
+  FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+);
 """
 
 # 计费权重（相对 input token 单价）：真实 agent 一轮里 ~94% 是 cache-read

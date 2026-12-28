@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, toRef, watch } from "vue";
 
+import { getPreviewStorage, savePreviewStorage } from "../api";
 import { usePreviewReload } from "../composables/usePreviewReload";
 import {
   hasIndexHtml,
@@ -8,6 +9,14 @@ import {
   resolvePreviewPlaceholder,
   shouldShowPreviewFrame,
 } from "../previewState";
+import {
+  PREVIEW_STORAGE_SOURCE,
+  applyStorageMessage,
+  pickNewerSnapshot,
+  readLocalPreviewStorage,
+  sanitizeStorageData,
+  writeLocalPreviewStorage,
+} from "../previewStorage";
 import { useAguiStore } from "../stores/agui";
 import type { PreviewError } from "../types";
 
@@ -27,9 +36,17 @@ const emit = defineEmits<{ autofix: [errors: PreviewError[]] }>();
 const agui = useAguiStore();
 const { reloadTick } = usePreviewReload(toRef(props, "reloadTick"));
 
+const iframeEl = ref<HTMLIFrameElement | null>(null);
 const probeOk = ref(false);
 const frameKey = ref(0);
 let probeController: AbortController | null = null;
+
+// Per-project sandboxed storage state mirrored to host localStorage + server
+let storageData: Record<string, string> = Object.create(null);
+let storageUpdatedAt = 0;
+let storagePid = "";
+let storageDirty = false;
+let storageSaveTimer: ReturnType<typeof setTimeout> | null = null;
 
 const hasIndex = computed(() => hasIndexHtml(props.files));
 const showFrame = computed(() =>
@@ -50,7 +67,77 @@ function abortProbe() {
   }
 }
 
+function clearStorageSaveTimer() {
+  if (storageSaveTimer) {
+    clearTimeout(storageSaveTimer);
+    storageSaveTimer = null;
+  }
+}
+
+async function flushStorage(targetPid = storagePid, keepalive = false) {
+  clearStorageSaveTimer();
+  if (!targetPid || !storageDirty) return;
+  const payload = {
+    data: sanitizeStorageData(storageData),
+    updated_at: storageUpdatedAt,
+  };
+  storageDirty = false;
+  try {
+    await savePreviewStorage(targetPid, payload, keepalive ? { keepalive: true } : undefined);
+  } catch {
+    // Host localStorage already holds the latest snapshot for retry on next load
+    if (targetPid === storagePid) {
+      storageDirty = true;
+    }
+  }
+}
+
+function scheduleStorageFlush(targetPid: string) {
+  clearStorageSaveTimer();
+  storageSaveTimer = setTimeout(() => {
+    storageSaveTimer = null;
+    void flushStorage(targetPid);
+  }, 200);
+}
+
+async function syncStorageBeforeLoad(targetPid: string) {
+  if (!targetPid) return;
+  const isSamePid = storagePid === targetPid;
+  if (isSamePid && storageDirty) {
+    await flushStorage(targetPid);
+  } else if (!isSamePid) {
+    clearStorageSaveTimer();
+    storagePid = targetPid;
+    storageDirty = false;
+    storageData = Object.create(null);
+    storageUpdatedAt = 0;
+  }
+
+  const localSnap = readLocalPreviewStorage(targetPid);
+  let remoteSnap = null;
+  try {
+    remoteSnap = await getPreviewStorage(targetPid);
+  } catch {
+    // Fall back to local backup if server is momentarily unavailable
+  }
+  const { chosen, needsPush } = pickNewerSnapshot(localSnap, remoteSnap);
+  if (storagePid !== targetPid) return;
+  storageData = sanitizeStorageData(chosen.data);
+  storageUpdatedAt = chosen.updated_at;
+  if (Object.keys(storageData).length > 0 || storageUpdatedAt > 0) {
+    writeLocalPreviewStorage(targetPid, { data: storageData, updated_at: storageUpdatedAt });
+  }
+  if (needsPush) {
+    try {
+      await savePreviewStorage(targetPid, { data: storageData, updated_at: storageUpdatedAt });
+    } catch {
+      storageDirty = true;
+    }
+  }
+}
+
 async function verifyPreview(nextTick: number) {
+  const targetPid = props.pid;
   abortProbe();
   if (!hasIndex.value) {
     probeOk.value = false;
@@ -58,8 +145,11 @@ async function verifyPreview(nextTick: number) {
   }
   const controller = new AbortController();
   probeController = controller;
-  const ok = await probePreviewReady(props.pid, controller.signal);
-  if (controller.signal.aborted || probeController !== controller) return;
+  const [ok] = await Promise.all([
+    probePreviewReady(targetPid, controller.signal),
+    syncStorageBeforeLoad(targetPid),
+  ]);
+  if (controller.signal.aborted || probeController !== controller || props.pid !== targetPid) return;
   probeController = null;
   probeOk.value = ok;
   if (ok) {
@@ -69,7 +159,10 @@ async function verifyPreview(nextTick: number) {
 
 watch(
   () => props.pid,
-  () => {
+  async (_nextPid, prevPid) => {
+    if (prevPid && storagePid === prevPid && storageDirty) {
+      await flushStorage(prevPid);
+    }
     probeOk.value = false;
     frameKey.value = 0;
     void verifyPreview(reloadTick.value);
@@ -91,7 +184,29 @@ watch(
 
 function onPreviewMessage(event: MessageEvent) {
   const data = event.data;
-  if (!data || typeof data !== "object" || data.source !== "atoms-preview") return;
+  if (!data || typeof data !== "object") return;
+  // Strictly accept storage & preview messages from our own sandboxed iframe instance
+  if (!iframeEl.value || event.source !== iframeEl.value.contentWindow) return;
+
+  if (data.source === PREVIEW_STORAGE_SOURCE) {
+    if (!props.pid) return;
+    if (storagePid !== props.pid) {
+      storagePid = props.pid;
+      const existing = readLocalPreviewStorage(props.pid);
+      storageData = existing ? sanitizeStorageData(existing.data) : Object.create(null);
+      storageUpdatedAt = existing?.updated_at ?? 0;
+    }
+    const { next, changed } = applyStorageMessage(storageData, data);
+    if (!changed) return;
+    storageData = next;
+    storageUpdatedAt = Date.now();
+    storageDirty = true;
+    writeLocalPreviewStorage(props.pid, { data: storageData, updated_at: storageUpdatedAt });
+    scheduleStorageFlush(props.pid);
+    return;
+  }
+
+  if (data.source !== "atoms-preview") return;
   agui.reportPreviewError({
     message: String(data.error?.message || "未知错误"),
     file: String(data.error?.file || ""),
@@ -99,10 +214,19 @@ function onPreviewMessage(event: MessageEvent) {
   });
 }
 
-onMounted(() => window.addEventListener("message", onPreviewMessage));
+function onPageHide() {
+  void flushStorage(storagePid, true);
+}
+
+onMounted(() => {
+  window.addEventListener("message", onPreviewMessage);
+  window.addEventListener("pagehide", onPageHide);
+});
 onBeforeUnmount(() => {
   abortProbe();
+  void flushStorage(storagePid, true);
   window.removeEventListener("message", onPreviewMessage);
+  window.removeEventListener("pagehide", onPageHide);
 });
 
 const frameClasses = computed(() =>
@@ -149,6 +273,7 @@ const frameClasses = computed(() =>
       :class="mobile ? 'bg-[#F4F4F5] px-4' : 'bg-white'"
     >
       <iframe
+        ref="iframeEl"
         :key="frameKey"
         :src="`/preview/${pid}/`"
         sandbox="allow-scripts allow-forms allow-pointer-lock"

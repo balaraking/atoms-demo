@@ -1,3 +1,4 @@
+import { clearLocalPreviewStorage, type PreviewStorageSnapshot } from "./previewStorage";
 import type {
   EnvGatewayConfig,
   GatewayStatus,
@@ -103,10 +104,30 @@ export const renameProject = (pid: string, name: string) =>
     body: JSON.stringify({ name }),
   });
 
-export const deleteProject = (pid: string) =>
-  api<{ ok: boolean; id: string }>(`/api/projects/${pid}`, {
+export const deleteProject = async (pid: string) => {
+  const res = await api<{ ok: boolean; id: string }>(`/api/projects/${pid}`, {
     method: "DELETE",
   });
+  clearLocalPreviewStorage(pid);
+  return res;
+};
+
+export const getPreviewStorage = (pid: string) =>
+  api<PreviewStorageSnapshot>(`/api/projects/${encodeURIComponent(pid)}/preview-storage`);
+
+export const savePreviewStorage = (
+  pid: string,
+  payload: PreviewStorageSnapshot,
+  init?: RequestInit,
+) =>
+  api<{ ok: boolean; updated_at: number; count: number }>(
+    `/api/projects/${encodeURIComponent(pid)}/preview-storage`,
+    {
+      method: "PUT",
+      body: JSON.stringify(payload),
+      ...init,
+    },
+  );
 
 export const setProjectFavorite = (pid: string, favorited: boolean) =>
   api<Project>(`/api/projects/${pid}/favorite`, {

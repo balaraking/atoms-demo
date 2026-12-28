@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import io
+import json
 import re
 import shutil
+import time
 import zipfile
 
 from fastapi import APIRouter, HTTPException
@@ -15,12 +17,18 @@ from .config import get_settings
 from .db import get_conn
 from .files import list_workspace_files
 from .schemas import (
+    PreviewStorageUpdate,
     ProjectCreate,
     ProjectFavoriteUpdate,
     ProjectUpdate,
     WorkspaceCreate,
     WorkspaceUpdate,
 )
+
+_PREVIEW_STORAGE_MAX_KEYS = 200
+_PREVIEW_STORAGE_MAX_KEY_LEN = 256
+_PREVIEW_STORAGE_MAX_BYTES = 512 * 1024
+_UNSAFE_STORAGE_KEYS = frozenset({"__proto__", "constructor", "prototype"})
 
 router = APIRouter(prefix="/api", tags=["projects"])
 
@@ -270,6 +278,80 @@ def update_project_favorite(pid: str, body: ProjectFavoriteUpdate):
     finally:
         conn.close()
     return _project_dict(row)
+
+
+@router.get("/projects/{pid}/preview-storage")
+def get_preview_storage(pid: str):
+    conn = get_conn()
+    try:
+        _project_row(conn, pid)
+        row = conn.execute(
+            "SELECT data_json, updated_at FROM preview_storage WHERE project_id = ?",
+            (pid,),
+        ).fetchone()
+    finally:
+        conn.close()
+    if row is None:
+        return {"data": {}, "updated_at": 0}
+    try:
+        parsed = json.loads(row["data_json"] or "{}")
+    except ValueError:
+        parsed = {}
+    if not isinstance(parsed, dict):
+        parsed = {}
+    clean = {
+        k: v
+        for k, v in parsed.items()
+        if isinstance(k, str)
+        and 0 < len(k) <= _PREVIEW_STORAGE_MAX_KEY_LEN
+        and k not in _UNSAFE_STORAGE_KEYS
+        and isinstance(v, str)
+    }
+    return {"data": clean, "updated_at": int(row["updated_at"] or 0)}
+
+
+@router.put("/projects/{pid}/preview-storage")
+def put_preview_storage(pid: str, body: PreviewStorageUpdate):
+    if len(body.data) > _PREVIEW_STORAGE_MAX_KEYS:
+        raise HTTPException(413, f"存储键数量超过上限（{_PREVIEW_STORAGE_MAX_KEYS}）")
+    clean = {
+        k: v
+        for k, v in body.data.items()
+        if isinstance(k, str)
+        and 0 < len(k) <= _PREVIEW_STORAGE_MAX_KEY_LEN
+        and k not in _UNSAFE_STORAGE_KEYS
+        and isinstance(v, str)
+    }
+    serialized = json.dumps(clean, ensure_ascii=False)
+    if len(serialized.encode("utf-8")) > _PREVIEW_STORAGE_MAX_BYTES:
+        raise HTTPException(413, f"预览存储超过大小上限（{_PREVIEW_STORAGE_MAX_BYTES // 1024} KB）")
+    updated_at = int(body.updated_at) if body.updated_at is not None else int(time.time() * 1000)
+    conn = get_conn()
+    try:
+        _project_row(conn, pid)
+        conn.execute(
+            "INSERT INTO preview_storage(project_id, data_json, updated_at)"
+            " VALUES (?, ?, ?)"
+            " ON CONFLICT(project_id) DO UPDATE SET"
+            " data_json = excluded.data_json, updated_at = excluded.updated_at",
+            (pid, serialized, updated_at),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    return {"ok": True, "updated_at": updated_at, "count": len(clean)}
+
+
+@router.delete("/projects/{pid}/preview-storage")
+def delete_preview_storage(pid: str):
+    conn = get_conn()
+    try:
+        _project_row(conn, pid)
+        conn.execute("DELETE FROM preview_storage WHERE project_id = ?", (pid,))
+        conn.commit()
+    finally:
+        conn.close()
+    return {"ok": True}
 
 
 @router.get("/projects/{pid}")

@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 
@@ -42,7 +43,151 @@ ERROR_HOOK_JS = """<script>
 })();
 </script>"""
 
-# 幻灯片桥接脚本：只在 mode="slides" 项目的 index.html 里注入（紧跟错误探针）。
+STORAGE_BRIDGE_JS = """<script>
+(function () {
+  var SOURCE = "atoms-preview-storage";
+  var UNSAFE = { __proto__: 1, constructor: 1, prototype: 1 };
+  var MAX_KEYS = 200;
+  var MAX_KEY_LEN = 256;
+
+  function isSafeKey(k) {
+    return typeof k === "string" && k.length > 0 && k.length <= MAX_KEY_LEN && !UNSAFE[k];
+  }
+
+  function post(msg) {
+    if (window.parent === window) { return; }
+    try {
+      window.parent.postMessage(msg, "*");
+    } catch (e) {}
+  }
+
+  function needsShim(name) {
+    if (window.origin === "null") { return true; }
+    try {
+      var s = window[name];
+      void s.length;
+      return false;
+    } catch (e) {
+      return true;
+    }
+  }
+
+  function createStorageShim(initial, notifyParent) {
+    var store = Object.create(null);
+    if (initial && typeof initial === "object") {
+      var initKeys = Object.keys(initial);
+      for (var i = 0; i < initKeys.length && i < MAX_KEYS; i++) {
+        var k = initKeys[i];
+        if (isSafeKey(k) && typeof initial[k] === "string") {
+          store[k] = initial[k];
+        }
+      }
+    }
+    var methods = {
+      getItem: function (key) {
+        var k = String(key);
+        return Object.prototype.hasOwnProperty.call(store, k) ? store[k] : null;
+      },
+      setItem: function (key, value) {
+        var k = String(key);
+        var v = String(value);
+        if (!isSafeKey(k)) { return; }
+        if (!Object.prototype.hasOwnProperty.call(store, k) && Object.keys(store).length >= MAX_KEYS) { return; }
+        store[k] = v;
+        if (notifyParent) { post({ source: SOURCE, op: "set", key: k, value: v }); }
+      },
+      removeItem: function (key) {
+        var k = String(key);
+        if (!isSafeKey(k)) { return; }
+        if (Object.prototype.hasOwnProperty.call(store, k)) {
+          delete store[k];
+          if (notifyParent) { post({ source: SOURCE, op: "remove", key: k }); }
+        }
+      },
+      clear: function () {
+        store = Object.create(null);
+        if (notifyParent) { post({ source: SOURCE, op: "clear" }); }
+      },
+      key: function (index) {
+        var keys = Object.keys(store);
+        return index >= 0 && index < keys.length ? keys[index] : null;
+      },
+      hasOwnProperty: function (key) {
+        return Object.prototype.hasOwnProperty.call(store, String(key));
+      }
+    };
+    return new Proxy(methods, {
+      get: function (target, prop) {
+        if (prop === "length") { return Object.keys(store).length; }
+        if (typeof prop === "string" && Object.prototype.hasOwnProperty.call(target, prop)) {
+          return target[prop];
+        }
+        if (typeof prop === "string" && Object.prototype.hasOwnProperty.call(store, prop)) {
+          return store[prop];
+        }
+        return undefined;
+      },
+      set: function (target, prop, value) {
+        if (typeof prop === "string" && !Object.prototype.hasOwnProperty.call(target, prop)) {
+          target.setItem(prop, value);
+          return true;
+        }
+        return false;
+      },
+      deleteProperty: function (target, prop) {
+        if (typeof prop === "string" && !Object.prototype.hasOwnProperty.call(target, prop)) {
+          target.removeItem(prop);
+          return true;
+        }
+        return false;
+      },
+      has: function (target, prop) {
+        return typeof prop === "string" && (
+          Object.prototype.hasOwnProperty.call(target, prop) ||
+          prop === "length" ||
+          Object.prototype.hasOwnProperty.call(store, prop)
+        );
+      },
+      ownKeys: function () {
+        return Object.keys(store);
+      },
+      getOwnPropertyDescriptor: function (target, prop) {
+        if (typeof prop === "string" && Object.prototype.hasOwnProperty.call(store, prop)) {
+          return { configurable: true, enumerable: true, value: store[prop], writable: true };
+        }
+        return undefined;
+      }
+    });
+  }
+
+  var initialData = window.__ATOMS_PREVIEW_STORAGE__;
+  try { delete window.__ATOMS_PREVIEW_STORAGE__; } catch (e) {}
+
+  if (needsShim("localStorage")) {
+    var localShim = createStorageShim(initialData, true);
+    try {
+      Object.defineProperty(window, "localStorage", {
+        configurable: true,
+        enumerable: true,
+        get: function () { return localShim; }
+      });
+    } catch (e) {}
+  }
+
+  if (needsShim("sessionStorage")) {
+    var sessionShim = createStorageShim(null, false);
+    try {
+      Object.defineProperty(window, "sessionStorage", {
+        configurable: true,
+        enumerable: true,
+        get: function () { return sessionShim; }
+      });
+    } catch (e) {}
+  }
+})();
+</script>"""
+
+# 幻灯片桥接脚本：只在 mode="slides" 项目的 index.html 里注入（紧跟错误探针与存储桥）。
 # 职责：找出 body > section.slide，一次只显示一页并等比缩放（设计尺寸 1280×720），
 # 把 { source: "atoms-slides", type: "state", current, total, titles } 发给外层，
 # 并响应外层的 { source: "atoms-slides", type: "goTo", page }。
@@ -154,9 +299,53 @@ def _has_dot_component(resolved: Path, ws: Path) -> bool:
     return any(part.startswith(".") for part in rel.parts)
 
 
-def _inject_probe(html: str, *, slides: bool = False) -> str:
-    """紧随 <head> 注入运行时错误探针；slides=True 时再接幻灯片桥接脚本。"""
-    injected = ERROR_HOOK_JS + (SLIDES_BRIDGE_JS if slides else "")
+def _project_preview_storage(pid: str) -> dict[str, str]:
+    conn = get_conn()
+    try:
+        row = conn.execute(
+            "SELECT data_json FROM preview_storage WHERE project_id = ?", (pid,)
+        ).fetchone()
+    finally:
+        conn.close()
+    if row is None or not row["data_json"]:
+        return {}
+    try:
+        parsed = json.loads(row["data_json"])
+    except ValueError:
+        return {}
+    if not isinstance(parsed, dict):
+        return {}
+    return {
+        k: v
+        for k, v in parsed.items()
+        if isinstance(k, str)
+        and 0 < len(k) <= 256
+        and k not in ("__proto__", "constructor", "prototype")
+        and isinstance(v, str)
+    }
+
+
+def _safe_json_for_script(data: dict[str, str]) -> str:
+    return (
+        json.dumps(data, ensure_ascii=False)
+        .replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+        .replace("&", "\\u0026")
+        .replace("\u2028", "\\u2028")
+        .replace("\u2029", "\\u2029")
+    )
+
+
+def _inject_probe(
+    html: str, *, slides: bool = False, storage_data: dict[str, str] | None = None
+) -> str:
+    """紧随 <head> 注入运行时错误探针与存储桥；slides=True 时再接幻灯片桥接脚本。"""
+    storage_boot = (
+        f"<script>window.__ATOMS_PREVIEW_STORAGE__={_safe_json_for_script(storage_data)};</script>"
+        if storage_data
+        else ""
+    )
+    injected = ERROR_HOOK_JS + storage_boot + STORAGE_BRIDGE_JS + (SLIDES_BRIDGE_JS if slides else "")
     match = _HEAD_RE.search(html)
     if match:
         at = match.end()
@@ -200,8 +389,9 @@ def serve_preview(pid: str, path: str):
         html = resolved.read_text(encoding="utf-8", errors="replace")
         # 桥接脚本只进幻灯片项目的入口文件（缩略图与主预览加载的都是它）
         slides = mode == "slides" and resolved == (ws / "index.html").resolve()
+        storage_data = _project_preview_storage(pid)
         return Response(
-            content=_inject_probe(html, slides=slides),
+            content=_inject_probe(html, slides=slides, storage_data=storage_data),
             media_type=_MIME_OVERRIDES[suffix],
             headers=base_headers,
         )

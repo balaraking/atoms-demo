@@ -3,7 +3,8 @@
   "private": true,
   "version": "0.0.0",
   "scripts": {
-    "dev": "npm --prefix frontend run dev -- --port 3000 --host 0.0.0.0",
+    "dev": "npm --prefix frontend run build && node server.mjs",
+    "start": "node server.mjs",
     "build": "npm --prefix frontend run build",
     "lint": "npm --prefix frontend run lint",
     "test": "npm --prefix frontend run test",

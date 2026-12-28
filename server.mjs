@@ -1,0 +1,1407 @@
+import crypto from "node:crypto";
+import dns from "node:dns/promises";
+import fs from "node:fs";
+import http from "node:http";
+import net from "node:net";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import zlib from "node:zlib";
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+// Load .env files without overriding already-set environment variables
+function loadEnvFile(filePath) {
+  if (!fs.existsSync(filePath)) return;
+  const content = fs.readFileSync(filePath, "utf-8");
+  for (const rawLine of content.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#") || !line.includes("=")) continue;
+    const eq = line.indexOf("=");
+    const key = line.slice(0, eq).trim();
+    let value = line.slice(eq + 1).trim();
+    if (
+      (value.startsWith('"') && value.endsWith('"')) ||
+      (value.startsWith("'") && value.endsWith("'"))
+    ) {
+      value = value.slice(1, -1);
+    }
+    if (key && !(key in process.env)) {
+      process.env[key] = value;
+    }
+  }
+}
+
+loadEnvFile(path.join(__dirname, "backend", ".env"));
+loadEnvFile(path.join(__dirname, ".env"));
+
+const PORT = Number(process.env.PORT || 3000);
+const HOST = process.env.HOST || "0.0.0.0";
+const STATIC_DIR = path.resolve(
+  process.env.ATOMS_STATIC_DIR || path.join(__dirname, "frontend", "dist"),
+);
+const SEED_PRESETS_DIR = path.resolve(
+  process.env.ATOMS_SEED_DIR
+    ? path.join(process.env.ATOMS_SEED_DIR, "presets")
+    : path.join(__dirname, "backend", "seed", "presets"),
+);
+const MAX_FILE_BYTES = Math.max(
+  1024,
+  Number(process.env.ATOMS_MAX_FILE_BYTES || 512 * 1024),
+);
+const MAX_SNAPSHOTS = Math.max(
+  1,
+  Number(process.env.ATOMS_MAX_SNAPSHOTS || 30),
+);
+const DAILY_TOKEN_BUDGET = Number(
+  process.env.ATOMS_DAILY_TOKEN_BUDGET || 20_000_000,
+);
+const ALLOW_PRIVATE_PROBE = ["1", "true", "yes", "on"].includes(
+  String(process.env.ATOMS_ALLOW_PRIVATE_GATEWAY_PROBE || "")
+    .trim()
+    .toLowerCase(),
+);
+const MODELS = String(process.env.ATOMS_MODELS || "")
+  .split(",")
+  .map((m) => m.trim())
+  .filter(Boolean);
+
+const DEFAULT_WORKSPACE_ID = "default";
+const DEFAULT_WORKSPACE_NAME = "Atoms 本地工作区";
+const APP_VERSION = "0.1.0";
+
+// ---- Constants matching backend/app/preview.py ----
+const CSP_SANDBOX = "sandbox allow-scripts allow-forms allow-pointer-lock";
+
+const ERROR_HOOK_JS = `<script>
+(function () {
+  if (window.parent === window) { return; }
+  function post(err) {
+    try {
+      window.parent.postMessage({ source: "atoms-preview", error: err }, "*");
+    } catch (e) {}
+  }
+  window.onerror = function (message, source, lineno, colno) {
+    post({ message: String(message), file: String(source || ""), line: lineno || 0, col: colno || 0 });
+  };
+  window.addEventListener("unhandledrejection", function (event) {
+    var reason = event && event.reason;
+    post({ message: reason && reason.message ? String(reason.message) : String(reason), file: "", line: 0 });
+  });
+})();
+</script>`;
+
+const SLIDES_BRIDGE_JS = `<script>
+(function () {
+  var SOURCE = "atoms-slides", W = 1280, H = 720;
+  var slides = [], boxes = [], current = 0, total = 0;
+  function post() {
+    if (window.parent === window) { return; }
+    var titles = slides.map(function (el) {
+      var h = el.querySelector("h1,h2,h3");
+      return String(el.getAttribute("data-title") || (h ? h.textContent : "") || "").trim();
+    });
+    try {
+      window.parent.postMessage({ source: SOURCE, type: "state", current: current, total: total, titles: titles }, "*");
+    } catch (e) {}
+  }
+  function fit() {
+    var s = Math.min(window.innerWidth / W, window.innerHeight / H);
+    boxes.forEach(function (box) {
+      box.style.width = Math.floor(W * s) + "px";
+      box.style.height = Math.floor(H * s) + "px";
+      box.firstChild.style.transform = "scale(" + s + ")";
+    });
+  }
+  function show(n) {
+    n = Math.max(1, Math.min(total, Number(n) || 1));
+    if (n === current) { return; }
+    current = n;
+    boxes.forEach(function (box, i) { box.style.display = i === n - 1 ? "block" : "none"; });
+    post();
+  }
+  function onKey(e) {
+    var t = e.target;
+    if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable)) { return; }
+    if (e.key === "ArrowRight" || e.key === "ArrowDown" || e.key === "PageDown" || e.key === " ") { show(current + 1); e.preventDefault(); }
+    else if (e.key === "ArrowLeft" || e.key === "ArrowUp" || e.key === "PageUp") { show(current - 1); e.preventDefault(); }
+  }
+  function init() {
+    slides = Array.prototype.slice.call(document.body.children).filter(function (el) {
+      return el.tagName === "SECTION" && el.classList.contains("slide");
+    });
+    if (!slides.length) { return; }
+    total = slides.length;
+    var style = document.createElement("style");
+    style.textContent =
+      "html,body{margin:0!important;height:100%!important;overflow:hidden!important}" +
+      ".atoms-slide-stage{position:fixed;left:0;top:0;right:0;bottom:0;display:flex;align-items:center;justify-content:center}" +
+      ".atoms-slide-box{position:relative;overflow:hidden;flex:none}" +
+      ".atoms-slide-box>.slide{position:absolute!important;left:0!important;top:0!important;width:1280px!important;height:720px!important;margin:0!important;transform-origin:0 0}";
+    document.head.appendChild(style);
+    var stage = document.createElement("div");
+    stage.className = "atoms-slide-stage";
+    slides.forEach(function (el) {
+      var box = document.createElement("div");
+      box.className = "atoms-slide-box";
+      box.style.display = "none";
+      box.appendChild(el);
+      stage.appendChild(box);
+      boxes.push(box);
+    });
+    document.body.appendChild(stage);
+    window.addEventListener("resize", fit);
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("message", function (e) {
+      var d = e && e.data;
+      if (d && d.source === SOURCE && d.type === "goTo") { show(d.page); }
+    });
+    current = -1;
+    show(parseInt(location.hash.slice(1), 10) || 1);
+    fit();
+  }
+  if (document.readyState === "loading") { document.addEventListener("DOMContentLoaded", init); } else { init(); }
+})();
+</script>`;
+
+const MIME_TYPES = {
+  ".html": "text/html; charset=utf-8",
+  ".htm": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".mjs": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".gif": "image/gif",
+  ".ico": "image/x-icon",
+  ".woff": "font/woff",
+  ".woff2": "font/woff2",
+  ".ttf": "font/ttf",
+  ".txt": "text/plain; charset=utf-8",
+  ".md": "text/markdown; charset=utf-8",
+  ".xml": "application/xml; charset=utf-8",
+  ".wasm": "application/wasm",
+};
+
+// ---- Helpers ----
+function nowIso() {
+  return new Date().toISOString().replace(/\.\d{3}Z$/, "+00:00");
+}
+
+function newId() {
+  return crypto.randomBytes(6).toString("hex");
+}
+
+function normalizeRelPath(raw) {
+  if (typeof raw !== "string") return null;
+  if (raw.includes("\0")) return null;
+  let cleaned = raw.trim().replace(/\\/g, "/");
+  if (!cleaned || cleaned.startsWith("/") || /^[A-Za-z]:/.test(cleaned)) {
+    return null;
+  }
+  while (cleaned.startsWith("./")) cleaned = cleaned.slice(2);
+  const parts = cleaned.split("/").filter(Boolean);
+  if (parts.length === 0) return null;
+  if (parts.some((p) => p === "." || p === ".." || p.startsWith("."))) {
+    return null;
+  }
+  return parts.join("/");
+}
+
+function listFilesSorted(filesMap) {
+  return [...filesMap.keys()].sort();
+}
+
+const STORAGE_BRIDGE_JS = `<script>
+(function () {
+  var SOURCE = "atoms-preview-storage";
+  var UNSAFE = { __proto__: 1, constructor: 1, prototype: 1 };
+  var MAX_KEYS = 200;
+  var MAX_KEY_LEN = 256;
+
+  function isSafeKey(k) {
+    return typeof k === "string" && k.length > 0 && k.length <= MAX_KEY_LEN && !UNSAFE[k];
+  }
+
+  function post(msg) {
+    if (window.parent === window) { return; }
+    try {
+      window.parent.postMessage(msg, "*");
+    } catch (e) {}
+  }
+
+  function needsShim(name) {
+    if (window.origin === "null") { return true; }
+    try {
+      var s = window[name];
+      void s.length;
+      return false;
+    } catch (e) {
+      return true;
+    }
+  }
+
+  function createStorageShim(initial, notifyParent) {
+    var store = Object.create(null);
+    if (initial && typeof initial === "object") {
+      var initKeys = Object.keys(initial);
+      for (var i = 0; i < initKeys.length && i < MAX_KEYS; i++) {
+        var k = initKeys[i];
+        if (isSafeKey(k) && typeof initial[k] === "string") {
+          store[k] = initial[k];
+        }
+      }
+    }
+    var methods = {
+      getItem: function (key) {
+        var k = String(key);
+        return Object.prototype.hasOwnProperty.call(store, k) ? store[k] : null;
+      },
+      setItem: function (key, value) {
+        var k = String(key);
+        var v = String(value);
+        if (!isSafeKey(k)) { return; }
+        if (!Object.prototype.hasOwnProperty.call(store, k) && Object.keys(store).length >= MAX_KEYS) { return; }
+        store[k] = v;
+        if (notifyParent) { post({ source: SOURCE, op: "set", key: k, value: v }); }
+      },
+      removeItem: function (key) {
+        var k = String(key);
+        if (!isSafeKey(k)) { return; }
+        if (Object.prototype.hasOwnProperty.call(store, k)) {
+          delete store[k];
+          if (notifyParent) { post({ source: SOURCE, op: "remove", key: k }); }
+        }
+      },
+      clear: function () {
+        store = Object.create(null);
+        if (notifyParent) { post({ source: SOURCE, op: "clear" }); }
+      },
+      key: function (index) {
+        var keys = Object.keys(store);
+        return index >= 0 && index < keys.length ? keys[index] : null;
+      },
+      hasOwnProperty: function (key) {
+        return Object.prototype.hasOwnProperty.call(store, String(key));
+      }
+    };
+    return new Proxy(methods, {
+      get: function (target, prop) {
+        if (prop === "length") { return Object.keys(store).length; }
+        if (typeof prop === "string" && Object.prototype.hasOwnProperty.call(target, prop)) {
+          return target[prop];
+        }
+        if (typeof prop === "string" && Object.prototype.hasOwnProperty.call(store, prop)) {
+          return store[prop];
+        }
+        return undefined;
+      },
+      set: function (target, prop, value) {
+        if (typeof prop === "string" && !Object.prototype.hasOwnProperty.call(target, prop)) {
+          target.setItem(prop, value);
+          return true;
+        }
+        return false;
+      },
+      deleteProperty: function (target, prop) {
+        if (typeof prop === "string" && !Object.prototype.hasOwnProperty.call(target, prop)) {
+          target.removeItem(prop);
+          return true;
+        }
+        return false;
+      },
+      has: function (target, prop) {
+        return typeof prop === "string" && (
+          Object.prototype.hasOwnProperty.call(target, prop) ||
+          prop === "length" ||
+          Object.prototype.hasOwnProperty.call(store, prop)
+        );
+      },
+      ownKeys: function () {
+        return Object.keys(store);
+      },
+      getOwnPropertyDescriptor: function (target, prop) {
+        if (typeof prop === "string" && Object.prototype.hasOwnProperty.call(store, prop)) {
+          return { configurable: true, enumerable: true, value: store[prop], writable: true };
+        }
+        return undefined;
+      }
+    });
+  }
+
+  var initialData = window.__ATOMS_PREVIEW_STORAGE__;
+  try { delete window.__ATOMS_PREVIEW_STORAGE__; } catch (e) {}
+
+  if (needsShim("localStorage")) {
+    var localShim = createStorageShim(initialData, true);
+    try {
+      Object.defineProperty(window, "localStorage", {
+        configurable: true,
+        enumerable: true,
+        get: function () { return localShim; }
+      });
+    } catch (e) {}
+  }
+
+  if (needsShim("sessionStorage")) {
+    var sessionShim = createStorageShim(null, false);
+    try {
+      Object.defineProperty(window, "sessionStorage", {
+        configurable: true,
+        enumerable: true,
+        get: function () { return sessionShim; }
+      });
+    } catch (e) {}
+  }
+})();
+</script>`;
+
+const PREVIEW_STORAGE_MAX_KEYS = 200;
+const PREVIEW_STORAGE_MAX_KEY_LEN = 256;
+const PREVIEW_STORAGE_MAX_BYTES = 512 * 1024;
+const UNSAFE_STORAGE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+function validatePreviewStorageData(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    const err = new Error("preview storage data 必须是对象");
+    err.status = 400;
+    throw err;
+  }
+  const clean = Object.create(null);
+  const entries = Object.entries(raw);
+  if (entries.length > PREVIEW_STORAGE_MAX_KEYS) {
+    const err = new Error(`存储键数量超过上限（${PREVIEW_STORAGE_MAX_KEYS}）`);
+    err.status = 413;
+    throw err;
+  }
+  for (const [k, v] of entries) {
+    if (
+      typeof k !== "string" ||
+      k.length === 0 ||
+      k.length > PREVIEW_STORAGE_MAX_KEY_LEN ||
+      UNSAFE_STORAGE_KEYS.has(k)
+    ) {
+      continue;
+    }
+    if (typeof v !== "string") {
+      continue;
+    }
+    clean[k] = v;
+  }
+  const jsonBytes = Buffer.byteLength(JSON.stringify(clean), "utf-8");
+  if (jsonBytes > PREVIEW_STORAGE_MAX_BYTES) {
+    const err = new Error(
+      `预览存储超过大小上限（${Math.floor(PREVIEW_STORAGE_MAX_BYTES / 1024)} KB）`,
+    );
+    err.status = 413;
+    throw err;
+  }
+  return clean;
+}
+
+function safeJsonForScript(value) {
+  return JSON.stringify(value || {})
+    .replace(/</g, "\\u003c")
+    .replace(/>/g, "\\u003e")
+    .replace(/&/g, "\\u0026")
+    .replace(/\u2028/g, "\\u2028")
+    .replace(/\u2029/g, "\\u2029");
+}
+
+function injectProbe(html, slides = false, storageData = null) {
+  const storageBoot = storageData
+    ? `<script>window.__ATOMS_PREVIEW_STORAGE__=${safeJsonForScript(storageData)};</script>`
+    : "";
+  const injected = ERROR_HOOK_JS + storageBoot + STORAGE_BRIDGE_JS + (slides ? SLIDES_BRIDGE_JS : "");
+  const match = html.match(/<head\b[^>]*>/i);
+  if (match && match.index !== undefined) {
+    const at = match.index + match[0].length;
+    return html.slice(0, at) + injected + html.slice(at);
+  }
+  return injected + html;
+}
+
+// ---- Minimal pure-Node ZIP builder (uses zlib.crc32 + deflateRawSync) ----
+const CRC32_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i;
+    for (let j = 0; j < 8; j++) {
+      c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    }
+    table[i] = c >>> 0;
+  }
+  return table;
+})();
+
+function crc32(buf) {
+  if (typeof zlib.crc32 === "function") {
+    return zlib.crc32(buf) >>> 0;
+  }
+  let crc = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) {
+    crc = CRC32_TABLE[(crc ^ buf[i]) & 0xff] ^ (crc >>> 8);
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function buildZip(entries) {
+  const localParts = [];
+  const centralParts = [];
+  let offset = 0;
+
+  for (const { name, data } of entries) {
+    const nameBuf = Buffer.from(name, "utf-8");
+    const raw = Buffer.isBuffer(data) ? data : Buffer.from(data, "utf-8");
+    const compressed = zlib.deflateRawSync(raw);
+    const sum = crc32(raw);
+
+    const localHeader = Buffer.alloc(30);
+    localHeader.writeUInt32LE(0x04034b50, 0);
+    localHeader.writeUInt16LE(20, 4);
+    localHeader.writeUInt16LE(0x0800, 6); // UTF-8
+    localHeader.writeUInt16LE(8, 8); // Deflate
+    localHeader.writeUInt16LE(0, 10);
+    localHeader.writeUInt16LE(0, 12);
+    localHeader.writeUInt32LE(sum, 14);
+    localHeader.writeUInt32LE(compressed.length, 18);
+    localHeader.writeUInt32LE(raw.length, 22);
+    localHeader.writeUInt16LE(nameBuf.length, 26);
+    localHeader.writeUInt16LE(0, 28);
+
+    localParts.push(localHeader, nameBuf, compressed);
+
+    const centralHeader = Buffer.alloc(46);
+    centralHeader.writeUInt32LE(0x02014b50, 0);
+    centralHeader.writeUInt16LE(20, 4);
+    centralHeader.writeUInt16LE(20, 6);
+    centralHeader.writeUInt16LE(0x0800, 8);
+    centralHeader.writeUInt16LE(8, 10);
+    centralHeader.writeUInt16LE(0, 12);
+    centralHeader.writeUInt16LE(0, 14);
+    centralHeader.writeUInt32LE(sum, 16);
+    centralHeader.writeUInt32LE(compressed.length, 20);
+    centralHeader.writeUInt32LE(raw.length, 24);
+    centralHeader.writeUInt16LE(nameBuf.length, 28);
+    centralHeader.writeUInt16LE(0, 30);
+    centralHeader.writeUInt16LE(0, 32);
+    centralHeader.writeUInt16LE(0, 34);
+    centralHeader.writeUInt16LE(0, 36);
+    centralHeader.writeUInt32LE(0, 38);
+    centralHeader.writeUInt32LE(offset, 42);
+
+    centralParts.push(centralHeader, nameBuf);
+    offset += localHeader.length + nameBuf.length + compressed.length;
+  }
+
+  const centralBuf = Buffer.concat(centralParts);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(0, 4);
+  eocd.writeUInt16LE(0, 6);
+  eocd.writeUInt16LE(entries.length, 8);
+  eocd.writeUInt16LE(entries.length, 10);
+  eocd.writeUInt32LE(centralBuf.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+  eocd.writeUInt16LE(0, 20);
+
+  return Buffer.concat([...localParts, centralBuf, eocd]);
+}
+
+// ---- SSRF-safe gateway probe ----
+const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "0.0.0.0"]);
+
+function isDisallowedIpv4(addr) {
+  const parts = addr.split(".").map(Number);
+  if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
+    return true;
+  }
+  const [a, b] = parts;
+  if (a === 0 || a === 10 || a === 127) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  if (a >= 224) return true; // multicast + reserved
+  return false;
+}
+
+function isDisallowedIp(addr) {
+  const normalized = addr.trim().toLowerCase().replace(/^\[|\]$/g, "");
+  if (normalized.startsWith("::ffff:")) {
+    const v4 = normalized.slice(7);
+    if (net.isIPv4(v4)) return isDisallowedIpv4(v4);
+  }
+  const family = net.isIP(normalized);
+  if (family === 4) return isDisallowedIpv4(normalized);
+  if (family === 6) {
+    if (normalized === "::1" || normalized === "::") return true;
+    if (normalized.startsWith("fc") || normalized.startsWith("fd")) return true;
+    if (/^fe[89ab]/.test(normalized)) return true;
+    if (normalized.startsWith("ff")) return true;
+    return false;
+  }
+  return true;
+}
+
+function tcpConnect(host, port, timeoutMs = 3000) {
+  return new Promise((resolve, reject) => {
+    const socket = net.createConnection({ host, port });
+    const timer = setTimeout(() => {
+      socket.destroy();
+      const err = new Error("timeout");
+      err.code = "ETIMEDOUT";
+      reject(err);
+    }, timeoutMs);
+    socket.once("connect", () => {
+      clearTimeout(timer);
+      socket.destroy();
+      resolve();
+    });
+    socket.once("error", (err) => {
+      clearTimeout(timer);
+      socket.destroy();
+      reject(err);
+    });
+  });
+}
+
+async function probeGateway(baseUrl, { blockPrivate = false } = {}) {
+  const url = String(baseUrl || "").trim();
+  if (!url) {
+    return {
+      configured: false,
+      reachable: false,
+      detail: "未配置模型网关（ANTHROPIC_BASE_URL）",
+    };
+  }
+  let parsed;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return { configured: true, reachable: false, detail: `网关地址不合法：${url}` };
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return { configured: true, reachable: false, detail: `网关地址不合法：${url}` };
+  }
+  const host = parsed.hostname.replace(/^\[|\]$/g, "");
+  const port = Number(parsed.port || (parsed.protocol === "https:" ? 443 : 80));
+  if (!host) {
+    return { configured: true, reachable: false, detail: `网关地址不合法：${url}` };
+  }
+
+  let targetHost = host;
+  if (blockPrivate && !ALLOW_PRIVATE_PROBE) {
+    const lowered = host.toLowerCase();
+    if (
+      LOOPBACK_HOSTS.has(lowered) ||
+      lowered === "host.docker.internal" ||
+      lowered.endsWith(".local")
+    ) {
+      return {
+        configured: true,
+        reachable: false,
+        detail: `出于安全限制，禁止探测内网或本机地址：${host}`,
+      };
+    }
+    if (net.isIP(lowered)) {
+      if (isDisallowedIp(lowered)) {
+        return {
+          configured: true,
+          reachable: false,
+          detail: `出于安全限制，禁止探测内网或保留地址：${host}`,
+        };
+      }
+    } else {
+      let records;
+      try {
+        records = await dns.lookup(host, { all: true });
+      } catch {
+        return { configured: true, reachable: false, detail: `${host} 域名无法解析` };
+      }
+      for (const rec of records) {
+        if (isDisallowedIp(rec.address)) {
+          return {
+            configured: true,
+            reachable: false,
+            detail: `出于安全限制，域名 ${host} 解析到内网或保留地址`,
+          };
+        }
+      }
+      if (records.length > 0) targetHost = records[0].address;
+    }
+  }
+
+  try {
+    await tcpConnect(targetHost, port, 3000);
+    return { configured: true, reachable: true, detail: `${host}:${port} 可达` };
+  } catch (err) {
+    if (err?.code === "ECONNREFUSED") {
+      return { configured: true, reachable: false, detail: `${host}:${port} 拒绝连接` };
+    }
+    if (err?.code === "ETIMEDOUT") {
+      return { configured: true, reachable: false, detail: `${host}:${port} 连接超时` };
+    }
+    if (err?.code === "ENOTFOUND" || err?.code === "EAI_AGAIN") {
+      return { configured: true, reachable: false, detail: `${host} 域名无法解析` };
+    }
+    return {
+      configured: true,
+      reachable: false,
+      detail: `${host}:${port} 无法连接（${err?.code || "ERROR"}）`,
+    };
+  }
+}
+
+let healthGatewayCache = { at: 0, value: null };
+async function cachedGatewayStatus(ttlMs = 30_000) {
+  const now = Date.now();
+  if (!healthGatewayCache.value || now - healthGatewayCache.at > ttlMs) {
+    healthGatewayCache = {
+      at: now,
+      value: await probeGateway(process.env.ANTHROPIC_BASE_URL || "", {
+        blockPrivate: false,
+      }),
+    };
+  }
+  return { ...healthGatewayCache.value };
+}
+
+// ---- In-memory database seeded from backend/seed/presets ----
+const workspaces = new Map();
+const projects = new Map(); // pid -> { id, workspace_id, name, mode, model, favorited, created_at, updated_at, files: Map, messages: [], versions: [] }
+const presets = new Map(); // presetId -> { id, title, description, mode, files: Map }
+
+function initDefaultWorkspace() {
+  const now = nowIso();
+  workspaces.set(DEFAULT_WORKSPACE_ID, {
+    id: DEFAULT_WORKSPACE_ID,
+    name: DEFAULT_WORKSPACE_NAME,
+    created_at: now,
+    updated_at: now,
+  });
+}
+
+function readPresetFilesRecursive(rootDir, currentDir, outMap) {
+  if (!fs.existsSync(currentDir)) return;
+  const entries = fs.readdirSync(currentDir, { withFileTypes: true });
+  entries.sort((a, b) => a.name.localeCompare(b.name));
+  for (const entry of entries) {
+    if (entry.name.startsWith(".")) continue;
+    const fullPath = path.join(currentDir, entry.name);
+    let stat;
+    try {
+      stat = fs.lstatSync(fullPath);
+    } catch {
+      continue;
+    }
+    if (stat.isSymbolicLink()) continue;
+    if (stat.isDirectory()) {
+      readPresetFilesRecursive(rootDir, fullPath, outMap);
+    } else if (stat.isFile()) {
+      const rel = normalizeRelPath(path.relative(rootDir, fullPath));
+      if (!rel) continue;
+      try {
+        outMap.set(rel, fs.readFileSync(fullPath, "utf-8"));
+      } catch {
+        // skip unreadable files
+      }
+    }
+  }
+}
+
+function loadPresetsFromDisk() {
+  if (!fs.existsSync(SEED_PRESETS_DIR)) return;
+  const entries = fs.readdirSync(SEED_PRESETS_DIR, { withFileTypes: true });
+  entries.sort((a, b) => a.name.localeCompare(b.name));
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    const presetDir = path.join(SEED_PRESETS_DIR, entry.name);
+    const manifestPath = path.join(presetDir, "preset.json");
+    if (!fs.existsSync(manifestPath)) continue;
+    try {
+      const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf-8"));
+      const id = String(manifest.id || entry.name);
+      const title = String(manifest.title || "").trim();
+      if (!title) continue;
+      const files = new Map();
+      readPresetFilesRecursive(path.join(presetDir, "files"), path.join(presetDir, "files"), files);
+      presets.set(id, {
+        id,
+        title,
+        description: String(manifest.description || "").trim(),
+        mode: String(manifest.mode || "engineer"),
+        files,
+      });
+    } catch {
+      // skip malformed preset
+    }
+  }
+}
+
+function workspaceToDto(ws) {
+  let count = 0;
+  for (const p of projects.values()) {
+    if (p.workspace_id === ws.id) count++;
+  }
+  return {
+    id: ws.id,
+    name: ws.name,
+    is_default: ws.id === DEFAULT_WORKSPACE_ID,
+    project_count: count,
+    created_at: ws.created_at,
+    updated_at: ws.updated_at,
+  };
+}
+
+function projectToDto(p) {
+  return {
+    id: p.id,
+    workspace_id: p.workspace_id,
+    name: p.name,
+    mode: p.mode,
+    model: p.model,
+    favorited: Boolean(p.favorited),
+    has_preview: p.files.has("index.html"),
+    created_at: p.created_at,
+    updated_at: p.updated_at,
+  };
+}
+
+function snapshotVersion(p, source, summary) {
+  const maxSeq = p.versions.reduce((m, v) => Math.max(m, v.seq), 0);
+  const seq = maxSeq + 1;
+  const filesCopy = new Map(p.files);
+  p.versions.push({
+    seq,
+    summary,
+    source,
+    files: filesCopy,
+    created_at: nowIso(),
+  });
+  if (p.versions.length > MAX_SNAPSHOTS) {
+    p.versions = p.versions.slice(p.versions.length - MAX_SNAPSHOTS);
+  }
+  p.updated_at = nowIso();
+  return seq;
+}
+
+function versionsToDto(p) {
+  const maxSeq = p.versions.length ? p.versions[p.versions.length - 1].seq : null;
+  return p.versions.map((v) => ({
+    seq: v.seq,
+    summary: v.summary,
+    source: v.source,
+    files: listFilesSorted(v.files),
+    created_at: v.created_at,
+    current: v.seq === maxSeq,
+  }));
+}
+
+function clonePreset(presetId, { name, model, workspaceId } = {}) {
+  const preset = presets.get(presetId);
+  if (!preset) {
+    const err = new Error(`预置 ${presetId} 不存在`);
+    err.status = 404;
+    throw err;
+  }
+  if (preset.files.size === 0) {
+    const err = new Error(`预置 ${presetId} 没有文件`);
+    err.status = 409;
+    throw err;
+  }
+  const pid = newId();
+  const now = nowIso();
+  const targetWs =
+    workspaceId && workspaces.has(workspaceId.trim())
+      ? workspaceId.trim()
+      : DEFAULT_WORKSPACE_ID;
+  const project = {
+    id: pid,
+    workspace_id: targetWs,
+    name: String(name || "").trim() || preset.title,
+    mode: preset.mode || "engineer",
+    model: model ?? null,
+    favorited: false,
+    created_at: now,
+    updated_at: now,
+    files: new Map(preset.files),
+    messages: [],
+    versions: [],
+    previewStorage: { data: Object.create(null), updated_at: 0 },
+  };
+  projects.set(pid, project);
+  snapshotVersion(project, "preset", `来自预置：${preset.title}`);
+  return project;
+}
+
+initDefaultWorkspace();
+loadPresetsFromDisk();
+
+// ---- HTTP response helpers ----
+function sendJson(res, status, data) {
+  const body = JSON.stringify(data);
+  res.writeHead(status, {
+    "Content-Type": "application/json; charset=utf-8",
+    "Content-Length": Buffer.byteLength(body),
+  });
+  res.end(body);
+}
+
+function sendError(res, status, detail) {
+  sendJson(res, status, { detail });
+}
+
+function sendSseSingle(res, frame) {
+  res.writeHead(200, {
+    "Content-Type": "text/event-stream; charset=utf-8",
+    "Cache-Control": "no-cache",
+    Connection: "keep-alive",
+    "X-Accel-Buffering": "no",
+  });
+  res.write(`data: ${JSON.stringify(frame)}\n\n`);
+  res.end();
+}
+
+function readJsonBody(req) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+    req.on("data", (chunk) => {
+      size += chunk.length;
+      if (size > 10 * 1024 * 1024) {
+        reject(Object.assign(new Error("Payload too large"), { status: 413 }));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on("end", () => {
+      if (chunks.length === 0) return resolve({});
+      try {
+        resolve(JSON.parse(Buffer.concat(chunks).toString("utf-8")));
+      } catch {
+        reject(Object.assign(new Error("Invalid JSON"), { status: 400 }));
+      }
+    });
+    req.on("error", reject);
+  });
+}
+
+function serveStaticFile(res, method, pathname) {
+  if (!fs.existsSync(STATIC_DIR)) {
+    sendError(res, 503, "Frontend build directory not found. Run npm run build first.");
+    return;
+  }
+  let decoded;
+  try {
+    decoded = decodeURIComponent(pathname);
+  } catch {
+    sendError(res, 400, "Bad path");
+    return;
+  }
+  const rel = decoded === "/" ? "index.html" : decoded.replace(/^\/+/, "");
+  const resolved = path.resolve(STATIC_DIR, rel);
+  if (!resolved.startsWith(STATIC_DIR + path.sep) && resolved !== STATIC_DIR) {
+    sendError(res, 403, "Forbidden");
+    return;
+  }
+  let target = resolved;
+  if (!fs.existsSync(target) || fs.statSync(target).isDirectory()) {
+    target = path.join(STATIC_DIR, "index.html");
+  }
+  if (!fs.existsSync(target)) {
+    sendError(res, 404, "Not found");
+    return;
+  }
+  const ext = path.extname(target).toLowerCase();
+  const contentType = MIME_TYPES[ext] || "application/octet-stream";
+  const headers = { "Content-Type": contentType };
+  if (ext === ".html" || ext === ".htm") {
+    headers["Cache-Control"] = "no-cache";
+  }
+  if (method === "HEAD") {
+    headers["Content-Length"] = fs.statSync(target).size;
+    res.writeHead(200, headers);
+    res.end();
+    return;
+  }
+  const content = fs.readFileSync(target);
+  headers["Content-Length"] = content.length;
+  res.writeHead(200, headers);
+  res.end(content);
+}
+
+// ---- Router ----
+async function handleRequest(req, res) {
+  const method = (req.method || "GET").toUpperCase();
+  const urlObj = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
+  const pathname = urlObj.pathname;
+
+  // ---- Preview sandbox routes ----
+  if (pathname.startsWith("/preview/")) {
+    const rest = pathname.slice("/preview/".length);
+    if (!rest.includes("/")) {
+      res.writeHead(301, { Location: `/preview/${encodeURIComponent(decodeURIComponent(rest))}/` });
+      res.end();
+      return;
+    }
+    const slashIdx = rest.indexOf("/");
+    let pid;
+    let rawRel;
+    try {
+      pid = decodeURIComponent(rest.slice(0, slashIdx));
+      rawRel = decodeURIComponent(rest.slice(slashIdx + 1));
+    } catch {
+      sendError(res, 400, "Bad path");
+      return;
+    }
+    const project = projects.get(pid);
+    if (!project) {
+      sendError(res, 404, "项目不存在");
+      return;
+    }
+    if (!rawRel || rawRel.endsWith("/")) rawRel += "index.html";
+    const rel = normalizeRelPath(rawRel);
+    if (!rel || !project.files.has(rel)) {
+      sendError(res, 404, "文件不存在");
+      return;
+    }
+    const ext = path.extname(rel).toLowerCase();
+    const baseHeaders = {
+      "Access-Control-Allow-Origin": "*",
+      "Cache-Control": "no-store",
+      "Content-Security-Policy": CSP_SANDBOX,
+      "X-Content-Type-Options": "nosniff",
+      "Content-Type": MIME_TYPES[ext] || "application/octet-stream",
+    };
+    let body = project.files.get(rel);
+    if (ext === ".html" || ext === ".htm") {
+      const injectSlides = project.mode === "slides" && rel === "index.html";
+      body = injectProbe(body, injectSlides, project.previewStorage?.data || null);
+    }
+    const buf = Buffer.from(body, "utf-8");
+    baseHeaders["Content-Length"] = buf.length;
+    res.writeHead(200, baseHeaders);
+    if (method === "HEAD") {
+      res.end();
+      return;
+    }
+    res.end(buf);
+    return;
+  }
+
+  // ---- API routes ----
+  if (pathname.startsWith("/api/")) {
+    try {
+      if (pathname === "/api/health" && method === "GET") {
+        const gw = await cachedGatewayStatus();
+        sendJson(res, 200, {
+          ok: true,
+          version: APP_VERSION,
+          gateway: gw,
+          env_config: {
+            base_url: String(process.env.ANTHROPIC_BASE_URL || "").trim(),
+            api_key_configured: Boolean(String(process.env.ANTHROPIC_AUTH_TOKEN || "").trim()),
+            default_model: MODELS[0] || "",
+          },
+          budget: { used: 0, limit: DAILY_TOKEN_BUDGET, exhausted: false },
+        });
+        return;
+      }
+
+      if (pathname === "/api/gateway/probe" && method === "POST") {
+        const body = await readJsonBody(req);
+        const targetUrl = String(body.base_url || "").trim();
+        if (!targetUrl) {
+          sendJson(res, 200, {
+            configured: false,
+            reachable: false,
+            detail: "请先填写 API Base URL",
+          });
+          return;
+        }
+        const status = await probeGateway(targetUrl, { blockPrivate: true });
+        sendJson(res, 200, status);
+        return;
+      }
+
+      if (pathname === "/api/models" && method === "GET") {
+        sendJson(res, 200, { models: MODELS });
+        return;
+      }
+
+      // Workspaces
+      if (pathname === "/api/workspaces" && method === "GET") {
+        const list = [...workspaces.values()].sort((a, b) => {
+          if (a.id === DEFAULT_WORKSPACE_ID) return -1;
+          if (b.id === DEFAULT_WORKSPACE_ID) return 1;
+          return a.created_at.localeCompare(b.created_at);
+        });
+        sendJson(res, 200, list.map(workspaceToDto));
+        return;
+      }
+
+      if (pathname === "/api/workspaces" && method === "POST") {
+        const body = await readJsonBody(req);
+        const name = String(body.name || "").trim().slice(0, 40);
+        if (!name) {
+          sendError(res, 422, "工作区名称不能为空");
+          return;
+        }
+        const now = nowIso();
+        const ws = { id: newId(), name, created_at: now, updated_at: now };
+        workspaces.set(ws.id, ws);
+        sendJson(res, 200, workspaceToDto(ws));
+        return;
+      }
+
+      const wsMatch = pathname.match(/^\/api\/workspaces\/([^/]+)$/);
+      if (wsMatch) {
+        const wid = decodeURIComponent(wsMatch[1]);
+        const ws = workspaces.get(wid);
+        if (method === "PATCH") {
+          if (!ws) return sendError(res, 404, "工作区不存在");
+          const body = await readJsonBody(req);
+          const name = String(body.name || "").trim().slice(0, 40);
+          if (!name) return sendError(res, 422, "工作区名称不能为空");
+          ws.name = name;
+          ws.updated_at = nowIso();
+          sendJson(res, 200, workspaceToDto(ws));
+          return;
+        }
+        if (method === "DELETE") {
+          if (wid === DEFAULT_WORKSPACE_ID) {
+            return sendError(res, 400, "默认工作区不可删除");
+          }
+          if (!ws) return sendError(res, 404, "工作区不存在");
+          let deleted = 0;
+          for (const [pid, p] of [...projects.entries()]) {
+            if (p.workspace_id === wid) {
+              projects.delete(pid);
+              deleted++;
+            }
+          }
+          workspaces.delete(wid);
+          sendJson(res, 200, { ok: true, id: wid, deleted_projects: deleted });
+          return;
+        }
+      }
+
+      // Presets
+      if (pathname === "/api/presets" && method === "GET") {
+        const list = [...presets.values()]
+          .sort((a, b) => a.id.localeCompare(b.id))
+          .map((p) => ({
+            id: p.id,
+            title: p.title,
+            description: p.description,
+            mode: p.mode,
+            file_count: p.files.size,
+          }));
+        sendJson(res, 200, list);
+        return;
+      }
+
+      const presetCloneMatch = pathname.match(/^\/api\/presets\/([^/]+)\/clone$/);
+      if (presetCloneMatch && method === "POST") {
+        const presetId = decodeURIComponent(presetCloneMatch[1]);
+        const body = await readJsonBody(req);
+        try {
+          const project = clonePreset(presetId, {
+            name: body.name,
+            model: body.model ?? null,
+            workspaceId: body.workspace_id ?? null,
+          });
+          sendJson(res, 200, projectToDto(project));
+        } catch (err) {
+          sendError(res, err.status || 400, err.message);
+        }
+        return;
+      }
+
+      // Projects collection
+      if (pathname === "/api/projects" && method === "GET") {
+        const wsFilter = (urlObj.searchParams.get("workspace_id") || "").trim();
+        const list = [...projects.values()]
+          .filter((p) => !wsFilter || p.workspace_id === wsFilter)
+          .sort((a, b) => b.updated_at.localeCompare(a.updated_at))
+          .map(projectToDto);
+        sendJson(res, 200, list);
+        return;
+      }
+
+      if (pathname === "/api/projects" && method === "POST") {
+        const body = await readJsonBody(req);
+        const targetWs = String(body.workspace_id || "").trim() || DEFAULT_WORKSPACE_ID;
+        if (!workspaces.has(targetWs)) return sendError(res, 404, "工作区不存在");
+        const pid = newId();
+        const now = nowIso();
+        const mode = ["engineer", "team", "slides"].includes(body.mode)
+          ? body.mode
+          : "engineer";
+        const project = {
+          id: pid,
+          workspace_id: targetWs,
+          name: String(body.name || "").trim() || "未命名项目",
+          mode,
+          model: body.model ?? null,
+          favorited: false,
+          created_at: now,
+          updated_at: now,
+          files: new Map(),
+          messages: [],
+          versions: [],
+          previewStorage: { data: Object.create(null), updated_at: 0 },
+        };
+        projects.set(pid, project);
+        sendJson(res, 200, projectToDto(project));
+        return;
+      }
+
+      // Project subroutes
+      const projMatch = pathname.match(/^\/api\/projects\/([^/]+)(.*)$/);
+      if (projMatch) {
+        const pid = decodeURIComponent(projMatch[1]);
+        const sub = projMatch[2] || "";
+        const project = projects.get(pid);
+        if (!project) return sendError(res, 404, "项目不存在");
+
+        if (sub === "" && method === "GET") {
+          sendJson(res, 200, {
+            project: projectToDto(project),
+            messages: project.messages,
+            versions: versionsToDto(project),
+            files: listFilesSorted(project.files),
+            run: { active: false, turn_id: null },
+          });
+          return;
+        }
+
+        if (sub === "" && method === "PATCH") {
+          const body = await readJsonBody(req);
+          const name = String(body.name || "").trim().slice(0, 80);
+          if (!name) return sendError(res, 422, "项目名称不能为空");
+          project.name = name;
+          project.updated_at = nowIso();
+          sendJson(res, 200, projectToDto(project));
+          return;
+        }
+
+        if (sub === "" && method === "DELETE") {
+          projects.delete(pid);
+          sendJson(res, 200, { ok: true, id: pid });
+          return;
+        }
+
+        if (sub === "/favorite" && method === "PATCH") {
+          const body = await readJsonBody(req);
+          project.favorited = Boolean(body.favorited);
+          sendJson(res, 200, projectToDto(project));
+          return;
+        }
+
+        if (sub === "/preview-storage" && method === "GET") {
+          const store = project.previewStorage || { data: {}, updated_at: 0 };
+          sendJson(res, 200, {
+            data: store.data || {},
+            updated_at: Number(store.updated_at || 0),
+          });
+          return;
+        }
+
+        if (sub === "/preview-storage" && method === "PUT") {
+          const body = await readJsonBody(req);
+          const clean = validatePreviewStorageData(body.data);
+          const updatedAt =
+            typeof body.updated_at === "number" && Number.isFinite(body.updated_at)
+              ? body.updated_at
+              : Date.now();
+          project.previewStorage = { data: clean, updated_at: updatedAt };
+          sendJson(res, 200, {
+            ok: true,
+            updated_at: updatedAt,
+            count: Object.keys(clean).length,
+          });
+          return;
+        }
+
+        if (sub === "/preview-storage" && method === "DELETE") {
+          project.previewStorage = { data: Object.create(null), updated_at: Date.now() };
+          sendJson(res, 200, { ok: true });
+          return;
+        }
+
+        if (sub === "/run" && method === "GET") {
+          sendJson(res, 200, { active: false, turn_id: null });
+          return;
+        }
+
+        if (sub === "/run/stream" && method === "GET") {
+          res.writeHead(204);
+          res.end();
+          return;
+        }
+
+        if (sub === "/stop" && method === "POST") {
+          sendError(res, 404, "无进行中的任务");
+          return;
+        }
+
+        if (sub === "/chat" && method === "POST") {
+          const body = await readJsonBody(req);
+          const probeBase = body?.byok?.base_url || process.env.ANTHROPIC_BASE_URL || "";
+          if (!String(probeBase).trim()) {
+            sendSseSingle(res, {
+              type: "RUN_ERROR",
+              code: "gateway_unreachable",
+              message: "未配置模型网关（ANTHROPIC_BASE_URL），且当前 Node.js 预览环境不包含 Python claude-agent-sdk 运行时。",
+            });
+            return;
+          }
+          sendSseSingle(res, {
+            type: "RUN_ERROR",
+            code: "agent_runtime_unavailable",
+            message: "当前在线环境为 Node.js 运行时，无法直接执行原仓库的 Python claude-agent-sdk 智能体进程。你仍可克隆预置作品、在线编辑源码、实时预览、管理版本回滚及导出 ZIP/PPTX。",
+          });
+          return;
+        }
+
+        if (sub === "/export" && method === "GET") {
+          const entries = listFilesSorted(project.files).map((rel) => ({
+            name: rel,
+            data: project.files.get(rel),
+          }));
+          const zipBuf = buildZip(entries);
+          const safeName = pid.replace(/[^A-Za-z0-9._-]/g, "_") || "project";
+          res.writeHead(200, {
+            "Content-Type": "application/zip",
+            "Content-Disposition": `attachment; filename="${safeName}.zip"`,
+            "Content-Length": zipBuf.length,
+          });
+          res.end(zipBuf);
+          return;
+        }
+
+        // Files
+        if (sub === "/files" && method === "GET") {
+          const rawPath = urlObj.searchParams.get("path") || "";
+          if (!rawPath) {
+            sendJson(res, 200, { files: listFilesSorted(project.files) });
+            return;
+          }
+          const rel = normalizeRelPath(rawPath);
+          if (!rel || !project.files.has(rel)) {
+            return sendError(res, 404, "文件不存在");
+          }
+          const content = project.files.get(rel);
+          if (Buffer.byteLength(content, "utf-8") > MAX_FILE_BYTES) {
+            return sendError(res, 413, `文件超过大小上限（${Math.floor(MAX_FILE_BYTES / 1024)} KB）`);
+          }
+          sendJson(res, 200, { path: rel, content });
+          return;
+        }
+
+        if (sub === "/files" && method === "PUT") {
+          const body = await readJsonBody(req);
+          const rel = normalizeRelPath(body.path);
+          if (!rel) return sendError(res, 400, "路径越界 workspace");
+          const content = String(body.content ?? "");
+          if (Buffer.byteLength(content, "utf-8") > MAX_FILE_BYTES) {
+            return sendError(res, 413, `文件超过大小上限（${Math.floor(MAX_FILE_BYTES / 1024)} KB）`);
+          }
+          project.files.set(rel, content);
+          const seq = snapshotVersion(project, "edit", `手动编辑 ${rel}`);
+          sendJson(res, 200, { ok: true, path: rel, seq });
+          return;
+        }
+
+        if (sub === "/files/rename" && method === "POST") {
+          const body = await readJsonBody(req);
+          const oldRel = normalizeRelPath(body.old_path);
+          const newRel = normalizeRelPath(body.new_path);
+          if (!oldRel || !newRel) return sendError(res, 400, "路径越界 workspace");
+          if (!project.files.has(oldRel)) return sendError(res, 404, "原文件不存在");
+          if (newRel !== oldRel && project.files.has(newRel)) {
+            return sendError(res, 409, "目标文件已存在");
+          }
+          const content = project.files.get(oldRel);
+          project.files.delete(oldRel);
+          project.files.set(newRel, content);
+          const seq = snapshotVersion(project, "edit", `重命名 ${oldRel} → ${newRel}`);
+          sendJson(res, 200, { ok: true, old_path: oldRel, new_path: newRel, seq });
+          return;
+        }
+
+        if (sub === "/files" && method === "DELETE") {
+          const rawPath = urlObj.searchParams.get("path") || "";
+          if (!rawPath) return sendError(res, 400, "请指定要删除的文件路径");
+          const rel = normalizeRelPath(rawPath);
+          if (!rel) return sendError(res, 400, "路径越界 workspace");
+          if (!project.files.has(rel)) return sendError(res, 404, "文件不存在");
+          project.files.delete(rel);
+          const seq = snapshotVersion(project, "edit", `删除文件 ${rel}`);
+          sendJson(res, 200, { ok: true, path: rel, seq });
+          return;
+        }
+
+        // Versions
+        const verRestoreMatch = sub.match(/^\/versions\/(\d+)\/restore$/);
+        if (verRestoreMatch && method === "POST") {
+          const seq = Number(verRestoreMatch[1]);
+          const ver = project.versions.find((v) => v.seq === seq);
+          if (!ver) return sendError(res, 404, `版本 v${seq} 不存在`);
+          project.files = new Map(ver.files);
+          const newSeq = snapshotVersion(project, "restore", `回滚至 v${seq}`);
+          sendJson(res, 200, { seq: newSeq, source: "restore", summary: `回滚至 v${seq}` });
+          return;
+        }
+
+        const verMatch = sub.match(/^\/versions\/(\d+)$/);
+        if (verMatch && method === "GET") {
+          const seq = Number(verMatch[1]);
+          const ver = project.versions.find((v) => v.seq === seq);
+          if (!ver) return sendError(res, 404, `版本 v${seq} 不存在`);
+          const rawPath = urlObj.searchParams.get("path") || "";
+          if (!rawPath) {
+            sendJson(res, 200, {
+              seq: ver.seq,
+              summary: ver.summary,
+              source: ver.source,
+              created_at: ver.created_at,
+              files: listFilesSorted(ver.files),
+            });
+            return;
+          }
+          const rel = normalizeRelPath(rawPath);
+          if (!rel || !ver.files.has(rel)) {
+            return sendError(res, 404, "快照中不存在该文件");
+          }
+          sendJson(res, 200, { seq, path: rel, content: ver.files.get(rel) });
+          return;
+        }
+      }
+
+      sendError(res, 404, "Not found");
+    } catch (err) {
+      sendError(res, err.status || 500, err.message || "Internal server error");
+    }
+    return;
+  }
+
+  // ---- Frontend static SPA ----
+  serveStaticFile(res, method, pathname);
+}
+
+const server = http.createServer((req, res) => {
+  void handleRequest(req, res);
+});
+
+server.listen(PORT, HOST, () => {
+  console.log(
+    `[atoms-demo] listening on http://${HOST}:${PORT} (presets: ${presets.size})`,
+  );
+});

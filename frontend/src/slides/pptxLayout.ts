@@ -17,6 +17,8 @@ export interface GradientStop {
   alpha: number;
   /** 0..1 position; null if unspecified */
   pos: number | null;
+  /** Explicit pixel stop position (e.g. 1px dot radius in repeating snow/grid patterns) */
+  posPx?: number | null;
 }
 
 export interface ParsedLinearGradient {
@@ -27,6 +29,9 @@ export interface ParsedLinearGradient {
 export interface ParsedRadialGradient {
   cx: number;
   cy: number;
+  /** Optional explicit ellipse radii in px (if declared) */
+  rxPx?: number | null;
+  ryPx?: number | null;
   stops: GradientStop[];
 }
 
@@ -137,8 +142,38 @@ export function parseCssColor(raw: string | null | undefined): ParsedColor | nul
     return null;
   }
 
-  if (s === "white") return { hex: "FFFFFF", alpha: 1 };
-  if (s === "black") return { hex: "000000", alpha: 1 };
+  const named: Record<string, string> = {
+    white: "FFFFFF",
+    black: "000000",
+    navy: "000080",
+    midnightblue: "191970",
+    darkblue: "00008B",
+    mediumblue: "0000CD",
+    darkslateblue: "483D8B",
+    darkslategray: "2F4F4F",
+    darkslategrey: "2F4F4F",
+    slategray: "708090",
+    slategrey: "708090",
+    indigo: "4B0082",
+    charcoal: "36454F",
+    gray: "808080",
+    grey: "808080",
+    darkgray: "A9A9A9",
+    darkgrey: "A9A9A9",
+    lightgray: "D3D3D3",
+    lightgrey: "D3D3D3",
+    silver: "C0C0C0",
+    red: "FF0000",
+    blue: "0000FF",
+    green: "008000",
+    yellow: "FFFF00",
+    gold: "FFD700",
+    orange: "FFA500",
+    purple: "800080",
+    cyan: "00FFFF",
+    aqua: "00FFFF",
+  };
+  if (s in named) return { hex: named[s], alpha: 1 };
   return null;
 }
 
@@ -195,34 +230,49 @@ export function splitCssTopLevel(input: string): string[] {
   return parts;
 }
 
-function parseColorStop(seg: string): GradientStop | null {
+function parseColorStop(
+  seg: string,
+  colorResolver: (raw: string) => ParsedColor | null = parseCssColor,
+): GradientStop | null {
   const s = seg.trim();
-  // Support optional trailing stop position(s), e.g. "rgba(1,2,3,0.5) 45%" or "#fff 0% 25%"
+  // Support optional trailing stop position(s), e.g. "rgba(1,2,3,0.5) 45%", "#fff 1px", or "#fff 0% 25%"
   const posMatch = s.match(/(?:\s+(-?[\d.]+)(%|px))?(?:\s+(-?[\d.]+)(%|px))?$/);
   let pos: number | null = null;
+  let posPx: number | null = null;
   let colorStr = s;
   if (posMatch && posMatch[0] && posMatch.index !== undefined) {
-    // Only treat trailing % tokens as stop positions; px falls back to auto-spread (null)
     if (posMatch[2] === "%") {
       pos = Math.min(1, Math.max(0, Number(posMatch[1]) / 100));
+    } else if (posMatch[2] === "px") {
+      posPx = Math.max(0, Number(posMatch[1]));
     } else if (posMatch[4] === "%") {
       pos = Math.min(1, Math.max(0, Number(posMatch[3]) / 100));
+    } else if (posMatch[4] === "px") {
+      posPx = Math.max(0, Number(posMatch[3]));
     }
     colorStr = s.slice(0, posMatch.index).trim();
   }
   if (!colorStr) return null;
   if (colorStr.toLowerCase() === "transparent") {
-    return { hex: "000000", alpha: 0, pos };
+    return posPx !== null
+      ? { hex: "000000", alpha: 0, pos, posPx }
+      : { hex: "000000", alpha: 0, pos };
   }
-  const color = parseCssColor(colorStr);
+  const color = parseCssColor(colorStr) ?? colorResolver(colorStr);
   if (!color) return null;
-  return { hex: color.hex, alpha: color.alpha, pos };
+  return posPx !== null
+    ? { hex: color.hex, alpha: color.alpha, pos, posPx }
+    : { hex: color.hex, alpha: color.alpha, pos };
 }
 
 function normalizeStops(stops: GradientStop[]): GradientStop[] {
   if (stops.length === 0) return [];
   if (stops.length === 1) return [{ ...stops[0], pos: 0 }, { ...stops[0], pos: 1 }];
   const out = stops.map((s) => ({ ...s }));
+  const hasExplicitPx = out.some((s) => s.posPx !== null && s.posPx !== undefined);
+  if (hasExplicitPx && out.every((s) => s.pos === null)) {
+    return out;
+  }
   if (out[0].pos === null) out[0].pos = 0;
   if (out[out.length - 1].pos === null) out[out.length - 1].pos = 1;
   let i = 0;
@@ -269,7 +319,10 @@ function directionToAngleDeg(raw: string): number | null {
   return null;
 }
 
-export function parseLinearGradient(layer: string): ParsedLinearGradient | null {
+export function parseLinearGradient(
+  layer: string,
+  colorResolver: (raw: string) => ParsedColor | null = parseCssColor,
+): ParsedLinearGradient | null {
   const match = layer.trim().match(/^(?:repeating-)?linear-gradient\(([\s\S]*)\)$/i);
   if (!match) return null;
   const args = splitCssTopLevel(match[1]);
@@ -286,25 +339,41 @@ export function parseLinearGradient(layer: string): ParsedLinearGradient | null 
   const stops = normalizeStops(
       args
           .slice(startIdx)
-          .map(parseColorStop)
+          .map((seg) => parseColorStop(seg, colorResolver))
           .filter((s): s is GradientStop => s !== null),
   );
   if (stops.length < 2) return null;
   return { angleDeg, stops };
 }
 
-export function parseRadialGradient(layer: string): ParsedRadialGradient | null {
+export function parseRadialGradient(
+  layer: string,
+  colorResolver: (raw: string) => ParsedColor | null = parseCssColor,
+): ParsedRadialGradient | null {
   const match = layer.trim().match(/^(?:repeating-)?radial-gradient\(([\s\S]*)\)$/i);
   if (!match) return null;
   const args = splitCssTopLevel(match[1]);
   if (args.length < 2) return null;
   let cx = 0.5;
   let cy = 0.5;
+  let rxPx: number | null = null;
+  let ryPx: number | null = null;
   let startIdx = 0;
-  const firstColor = parseColorStop(args[0]);
+  const firstColor = parseColorStop(args[0], colorResolver);
   if (!firstColor) {
     startIdx = 1;
-    const atMatch = args[0].match(/at\s+(-?[\d.]+%|-?[\d.]+px|\w+)(?:\s+(-?[\d.]+%|-?[\d.]+px|\w+))?/i);
+    const shapeHeader = args[0].trim();
+    // Parse explicit px radii like "200px 160px at ..." or "120px at ..."
+    const sizePart = shapeHeader.split(/\bat\b/i)[0]?.trim() || "";
+    const pxSizes = [...sizePart.matchAll(/([\d.]+)px/gi)].map((m) => Number(m[1]));
+    if (pxSizes.length === 1 && Number.isFinite(pxSizes[0]) && pxSizes[0] > 0) {
+      rxPx = pxSizes[0];
+      ryPx = pxSizes[0];
+    } else if (pxSizes.length >= 2 && Number.isFinite(pxSizes[0]) && Number.isFinite(pxSizes[1])) {
+      rxPx = pxSizes[0];
+      ryPx = pxSizes[1];
+    }
+    const atMatch = shapeHeader.match(/at\s+(-?[\d.]+%|-?[\d.]+px|\w+)(?:\s+(-?[\d.]+%|-?[\d.]+px|\w+))?/i);
     if (atMatch) {
       const toFrac = (v: string | undefined, axis: "x" | "y"): number => {
         if (!v) return 0.5;
@@ -325,11 +394,51 @@ export function parseRadialGradient(layer: string): ParsedRadialGradient | null 
   const stops = normalizeStops(
       args
           .slice(startIdx)
-          .map(parseColorStop)
+          .map((seg) => parseColorStop(seg, colorResolver))
           .filter((s): s is GradientStop => s !== null),
   );
   if (stops.length < 2) return null;
-  return { cx, cy, stops };
+  const out: ParsedRadialGradient = { cx, cy, stops };
+  if (rxPx !== null && ryPx !== null) {
+    out.rxPx = rxPx;
+    out.ryPx = ryPx;
+  }
+  return out;
+}
+
+/** Parse CSS background-size into finite positive tile dimensions (px) when tiled. */
+export function parseBackgroundSizeTile(
+  rawSize: string | null | undefined,
+  canvasW: number,
+  canvasH: number,
+): { w: number; h: number } | null {
+  if (!rawSize) return null;
+  const first = splitCssTopLevel(rawSize)[0]?.trim().toLowerCase() || "";
+  if (!first || first === "auto" || first === "cover" || first === "contain") {
+    return null;
+  }
+  const tokens = first.split(/\s+/).filter(Boolean);
+  if (tokens.length === 0) return null;
+  const toPx = (tok: string | undefined, dim: number): number | null => {
+    if (!tok || tok === "auto") return null;
+    if (tok.endsWith("px")) {
+      const n = Number(tok.slice(0, -2));
+      return Number.isFinite(n) && n >= 2 ? n : null;
+    }
+    if (tok.endsWith("%")) {
+      const n = Number(tok.slice(0, -1));
+      return Number.isFinite(n) && n > 0 && n < 100 ? (n / 100) * dim : null;
+    }
+    return null;
+  };
+  const tw = toPx(tokens[0], canvasW);
+  const th = tokens[1] ? toPx(tokens[1], canvasH) : tw;
+  if (tw === null && th === null) return null;
+  const finalW = Math.round(tw ?? th ?? canvasW);
+  const finalH = Math.round(th ?? tw ?? canvasH);
+  if (finalW >= canvasW * 0.99 && finalH >= canvasH * 0.99) return null;
+  if (finalW < 2 || finalH < 2) return null;
+  return { w: finalW, h: finalH };
 }
 
 /** Detect CSS gradient-clipped text (background-clip: text) so it is not painted as a solid box. */
@@ -388,6 +497,43 @@ export function extractStylesheetPaths(html: string): string[] {
   return paths;
 }
 
+/** Extract safe relative CSS @import paths relative to the importing stylesheet. */
+export function extractCssImportPaths(css: string, fromCssPath: string): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const baseNorm = normalizeWorkspacePath(fromCssPath);
+  const baseParts = baseNorm ? baseNorm.split("/").slice(0, -1) : [];
+  const importRe = /@import\s+(?:url\(\s*(?:"([^"]*)"|'([^']*)'|([^)\s]+))\s*\)|"([^"]*)"|'([^']*)')/gi;
+  let m: RegExpExecArray | null;
+  while ((m = importRe.exec(css)) !== null) {
+    const raw = (m[1] ?? m[2] ?? m[3] ?? m[4] ?? m[5] ?? "").trim();
+    if (!raw || /^(?:https?:|data:|javascript:|\/\/)/i.test(raw)) continue;
+    const withoutQuery = raw.split(/[?#]/)[0].replace(/\\/g, "/");
+    if (!withoutQuery) continue;
+    const resolvedParts = withoutQuery.startsWith("/") ? [] : [...baseParts];
+    let escaped = false;
+    for (const seg of withoutQuery.split("/")) {
+      if (!seg || seg === ".") continue;
+      if (seg === "..") {
+        if (resolvedParts.length === 0) {
+          escaped = true;
+          break;
+        }
+        resolvedParts.pop();
+        continue;
+      }
+      resolvedParts.push(seg);
+    }
+    if (escaped || resolvedParts.length === 0) continue;
+    const norm = normalizeWorkspacePath(resolvedParts.join("/"));
+    if (norm && !seen.has(norm)) {
+      seen.add(norm);
+      out.push(norm);
+    }
+  }
+  return out;
+}
+
 /** Strip executable scripts, embeds, external links, and inline event handlers from untrusted slide HTML. */
 export function sanitizeDeckHtml(rawHtml: string, inlinedCss: string): string {
   let out = rawHtml
@@ -424,15 +570,19 @@ export interface ParsedBoxShadow {
 }
 
 /** Parse the first non-inset CSS box-shadow into numeric offsets/blur and color. */
-export function parseBoxShadow(raw: string | null | undefined): ParsedBoxShadow | null {
+export function parseBoxShadow(
+  raw: string | null | undefined,
+  colorResolver: (raw: string) => ParsedColor | null = parseCssColor,
+): ParsedBoxShadow | null {
   if (!raw || raw === "none") return null;
   const parts = splitCssTopLevel(raw);
   for (const part of parts) {
     const s = part.trim();
     if (!s || /\binset\b/i.test(s)) continue;
-    // Extract color token (rgb/rgba/hsl/hex) first so numeric parsing only sees lengths.
-    const colorMatch = s.match(/(rgba?\([^)]+\)|#[0-9a-fA-F]{3,8})/);
-    const color = colorMatch ? parseCssColor(colorMatch[1]) : parseCssColor(s.split(/\s+/)[0]);
+    // Extract color token (rgb/rgba/hsl/oklch/color/hex) first so numeric parsing only sees lengths.
+    const colorMatch = s.match(/((?:rgba?|hsla?|oklch|oklab|lab|lch|color|color-mix)\([^)]+\)|#[0-9a-fA-F]{3,8})/);
+    const colorToken = colorMatch ? colorMatch[1] : s.split(/\s+/)[0];
+    const color = parseCssColor(colorToken) ?? colorResolver(colorToken);
     if (!color || color.alpha <= 0.01) continue;
     const withoutColor = colorMatch ? s.replace(colorMatch[0], " ").trim() : s;
     const lengths = [...withoutColor.matchAll(/(-?[\d.]+)px/g)].map((m) => Number(m[1]));

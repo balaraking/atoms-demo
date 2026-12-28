@@ -91,3 +91,8 @@ class ChatRequest(BaseModel):
     bugfix: bool = False
     error_context: dict[str, Any] | None = None
     byok: ByokConfig | None = None
+
+
+class PreviewStorageUpdate(BaseModel):
+    data: dict[str, str]
+    updated_at: int | float | None = None

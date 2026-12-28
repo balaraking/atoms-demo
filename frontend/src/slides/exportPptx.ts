@@ -1,14 +1,17 @@
 import PptxGenJS from "pptxgenjs";
 
 import { readProjectFile } from "../api";
+import { normalizeWorkspacePath } from "../stores/agui";
 import {
   SLIDE_DESIGN_HEIGHT,
   SLIDE_DESIGN_WIDTH,
   alphaToTransparency,
+  extractCssImportPaths,
   extractStylesheetPaths,
   isBackgroundClipText,
   isBoldFontWeight,
   mapTextAlign,
+  parseBackgroundSizeTile,
   parseBoxShadow,
   parseCssColor,
   parseLinearGradient,
@@ -21,6 +24,7 @@ import {
   sanitizePptxFilename,
   shouldEncodeBackgroundAsJpeg,
   splitCssTopLevel,
+  type GradientStop,
   type ParsedColor,
 } from "./pptxLayout";
 
@@ -44,13 +48,170 @@ function rgbaCss(hex: string, alpha: number): string {
   return `rgba(${r}, ${g}, ${b}, ${alpha})`;
 }
 
+const cssColorCache = new Map<string, ParsedColor | null>();
+let colorProbeCtx: CanvasRenderingContext2D | null | undefined;
+
+function getColorProbeCtx(): CanvasRenderingContext2D | null {
+  if (colorProbeCtx !== undefined) return colorProbeCtx;
+  if (typeof document === "undefined") {
+    colorProbeCtx = null;
+    return null;
+  }
+  const canvas = document.createElement("canvas");
+  canvas.width = 1;
+  canvas.height = 1;
+  colorProbeCtx = canvas.getContext("2d", { willReadFrequently: true });
+  return colorProbeCtx;
+}
+
+/** Resolve any browser-supported CSS color (including oklch/oklab/lab/lch/color-mix/named colors). */
+function resolveCssColor(raw: string | null | undefined): ParsedColor | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const lower = trimmed.toLowerCase();
+  if (lower === "transparent" || lower === "none") return null;
+
+  const fast = parseCssColor(trimmed);
+  if (fast) return fast;
+
+  if (cssColorCache.has(lower)) return cssColorCache.get(lower) ?? null;
+
+  const ctx = getColorProbeCtx();
+  if (!ctx) return null;
+  try {
+    if (typeof CSS !== "undefined" && typeof CSS.supports === "function" && !CSS.supports("color", trimmed)) {
+      cssColorCache.set(lower, null);
+      return null;
+    }
+    ctx.clearRect(0, 0, 1, 1);
+    ctx.fillStyle = "#000000";
+    ctx.fillStyle = trimmed;
+    ctx.fillRect(0, 0, 1, 1);
+    const data = ctx.getImageData(0, 0, 1, 1).data;
+    const toHex = (n: number) => n.toString(16).toUpperCase().padStart(2, "0");
+    const parsed: ParsedColor = {
+      hex: `${toHex(data[0])}${toHex(data[1])}${toHex(data[2])}`,
+      alpha: Math.min(1, Math.max(0, data[3] / 255)),
+    };
+    if (cssColorCache.size > 512) cssColorCache.clear();
+    cssColorCache.set(lower, parsed);
+    return parsed;
+  } catch {
+    cssColorCache.set(lower, null);
+    return null;
+  }
+}
+
+function resolveStopOffset(stop: GradientStop, index: number, total: number, spanPx: number): number {
+  if (typeof stop.posPx === "number" && Number.isFinite(stop.posPx)) {
+    return Math.min(1, Math.max(0, stop.posPx / Math.max(1, spanPx)));
+  }
+  if (typeof stop.pos === "number" && Number.isFinite(stop.pos)) {
+    return Math.min(1, Math.max(0, stop.pos));
+  }
+  return total <= 1 ? 0 : index / (total - 1);
+}
+
+function parseBgPositionOffset(raw: string | undefined, containerW: number, containerH: number, itemW: number, itemH: number): { x: number; y: number } {
+  if (!raw) return { x: 0, y: 0 };
+  const tokens = raw.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const resolveAxis = (tok: string | undefined, container: number, item: number): number => {
+    if (!tok || tok === "left" || tok === "top") return 0;
+    if (tok === "right" || tok === "bottom") return container - item;
+    if (tok === "center") return (container - item) / 2;
+    if (tok.endsWith("%")) {
+      const pct = Number(tok.slice(0, -1));
+      return Number.isFinite(pct) ? ((container - item) * pct) / 100 : 0;
+    }
+    if (tok.endsWith("px")) {
+      const px = Number(tok.slice(0, -2));
+      return Number.isFinite(px) ? px : 0;
+    }
+    return 0;
+  };
+  return {
+    x: resolveAxis(tokens[0], containerW, itemW),
+    y: resolveAxis(tokens[1] ?? (tokens[0] === "center" ? "center" : "0px"), containerH, itemH),
+  };
+}
+
+function paintGradientToRect(
+  ctx: CanvasRenderingContext2D,
+  layer: string,
+  w: number,
+  h: number,
+): boolean {
+  const lin = parseLinearGradient(layer, resolveCssColor);
+  if (lin) {
+    const rad = ((lin.angleDeg - 90) * Math.PI) / 180;
+    const dx = Math.cos(rad);
+    const dy = Math.sin(rad);
+    const len = Math.max(1, Math.abs(w * dx) + Math.abs(h * dy));
+    const x0 = w / 2 - (dx * len) / 2;
+    const y0 = h / 2 - (dy * len) / 2;
+    const x1 = w / 2 + (dx * len) / 2;
+    const y1 = h / 2 + (dy * len) / 2;
+    const g = ctx.createLinearGradient(x0, y0, x1, y1);
+    for (let i = 0; i < lin.stops.length; i++) {
+      const stop = lin.stops[i];
+      const offset = resolveStopOffset(stop, i, lin.stops.length, len);
+      g.addColorStop(offset, rgbaCss(stop.hex, stop.alpha));
+    }
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, w, h);
+    return true;
+  }
+
+  const radGrad = parseRadialGradient(layer, resolveCssColor);
+  if (radGrad) {
+    const cx = radGrad.cx * w;
+    const cy = radGrad.cy * h;
+    const hasExplicitRadii =
+      typeof radGrad.rxPx === "number" &&
+      radGrad.rxPx > 0 &&
+      typeof radGrad.ryPx === "number" &&
+      radGrad.ryPx > 0;
+    if (hasExplicitRadii) {
+      const rx = radGrad.rxPx!;
+      const ry = radGrad.ryPx!;
+      const scaleY = ry / rx;
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.scale(1, scaleY);
+      const g = ctx.createRadialGradient(0, 0, 0, 0, 0, rx);
+      for (let i = 0; i < radGrad.stops.length; i++) {
+        const stop = radGrad.stops[i];
+        const offset = resolveStopOffset(stop, i, radGrad.stops.length, rx);
+        g.addColorStop(offset, rgbaCss(stop.hex, stop.alpha));
+      }
+      ctx.fillStyle = g;
+      ctx.fillRect(-cx - 2, (-cy - 2) / scaleY, w + 4, (h + 4) / scaleY);
+      ctx.restore();
+    } else {
+      const r = Math.max(1, Math.hypot(Math.max(cx, w - cx), Math.max(cy, h - cy)));
+      const g = ctx.createRadialGradient(cx, cy, 0, cx, cy, r);
+      for (let i = 0; i < radGrad.stops.length; i++) {
+        const stop = radGrad.stops[i];
+        const offset = resolveStopOffset(stop, i, radGrad.stops.length, r);
+        g.addColorStop(offset, rgbaCss(stop.hex, stop.alpha));
+      }
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, w, h);
+    }
+    return true;
+  }
+
+  return false;
+}
+
 function paintStyleBackground(
     ctx: CanvasRenderingContext2D,
     style: CSSStyleDeclaration,
     cw: number,
     ch: number,
 ): boolean {
-  const bgColor = parseCssColor(style.backgroundColor);
+  const bgColor = resolveCssColor(style.backgroundColor);
   const bgImage = style.backgroundImage && style.backgroundImage !== "none" ? style.backgroundImage : "";
   const hasVisibleColor = bgColor !== null && bgColor.alpha > 0.01;
   let painted = false;
@@ -62,40 +223,59 @@ function paintStyleBackground(
   }
 
   if (bgImage) {
-    // CSS paints multiple background layers front-to-back, so reverse for canvas painting.
-    const layers = splitCssTopLevel(bgImage).reverse();
-    for (const layer of layers) {
-      const lin = parseLinearGradient(layer);
-      if (lin) {
-        const rad = ((lin.angleDeg - 90) * Math.PI) / 180;
-        const dx = Math.cos(rad);
-        const dy = Math.sin(rad);
-        const len = Math.abs(cw * dx) + Math.abs(ch * dy);
-        const x0 = cw / 2 - (dx * len) / 2;
-        const y0 = ch / 2 - (dy * len) / 2;
-        const x1 = cw / 2 + (dx * len) / 2;
-        const y1 = ch / 2 + (dy * len) / 2;
-        const g = ctx.createLinearGradient(x0, y0, x1, y1);
-        for (const stop of lin.stops) {
-          g.addColorStop(stop.pos ?? 0, rgbaCss(stop.hex, stop.alpha));
+    const rawLayers = splitCssTopLevel(bgImage);
+    const sizeTokens = splitCssTopLevel(style.backgroundSize || "");
+    const repeatTokens = splitCssTopLevel(style.backgroundRepeat || "");
+    const posTokens = splitCssTopLevel(style.backgroundPosition || "");
+
+    // CSS paints multiple background layers front-to-back, so iterate from last to first.
+    for (let i = rawLayers.length - 1; i >= 0; i--) {
+      const layer = rawLayers[i];
+      const sizeRaw = sizeTokens.length > 0 ? sizeTokens[i % sizeTokens.length] : "";
+      const repeatRaw = (repeatTokens.length > 0 ? repeatTokens[i % repeatTokens.length] : "repeat")
+        .trim()
+        .toLowerCase();
+      const posRaw = posTokens.length > 0 ? posTokens[i % posTokens.length] : "";
+
+      try {
+        const tile = parseBackgroundSizeTile(sizeRaw, cw, ch);
+        if (tile) {
+          const tileCanvas = document.createElement("canvas");
+          tileCanvas.width = tile.w;
+          tileCanvas.height = tile.h;
+          const tctx = tileCanvas.getContext("2d");
+          if (!tctx || !paintGradientToRect(tctx, layer, tile.w, tile.h)) continue;
+
+          if (repeatRaw === "no-repeat") {
+            const offset = parseBgPositionOffset(posRaw, cw, ch, tile.w, tile.h);
+            ctx.drawImage(tileCanvas, offset.x, offset.y);
+            painted = true;
+          } else {
+            const repeatMode: "repeat" | "repeat-x" | "repeat-y" =
+              repeatRaw === "repeat-x"
+                ? "repeat-x"
+                : repeatRaw === "repeat-y"
+                  ? "repeat-y"
+                  : "repeat";
+            const pattern = ctx.createPattern(tileCanvas, repeatMode);
+            if (pattern) {
+              const offset = parseBgPositionOffset(posRaw, cw, ch, tile.w, tile.h);
+              ctx.save();
+              ctx.translate(offset.x % tile.w, offset.y % tile.h);
+              ctx.fillStyle = pattern;
+              ctx.fillRect(-tile.w, -tile.h, cw + tile.w * 2, ch + tile.h * 2);
+              ctx.restore();
+              painted = true;
+            }
+          }
+          continue;
         }
-        ctx.fillStyle = g;
-        ctx.fillRect(0, 0, cw, ch);
-        painted = true;
-        continue;
-      }
-      const radGrad = parseRadialGradient(layer);
-      if (radGrad) {
-        const cx = radGrad.cx * cw;
-        const cy = radGrad.cy * ch;
-        const r = Math.hypot(Math.max(cx, cw - cx), Math.max(cy, ch - cy));
-        const g = ctx.createRadialGradient(cx, cy, 0, cx, cy, r);
-        for (const stop of radGrad.stops) {
-          g.addColorStop(stop.pos ?? 0, rgbaCss(stop.hex, stop.alpha));
+
+        if (paintGradientToRect(ctx, layer, cw, ch)) {
+          painted = true;
         }
-        ctx.fillStyle = g;
-        ctx.fillRect(0, 0, cw, ch);
-        painted = true;
+      } catch {
+        // Ignore a single unsupported/malformed layer so base background layers stay intact.
       }
     }
   }
@@ -110,7 +290,7 @@ function renderBackgroundToDataUrl(
     borderRadiusPx = 0,
     isFullSlide = false,
 ): string | null {
-  const bgColor = parseCssColor(style.backgroundColor);
+  const bgColor = resolveCssColor(style.backgroundColor);
   const bgImage = style.backgroundImage && style.backgroundImage !== "none" ? style.backgroundImage : "";
   const hasVisibleColor = bgColor !== null && bgColor.alpha > 0.01;
   if (!hasVisibleColor && !bgImage) return null;
@@ -132,7 +312,7 @@ function renderBackgroundToDataUrl(
   });
 
   if (useJpeg) {
-    ctx.fillStyle = "#FFFFFF";
+    ctx.fillStyle = bgColor && bgColor.alpha >= 0.99 ? rgbaCss(bgColor.hex, 1) : "#FFFFFF";
     ctx.fillRect(0, 0, cw, ch);
   }
 
@@ -153,22 +333,54 @@ function renderBackgroundToDataUrl(
   return useJpeg ? canvas.toDataURL("image/jpeg", 0.88) : canvas.toDataURL("image/png");
 }
 
-/** Composite effective slide background bottom-to-top (html -> body -> ancestors -> slide). */
+function isFullBleedBgPseudo(pst: CSSStyleDeclaration | null, cw: number, ch: number): boolean {
+  if (!pst || pst.content === "none" || pst.content === "normal") return false;
+  if (pst.display === "none" || pst.visibility === "hidden") return false;
+  const opacity = Number(pst.opacity);
+  if (Number.isFinite(opacity) && opacity <= 0.01) return false;
+  const isAbsOrFixed = pst.position === "absolute" || pst.position === "fixed";
+  if (!isAbsOrFixed) return false;
+  const rawContent = pst.content.replace(/^["']|["']$/g, "").trim();
+  if (rawContent !== "") return false;
+  const w = parseFloat(pst.width) || 0;
+  const h = parseFloat(pst.height) || 0;
+  if (w < cw * 0.8 || h < ch * 0.8) return false;
+  const bgColor = resolveCssColor(pst.backgroundColor);
+  const hasImage = Boolean(pst.backgroundImage && pst.backgroundImage !== "none");
+  return hasImage || (bgColor !== null && bgColor.alpha > 0.01);
+}
+
+/** Composite effective slide background bottom-to-top (html -> body -> ancestors -> slide + full-bleed pseudos). */
 function resolveSlideBackground(
     slideEl: HTMLElement,
     doc: Document,
     win: Window,
-): { data?: string; path?: string; color?: string } {
+    slideIndex: number,
+): { bg: { data?: string; path?: string; color?: string }; consumedSlidePseudos: Set<"::before" | "::after"> } {
+  const cw = SLIDE_DESIGN_WIDTH;
+  const ch = SLIDE_DESIGN_HEIGHT;
   const chain: CSSStyleDeclaration[] = [];
+  const consumedSlidePseudos = new Set<"::before" | "::after">();
   const seen = new Set<Element>();
-  const push = (el: Element | null) => {
+
+  const pushElWithPseudos = (el: Element | null, includePseudos: boolean, isSlide: boolean) => {
     if (!el || seen.has(el)) return;
     seen.add(el);
     chain.push(win.getComputedStyle(el));
+    if (includePseudos) {
+      for (const pseudo of ["::before", "::after"] as const) {
+        const pst = win.getComputedStyle(el, pseudo);
+        if (isFullBleedBgPseudo(pst, cw, ch)) {
+          chain.push(pst);
+          if (isSlide) consumedSlidePseudos.add(pseudo);
+        }
+      }
+    }
   };
 
-  push(doc.documentElement);
-  push(doc.body);
+  pushElWithPseudos(doc.documentElement, true, false);
+  pushElWithPseudos(doc.body, true, false);
+
   const ancestors: Element[] = [];
   let cur: Element | null = slideEl;
   while (cur && cur !== doc.body && cur !== doc.documentElement) {
@@ -176,39 +388,45 @@ function resolveSlideBackground(
     cur = cur.parentElement;
   }
   for (let i = ancestors.length - 1; i >= 0; i--) {
-    push(ancestors[i]);
+    const isSlide = ancestors[i] === slideEl;
+    pushElWithPseudos(ancestors[i], isSlide, isSlide);
   }
 
   const hasAnyImage = chain.some((st) => st.backgroundImage && st.backgroundImage !== "none");
   const visibleColors = chain
-      .map((st) => parseCssColor(st.backgroundColor))
+      .map((st) => resolveCssColor(st.backgroundColor))
       .filter((c): c is ParsedColor => c !== null && c.alpha > 0.01);
 
   if (!hasAnyImage) {
     const topOpaque = [...visibleColors].reverse().find((c) => c.alpha >= 0.99);
     const fallback = topOpaque ?? visibleColors[visibleColors.length - 1];
-    return { color: fallback ? fallback.hex : "FFFFFF" };
+    return {
+      bg: { color: fallback ? fallback.hex : "FFFFFF" },
+      consumedSlidePseudos,
+    };
   }
 
-  const cw = SLIDE_DESIGN_WIDTH;
-  const ch = SLIDE_DESIGN_HEIGHT;
   const canvas = document.createElement("canvas");
   canvas.width = cw;
   canvas.height = ch;
   const ctx = canvas.getContext("2d");
-  if (!ctx) return { color: "FFFFFF" };
+  if (!ctx) return { bg: { color: "FFFFFF" }, consumedSlidePseudos };
 
-  // Start from white only beneath all real document/body/slide layers
-  ctx.fillStyle = "#FFFFFF";
+  // Start from the bottom-most opaque background color if present so translucent glows never flash white
+  const firstOpaque = visibleColors.find((c) => c.alpha >= 0.99);
+  ctx.fillStyle = firstOpaque ? rgbaCss(firstOpaque.hex, 1) : "#FFFFFF";
   ctx.fillRect(0, 0, cw, ch);
 
   let painted = false;
   for (const st of chain) {
     if (paintStyleBackground(ctx, st, cw, ch)) painted = true;
   }
-  if (!painted) return { color: "FFFFFF" };
-  // Pass path hint so pptxgenjs writes .jpeg matching the image/jpeg payload instead of .png
-  return { data: canvas.toDataURL("image/jpeg", 0.88), path: "slide-bg.jpeg" };
+  if (!painted) return { bg: { color: "FFFFFF" }, consumedSlidePseudos };
+  // Use a unique path per slide so PowerPoint/WPS never deduplicate or drop slide backgrounds
+  return {
+    bg: { data: canvas.toDataURL("image/jpeg", 0.88), path: `slide-bg-${slideIndex + 1}.jpeg` },
+    consumedSlidePseudos,
+  };
 }
 
 function serializeSvgToDataUrl(svg: SVGSVGElement, w: number, h: number, win: Window): Promise<string | null> {
@@ -296,7 +514,7 @@ function collectBorderSides(st: CSSStyleDeclaration): {
 } {
   const side = (wRaw: string, styleRaw: string, cRaw: string) => {
     const width = styleRaw === "none" || styleRaw === "hidden" ? 0 : parseFloat(wRaw) || 0;
-    const color = width > 0 ? parseCssColor(cRaw) : null;
+    const color = width > 0 ? resolveCssColor(cRaw) : null;
     return { width: color && color.alpha > 0.01 ? width : 0, color };
   };
   return {
@@ -322,7 +540,7 @@ function hasBlockChild(el: Element, win: Window): boolean {
 function elementHasVisibleBox(st: CSSStyleDeclaration): boolean {
   const isClipText = isBackgroundClipText(st);
   if (!isClipText) {
-    const bg = parseCssColor(st.backgroundColor);
+    const bg = resolveCssColor(st.backgroundColor);
     if (bg && bg.alpha > 0.01) return true;
     if (st.backgroundImage && st.backgroundImage !== "none") return true;
   }
@@ -334,8 +552,8 @@ function elementHasVisibleBox(st: CSSStyleDeclaration): boolean {
 function resolveTextColor(el: Element, slideRoot: Element, win: Window): ParsedColor {
   const st = win.getComputedStyle(el);
   const fillRaw = (st as CSSStyleDeclaration & { webkitTextFillColor?: string }).webkitTextFillColor;
-  const fillParsed = parseCssColor(fillRaw);
-  const colorParsed = parseCssColor(st.color);
+  const fillParsed = resolveCssColor(fillRaw);
+  const colorParsed = resolveCssColor(st.color);
   const effective = fillParsed ?? colorParsed;
 
   if (effective && effective.alpha > 0.1) {
@@ -442,7 +660,7 @@ function buildPptxShadow(
     rawShadow: string | null | undefined,
     opacityScale: number,
 ): PptxGenJS.ShadowProps | undefined {
-  const parsed = parseBoxShadow(rawShadow);
+  const parsed = parseBoxShadow(rawShadow, resolveCssColor);
   if (!parsed) return undefined;
   const distPx = Math.hypot(parsed.offsetX, parsed.offsetY);
   const angleRad = Math.atan2(parsed.offsetY, parsed.offsetX);
@@ -512,7 +730,7 @@ function renderPseudoElement(
         });
       }
     } else {
-      const bg = parseCssColor(pst.backgroundColor);
+      const bg = resolveCssColor(pst.backgroundColor);
       if (bg && bg.alpha * op > 0.01) {
         const isCircle = radiusPx >= Math.min(pw, ph) * 0.45;
         slide.addShape(
@@ -537,7 +755,7 @@ function renderPseudoElement(
   // Render decorative pseudo-element glyphs (e.g., CSS snowflakes "❄", bullets, icons)
   const text = rawContent.trim();
   if (text && text !== " ") {
-    const color = parseCssColor(pst.color) ?? { hex: "FFFFFF", alpha: 1 };
+    const color = resolveCssColor(pst.color) ?? { hex: "FFFFFF", alpha: 1 };
     slide.addText(text, {
       x: pxToInX(px),
       y: pxToInY(py),
@@ -559,6 +777,7 @@ async function renderSlideToPptx(
     slideEl: HTMLElement,
     win: Window,
     doc: Document,
+    slideIndex: number,
     note?: string,
 ) {
   const slide = pptx.addSlide();
@@ -567,10 +786,13 @@ async function renderSlideToPptx(
   }
   const slideRect = slideEl.getBoundingClientRect();
 
-  // 1) Composite slide background (html -> body -> ancestors -> slide) so dark deck themes survive export
-  slide.background = resolveSlideBackground(slideEl, doc, win);
+  // 1) Composite slide background (html -> body -> ancestors -> slide + full-bleed pseudos)
+  const { bg, consumedSlidePseudos } = resolveSlideBackground(slideEl, doc, win, slideIndex);
+  slide.background = bg;
 
-  renderPseudoElement(pptx, slide, slideEl, "::before", { x: 0, y: 0, w: SLIDE_DESIGN_WIDTH, h: SLIDE_DESIGN_HEIGHT }, slideEl, win);
+  if (!consumedSlidePseudos.has("::before")) {
+    renderPseudoElement(pptx, slide, slideEl, "::before", { x: 0, y: 0, w: SLIDE_DESIGN_WIDTH, h: SLIDE_DESIGN_HEIGHT }, slideEl, win);
+  }
 
   const handledTextParents = new WeakSet<Node>();
 
@@ -602,7 +824,7 @@ async function renderSlideToPptx(
 
       if (isInsideSlide(box) && elementHasVisibleBox(st)) {
         const opacity = effectiveOpacity(el, slideEl, win);
-        const bg = parseCssColor(st.backgroundColor);
+        const bg = resolveCssColor(st.backgroundColor);
         const radiusPx = parseFloat(st.borderTopLeftRadius) || 0;
         const borders = collectBorderSides(st);
         const hasUniformBorder =
@@ -814,7 +1036,9 @@ async function renderSlideToPptx(
   }
 
   await walk(slideEl);
-  renderPseudoElement(pptx, slide, slideEl, "::after", { x: 0, y: 0, w: SLIDE_DESIGN_WIDTH, h: SLIDE_DESIGN_HEIGHT }, slideEl, win);
+  if (!consumedSlidePseudos.has("::after")) {
+    renderPseudoElement(pptx, slide, slideEl, "::after", { x: 0, y: 0, w: SLIDE_DESIGN_WIDTH, h: SLIDE_DESIGN_HEIGHT }, slideEl, win);
+  }
 }
 
 /** Build a .pptx file from a sanitized HTML/CSS deck inside a no-script sandboxed iframe. */
@@ -882,7 +1106,7 @@ export async function exportDeckToPptx(source: DeckSource): Promise<ExportPptxRe
       }
       // Force layout before measuring rects
       void el.getBoundingClientRect();
-      await renderSlideToPptx(pptx, el, win, doc, source.speakerNotes?.[idx + 1]);
+      await renderSlideToPptx(pptx, el, win, doc, idx, source.speakerNotes?.[idx + 1]);
     }
 
     await pptx.writeFile({ fileName: source.fileName });
@@ -892,7 +1116,9 @@ export async function exportDeckToPptx(source: DeckSource): Promise<ExportPptxRe
   }
 }
 
-/** Load workspace index.html + referenced local CSS files and export as a real .pptx file. */
+const MAX_IMPORTED_CSS_FILES = 24;
+
+/** Load workspace index.html + referenced local CSS files (including relative @imports) and export as .pptx. */
 export async function exportProjectSlidesToPptx(
     pid: string,
     projectName: string | undefined,
@@ -902,17 +1128,35 @@ export async function exportProjectSlidesToPptx(
   const indexRes = await readProjectFile(pid, "index.html");
   const html = indexRes.content;
   const linked = extractStylesheetPaths(html);
-  const availableSet = new Set(files);
-  const cssToLoad = linked.filter((p) => availableSet.size === 0 || availableSet.has(p));
-
+  const availableSet = new Set(
+    files.map((p) => normalizeWorkspacePath(p)).filter((p): p is string => Boolean(p)),
+  );
+  const visited = new Set<string>();
   const cssChunks: string[] = [];
-  for (const cssPath of cssToLoad) {
+
+  const loadCssRecursive = async (cssPath: string) => {
+    if (visited.has(cssPath) || visited.size >= MAX_IMPORTED_CSS_FILES) return;
+    if (availableSet.size > 0 && !availableSet.has(cssPath)) return;
+    visited.add(cssPath);
     try {
       const res = await readProjectFile(pid, cssPath);
-      cssChunks.push(res.content);
+      const imported = extractCssImportPaths(res.content, cssPath);
+      for (const imp of imported) {
+        await loadCssRecursive(imp);
+      }
+      // Strip resolved @import statements so the browser never attempts broken relative fetches
+      const stripped = res.content.replace(
+        /@import\s+(?:url\(\s*(?:"[^"]*"|'[^']*'|[^)]*)\s*\)|"[^"]*"|'[^']*')[^;]*;/gi,
+        "",
+      );
+      cssChunks.push(stripped);
     } catch {
       /* Missing optional stylesheet: skip gracefully */
     }
+  };
+
+  for (const cssPath of linked) {
+    await loadCssRecursive(cssPath);
   }
 
   return exportDeckToPptx({

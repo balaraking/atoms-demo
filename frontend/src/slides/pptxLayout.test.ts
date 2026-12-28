@@ -2,10 +2,12 @@ import { describe, expect, it } from "vitest";
 
 import {
   alphaToTransparency,
+  extractCssImportPaths,
   extractStylesheetPaths,
   isBackgroundClipText,
   isBoldFontWeight,
   mapTextAlign,
+  parseBackgroundSizeTile,
   parseBoxShadow,
   parseCssColor,
   parseLinearGradient,
@@ -192,5 +194,72 @@ describe("pptxLayout", () => {
           isFullSlide: false,
         }),
     ).toBe(false);
+  });
+
+  it("preserves px stop positions and explicit radii for snow/dot patterns instead of stretching them", () => {
+    const snowDot = parseRadialGradient("radial-gradient(circle, rgba(255,255,255,0.6) 1px, transparent 1px)");
+    expect(snowDot?.stops).toEqual([
+      { hex: "FFFFFF", alpha: 0.6, pos: null, posPx: 1 },
+      { hex: "000000", alpha: 0, pos: null, posPx: 1 },
+    ]);
+
+    const sizedGlow = parseRadialGradient("radial-gradient(200px 160px at 20% 30%, rgba(125,211,252,0.3), transparent 70%)");
+    expect(sizedGlow?.cx).toBeCloseTo(0.2);
+    expect(sizedGlow?.cy).toBeCloseTo(0.3);
+    expect(sizedGlow?.rxPx).toBe(200);
+    expect(sizedGlow?.ryPx).toBe(160);
+
+    const gridLine = parseLinearGradient("linear-gradient(90deg, rgba(255,255,255,0.1) 1px, transparent 1px)");
+    expect(gridLine?.stops).toEqual([
+      { hex: "FFFFFF", alpha: 0.1, pos: null, posPx: 1 },
+      { hex: "000000", alpha: 0, pos: null, posPx: 1 },
+    ]);
+  });
+
+  it("parses tiled background-size dimensions and ignores full-bleed keywords", () => {
+    expect(parseBackgroundSizeTile("60px 60px", 1280, 720)).toEqual({ w: 60, h: 60 });
+    expect(parseBackgroundSizeTile("120px", 1280, 720)).toEqual({ w: 120, h: 120 });
+    expect(parseBackgroundSizeTile("25% 50%", 1280, 720)).toEqual({ w: 320, h: 360 });
+    expect(parseBackgroundSizeTile("auto", 1280, 720)).toBeNull();
+    expect(parseBackgroundSizeTile("cover", 1280, 720)).toBeNull();
+    expect(parseBackgroundSizeTile("100% 100%", 1280, 720)).toBeNull();
+  });
+
+  it("extracts safe relative CSS @import paths and blocks external/traversal imports", () => {
+    const css = `
+      @import "./tokens.css?v=2";
+      @import url("theme/dark.css");
+      @import url(https://cdn.example.com/reset.css);
+      @import url("data:text/css,body{}");
+      @import "../../outside.css";
+      @import "./tokens.css";
+    `;
+    expect(extractCssImportPaths(css, "styles/main.css")).toEqual([
+      "styles/tokens.css",
+      "styles/theme/dark.css",
+    ]);
+  });
+
+  it("parses dark named colors and supports custom CSS Color 4 resolver callbacks", () => {
+    expect(parseCssColor("navy")).toEqual({ hex: "000080", alpha: 1 });
+    expect(parseCssColor("midnightblue")).toEqual({ hex: "191970", alpha: 1 });
+    expect(parseCssColor("darkslateblue")).toEqual({ hex: "483D8B", alpha: 1 });
+
+    const mockResolver = (raw: string) =>
+      raw.startsWith("oklch(") ? { hex: "081426", alpha: 1 } : null;
+    const grad = parseLinearGradient("linear-gradient(160deg, oklch(0.18 0.05 260) 0%, #070d1b 100%)", mockResolver);
+    expect(grad).toEqual({
+      angleDeg: 160,
+      stops: [
+        { hex: "081426", alpha: 1, pos: 0 },
+        { hex: "070D1B", alpha: 1, pos: 1 },
+      ],
+    });
+    expect(parseBoxShadow("0px 10px 24px oklch(0.18 0.05 260)", mockResolver)).toEqual({
+      offsetX: 0,
+      offsetY: 10,
+      blur: 24,
+      color: { hex: "081426", alpha: 1 },
+    });
   });
 });
