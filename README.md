@@ -54,7 +54,8 @@ mkdir -p data && docker run -d -p 8000:8000 \
 ```bash
 # 后端（:8000）
 python3.11 -m venv .venv && .venv/bin/pip install -e '.[dev]'
-.venv/bin/uvicorn app.main:create_app --factory --port 8000
+# --timeout-keep-alive 75：避免 Safari 复用服务端 5s 默认超时已关闭的空闲连接（见 Dockerfile 注释）
+.venv/bin/uvicorn app.main:create_app --factory --port 8000 --timeout-keep-alive 75
 
 # 前端（任选其一，/api 与 /preview 自动代理到 :8000）
 npm run dev                  # 根目录启动：http://localhost:3000

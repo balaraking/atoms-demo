@@ -81,4 +81,8 @@ EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=8s --start-period=20s --retries=3 \
     CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=5)" || exit 1
 
-CMD ["uvicorn", "app.main:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--forwarded-allow-ips=*"]
+# --timeout-keep-alive：uvicorn 默认 5s 就关闭空闲 keep-alive 连接，正好落在
+# 用户看完回答、准备追问的时间点；Safari 18+ 复用已被服务端 FIN 的连接时会直接报
+# "网络连接已中断"（WebKit bug 318554 / 215631）。调到 75s（高于 Safari 约 60s 的
+# 连接池空闲窗口），让浏览器先放弃空闲连接，避免复用已关闭连接。
+CMD ["uvicorn", "app.main:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--forwarded-allow-ips=*", "--timeout-keep-alive", "75"]

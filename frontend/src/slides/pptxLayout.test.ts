@@ -3,12 +3,14 @@ import { describe, expect, it } from "vitest";
 import {
   alphaToTransparency,
   extractStylesheetPaths,
+  isBackgroundClipText,
   isBoldFontWeight,
   mapTextAlign,
   parseBoxShadow,
   parseCssColor,
   parseLinearGradient,
   parseRadialGradient,
+  pickGradientTextColor,
   pxToInX,
   pxToInY,
   pxToPt,
@@ -108,8 +110,36 @@ describe("pptxLayout", () => {
     expect(clean).not.toMatch(/<link/i);
     expect(clean).not.toMatch(/onclick=/i);
     expect(clean).not.toMatch(/javascript:/i);
+    expect(clean).not.toMatch(/background:#ffffff!important/i);
     expect(clean).toContain("body { color: red; }");
     expect(clean).toContain('class="slide"');
+  });
+
+  it("handles hsl colors, extended gradient syntax, and background-clip:text helpers", () => {
+    expect(parseCssColor("hsl(220, 60%, 10%)")?.hex).toBe("0A1429");
+    expect(parseCssColor("hsla(45 90% 60% / 50%)")?.alpha).toBeCloseTo(0.5);
+
+    const interp = parseLinearGradient("linear-gradient(in srgb to bottom, #0b1630 0% 20%, #070d1b 100%)");
+    expect(interp).toEqual({
+      angleDeg: 180,
+      stops: [
+        { hex: "0B1630", alpha: 1, pos: 0 },
+        { hex: "070D1B", alpha: 1, pos: 1 },
+      ],
+    });
+    expect(parseLinearGradient("repeating-linear-gradient(1rad, #111111, #222222)")?.stops).toHaveLength(2);
+    expect(parseRadialGradient("radial-gradient(circle at 20%, rgba(255,200,0,0.4), transparent 70%)")?.cx).toBeCloseTo(0.2);
+
+    expect(isBackgroundClipText({ webkitBackgroundClip: "text" })).toBe(true);
+    expect(isBackgroundClipText({ backgroundClip: "border-box" })).toBe(false);
+    expect(pickGradientTextColor("linear-gradient(180deg, #ffffff 0%, #f5c451 100%)")).toEqual({
+      hex: "FAE2A8",
+      alpha: 1,
+    });
+    expect(pickGradientTextColor("linear-gradient(180deg, transparent 0%, #f5c451 100%)")).toEqual({
+      hex: "F5C451",
+      alpha: 1,
+    });
   });
 
   it("parses non-inset CSS box-shadow tokens", () => {
@@ -131,36 +161,36 @@ describe("pptxLayout", () => {
 
   it("encodes opaque square backgrounds as JPEG while keeping rounded/transparent layers PNG", () => {
     expect(
-      shouldEncodeBackgroundAsJpeg({
-        bgColor: { hex: "0B132B", alpha: 1 },
-        bgImage: "linear-gradient(135deg, #0b132b 0%, #1c2541 100%)",
-        borderRadiusPx: 0,
-        isFullSlide: true,
-      }),
+        shouldEncodeBackgroundAsJpeg({
+          bgColor: { hex: "0B132B", alpha: 1 },
+          bgImage: "linear-gradient(135deg, #0b132b 0%, #1c2541 100%)",
+          borderRadiusPx: 0,
+          isFullSlide: true,
+        }),
     ).toBe(true);
     expect(
-      shouldEncodeBackgroundAsJpeg({
-        bgColor: null,
-        bgImage: "linear-gradient(135deg, #0b132b 0%, #1c2541 100%)",
-        borderRadiusPx: 0,
-        isFullSlide: false,
-      }),
+        shouldEncodeBackgroundAsJpeg({
+          bgColor: null,
+          bgImage: "linear-gradient(135deg, #0b132b 0%, #1c2541 100%)",
+          borderRadiusPx: 0,
+          isFullSlide: false,
+        }),
     ).toBe(true);
     expect(
-      shouldEncodeBackgroundAsJpeg({
-        bgColor: { hex: "FFFFFF", alpha: 0.2 },
-        bgImage: "linear-gradient(135deg, rgba(255,255,255,0.2) 0%, transparent 100%)",
-        borderRadiusPx: 0,
-        isFullSlide: false,
-      }),
+        shouldEncodeBackgroundAsJpeg({
+          bgColor: { hex: "FFFFFF", alpha: 0.2 },
+          bgImage: "linear-gradient(135deg, rgba(255,255,255,0.2) 0%, transparent 100%)",
+          borderRadiusPx: 0,
+          isFullSlide: false,
+        }),
     ).toBe(false);
     expect(
-      shouldEncodeBackgroundAsJpeg({
-        bgColor: { hex: "0B132B", alpha: 1 },
-        bgImage: "linear-gradient(135deg, #0b132b 0%, #1c2541 100%)",
-        borderRadiusPx: 16,
-        isFullSlide: false,
-      }),
+        shouldEncodeBackgroundAsJpeg({
+          bgColor: { hex: "0B132B", alpha: 1 },
+          bgImage: "linear-gradient(135deg, #0b132b 0%, #1c2541 100%)",
+          borderRadiusPx: 16,
+          isFullSlide: false,
+        }),
     ).toBe(false);
   });
 });

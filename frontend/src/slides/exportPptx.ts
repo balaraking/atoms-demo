@@ -6,12 +6,14 @@ import {
   SLIDE_DESIGN_WIDTH,
   alphaToTransparency,
   extractStylesheetPaths,
+  isBackgroundClipText,
   isBoldFontWeight,
   mapTextAlign,
   parseBoxShadow,
   parseCssColor,
   parseLinearGradient,
   parseRadialGradient,
+  pickGradientTextColor,
   pxToInX,
   pxToInY,
   pxToPt,
@@ -42,13 +44,71 @@ function rgbaCss(hex: string, alpha: number): string {
   return `rgba(${r}, ${g}, ${b}, ${alpha})`;
 }
 
+function paintStyleBackground(
+    ctx: CanvasRenderingContext2D,
+    style: CSSStyleDeclaration,
+    cw: number,
+    ch: number,
+): boolean {
+  const bgColor = parseCssColor(style.backgroundColor);
+  const bgImage = style.backgroundImage && style.backgroundImage !== "none" ? style.backgroundImage : "";
+  const hasVisibleColor = bgColor !== null && bgColor.alpha > 0.01;
+  let painted = false;
+
+  if (hasVisibleColor && bgColor) {
+    ctx.fillStyle = rgbaCss(bgColor.hex, bgColor.alpha);
+    ctx.fillRect(0, 0, cw, ch);
+    painted = true;
+  }
+
+  if (bgImage) {
+    // CSS paints multiple background layers front-to-back, so reverse for canvas painting.
+    const layers = splitCssTopLevel(bgImage).reverse();
+    for (const layer of layers) {
+      const lin = parseLinearGradient(layer);
+      if (lin) {
+        const rad = ((lin.angleDeg - 90) * Math.PI) / 180;
+        const dx = Math.cos(rad);
+        const dy = Math.sin(rad);
+        const len = Math.abs(cw * dx) + Math.abs(ch * dy);
+        const x0 = cw / 2 - (dx * len) / 2;
+        const y0 = ch / 2 - (dy * len) / 2;
+        const x1 = cw / 2 + (dx * len) / 2;
+        const y1 = ch / 2 + (dy * len) / 2;
+        const g = ctx.createLinearGradient(x0, y0, x1, y1);
+        for (const stop of lin.stops) {
+          g.addColorStop(stop.pos ?? 0, rgbaCss(stop.hex, stop.alpha));
+        }
+        ctx.fillStyle = g;
+        ctx.fillRect(0, 0, cw, ch);
+        painted = true;
+        continue;
+      }
+      const radGrad = parseRadialGradient(layer);
+      if (radGrad) {
+        const cx = radGrad.cx * cw;
+        const cy = radGrad.cy * ch;
+        const r = Math.hypot(Math.max(cx, cw - cx), Math.max(cy, ch - cy));
+        const g = ctx.createRadialGradient(cx, cy, 0, cx, cy, r);
+        for (const stop of radGrad.stops) {
+          g.addColorStop(stop.pos ?? 0, rgbaCss(stop.hex, stop.alpha));
+        }
+        ctx.fillStyle = g;
+        ctx.fillRect(0, 0, cw, ch);
+        painted = true;
+      }
+    }
+  }
+  return painted;
+}
+
 /** Paint CSS background-color + linear/radial gradient layers onto a 2D canvas. */
 function renderBackgroundToDataUrl(
-  style: CSSStyleDeclaration,
-  width: number,
-  height: number,
-  borderRadiusPx = 0,
-  isFullSlide = false,
+    style: CSSStyleDeclaration,
+    width: number,
+    height: number,
+    borderRadiusPx = 0,
+    isFullSlide = false,
 ): string | null {
   const bgColor = parseCssColor(style.backgroundColor);
   const bgImage = style.backgroundImage && style.backgroundImage !== "none" ? style.backgroundImage : "";
@@ -88,49 +148,67 @@ function renderBackgroundToDataUrl(
     ctx.clip();
   }
 
-  if (hasVisibleColor && bgColor) {
-    ctx.fillStyle = rgbaCss(bgColor.hex, bgColor.alpha);
-    ctx.fillRect(0, 0, cw, ch);
-  }
-
-  if (bgImage) {
-    // CSS paints multiple background layers front-to-back, so reverse for canvas painting.
-    const layers = splitCssTopLevel(bgImage).reverse();
-    for (const layer of layers) {
-      const lin = parseLinearGradient(layer);
-      if (lin) {
-        const rad = ((lin.angleDeg - 90) * Math.PI) / 180;
-        const dx = Math.cos(rad);
-        const dy = Math.sin(rad);
-        const len = Math.abs(cw * dx) + Math.abs(ch * dy);
-        const x0 = cw / 2 - (dx * len) / 2;
-        const y0 = ch / 2 - (dy * len) / 2;
-        const x1 = cw / 2 + (dx * len) / 2;
-        const y1 = ch / 2 + (dy * len) / 2;
-        const g = ctx.createLinearGradient(x0, y0, x1, y1);
-        for (const stop of lin.stops) {
-          g.addColorStop(stop.pos ?? 0, rgbaCss(stop.hex, stop.alpha));
-        }
-        ctx.fillStyle = g;
-        ctx.fillRect(0, 0, cw, ch);
-        continue;
-      }
-      const radGrad = parseRadialGradient(layer);
-      if (radGrad) {
-        const cx = radGrad.cx * cw;
-        const cy = radGrad.cy * ch;
-        const r = Math.hypot(Math.max(cx, cw - cx), Math.max(cy, ch - cy));
-        const g = ctx.createRadialGradient(cx, cy, 0, cx, cy, r);
-        for (const stop of radGrad.stops) {
-          g.addColorStop(stop.pos ?? 0, rgbaCss(stop.hex, stop.alpha));
-        }
-        ctx.fillStyle = g;
-        ctx.fillRect(0, 0, cw, ch);
-      }
-    }
-  }
-
+  const painted = paintStyleBackground(ctx, style, cw, ch);
+  if (!painted) return null;
   return useJpeg ? canvas.toDataURL("image/jpeg", 0.88) : canvas.toDataURL("image/png");
+}
+
+/** Composite effective slide background bottom-to-top (html -> body -> ancestors -> slide). */
+function resolveSlideBackground(
+    slideEl: HTMLElement,
+    doc: Document,
+    win: Window,
+): { data?: string; path?: string; color?: string } {
+  const chain: CSSStyleDeclaration[] = [];
+  const seen = new Set<Element>();
+  const push = (el: Element | null) => {
+    if (!el || seen.has(el)) return;
+    seen.add(el);
+    chain.push(win.getComputedStyle(el));
+  };
+
+  push(doc.documentElement);
+  push(doc.body);
+  const ancestors: Element[] = [];
+  let cur: Element | null = slideEl;
+  while (cur && cur !== doc.body && cur !== doc.documentElement) {
+    ancestors.push(cur);
+    cur = cur.parentElement;
+  }
+  for (let i = ancestors.length - 1; i >= 0; i--) {
+    push(ancestors[i]);
+  }
+
+  const hasAnyImage = chain.some((st) => st.backgroundImage && st.backgroundImage !== "none");
+  const visibleColors = chain
+      .map((st) => parseCssColor(st.backgroundColor))
+      .filter((c): c is ParsedColor => c !== null && c.alpha > 0.01);
+
+  if (!hasAnyImage) {
+    const topOpaque = [...visibleColors].reverse().find((c) => c.alpha >= 0.99);
+    const fallback = topOpaque ?? visibleColors[visibleColors.length - 1];
+    return { color: fallback ? fallback.hex : "FFFFFF" };
+  }
+
+  const cw = SLIDE_DESIGN_WIDTH;
+  const ch = SLIDE_DESIGN_HEIGHT;
+  const canvas = document.createElement("canvas");
+  canvas.width = cw;
+  canvas.height = ch;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return { color: "FFFFFF" };
+
+  // Start from white only beneath all real document/body/slide layers
+  ctx.fillStyle = "#FFFFFF";
+  ctx.fillRect(0, 0, cw, ch);
+
+  let painted = false;
+  for (const st of chain) {
+    if (paintStyleBackground(ctx, st, cw, ch)) painted = true;
+  }
+  if (!painted) return { color: "FFFFFF" };
+  // Pass path hint so pptxgenjs writes .jpeg matching the image/jpeg payload instead of .png
+  return { data: canvas.toDataURL("image/jpeg", 0.88), path: "slide-bg.jpeg" };
 }
 
 function serializeSvgToDataUrl(svg: SVGSVGElement, w: number, h: number, win: Window): Promise<string | null> {
@@ -242,11 +320,40 @@ function hasBlockChild(el: Element, win: Window): boolean {
 }
 
 function elementHasVisibleBox(st: CSSStyleDeclaration): boolean {
-  const bg = parseCssColor(st.backgroundColor);
-  if (bg && bg.alpha > 0.01) return true;
-  if (st.backgroundImage && st.backgroundImage !== "none") return true;
+  const isClipText = isBackgroundClipText(st);
+  if (!isClipText) {
+    const bg = parseCssColor(st.backgroundColor);
+    if (bg && bg.alpha > 0.01) return true;
+    if (st.backgroundImage && st.backgroundImage !== "none") return true;
+  }
   const b = collectBorderSides(st);
   return b.top.width > 0 || b.right.width > 0 || b.bottom.width > 0 || b.left.width > 0;
+}
+
+/** Resolve text fill color, falling back to gradient stops for background-clip:text titles. */
+function resolveTextColor(el: Element, slideRoot: Element, win: Window): ParsedColor {
+  const st = win.getComputedStyle(el);
+  const fillRaw = (st as CSSStyleDeclaration & { webkitTextFillColor?: string }).webkitTextFillColor;
+  const fillParsed = parseCssColor(fillRaw);
+  const colorParsed = parseCssColor(st.color);
+  const effective = fillParsed ?? colorParsed;
+
+  if (effective && effective.alpha > 0.1) {
+    return effective;
+  }
+
+  // Walk up to find a background-clip:text gradient on this element or an ancestor
+  let cur: Element | null = el;
+  while (cur && cur !== slideRoot.parentElement) {
+    const cst = win.getComputedStyle(cur);
+    if (isBackgroundClipText(cst) && cst.backgroundImage && cst.backgroundImage !== "none") {
+      const gradColor = pickGradientTextColor(cst.backgroundImage);
+      if (gradColor) return gradColor;
+    }
+    cur = cur.parentElement;
+  }
+
+  return colorParsed ?? { hex: "171717", alpha: 1 };
 }
 
 interface TextRunInput {
@@ -261,7 +368,7 @@ function collectInlineRuns(node: Node, slideRoot: Element, win: Window, out: Tex
     const parent = node.parentElement;
     if (!parent || isHidden(parent, win)) return;
     const st = win.getComputedStyle(parent);
-    const color = parseCssColor(st.color) ?? { hex: "171717", alpha: 1 };
+    const color = resolveTextColor(parent, slideRoot, win);
     const op = effectiveOpacity(parent, slideRoot, win);
     const alpha = color.alpha * op;
     out.push({
@@ -332,8 +439,8 @@ function isInsideSlide(r: { x: number; y: number; w: number; h: number }): boole
 }
 
 function buildPptxShadow(
-  rawShadow: string | null | undefined,
-  opacityScale: number,
+    rawShadow: string | null | undefined,
+    opacityScale: number,
 ): PptxGenJS.ShadowProps | undefined {
   const parsed = parseBoxShadow(rawShadow);
   if (!parsed) return undefined;
@@ -351,13 +458,13 @@ function buildPptxShadow(
 }
 
 function renderPseudoElement(
-  pptx: PptxGenJS,
-  slide: PptxGenJS.Slide,
-  el: Element,
-  pseudo: "::before" | "::after",
-  parentBox: { x: number; y: number; w: number; h: number },
-  slideEl: Element,
-  win: Window,
+    pptx: PptxGenJS,
+    slide: PptxGenJS.Slide,
+    el: Element,
+    pseudo: "::before" | "::after",
+    parentBox: { x: number; y: number; w: number; h: number },
+    slideEl: Element,
+    win: Window,
 ) {
   const pst = win.getComputedStyle(el, pseudo);
   if (!pst || pst.content === "none" || pst.content === "normal" || pst.display === "none" || pst.visibility === "hidden") {
@@ -409,19 +516,19 @@ function renderPseudoElement(
       if (bg && bg.alpha * op > 0.01) {
         const isCircle = radiusPx >= Math.min(pw, ph) * 0.45;
         slide.addShape(
-          isCircle ? pptx.ShapeType.ellipse : radiusPx >= 2 ? pptx.ShapeType.roundRect : pptx.ShapeType.rect,
-          {
-            x: pxToInX(px),
-            y: pxToInY(py),
-            w: pxToInX(pw),
-            h: pxToInY(ph),
-            fill: {
-              color: bg.hex,
-              transparency: bg.alpha * op < 0.99 ? alphaToTransparency(bg.alpha * op) : undefined,
+            isCircle ? pptx.ShapeType.ellipse : radiusPx >= 2 ? pptx.ShapeType.roundRect : pptx.ShapeType.rect,
+            {
+              x: pxToInX(px),
+              y: pxToInY(py),
+              w: pxToInX(pw),
+              h: pxToInY(ph),
+              fill: {
+                color: bg.hex,
+                transparency: bg.alpha * op < 0.99 ? alphaToTransparency(bg.alpha * op) : undefined,
+              },
+              line: { type: "none" },
+              shadow: buildPptxShadow(pst.boxShadow, op),
             },
-            line: { type: "none" },
-            shadow: buildPptxShadow(pst.boxShadow, op),
-          },
         );
       }
     }
@@ -448,35 +555,20 @@ function renderPseudoElement(
 }
 
 async function renderSlideToPptx(
-  pptx: PptxGenJS,
-  slideEl: HTMLElement,
-  win: Window,
-  doc: Document,
-  note?: string,
+    pptx: PptxGenJS,
+    slideEl: HTMLElement,
+    win: Window,
+    doc: Document,
+    note?: string,
 ) {
   const slide = pptx.addSlide();
   if (note && note.trim()) {
     slide.addNotes(note.trim());
   }
   const slideRect = slideEl.getBoundingClientRect();
-  const slideStyle = win.getComputedStyle(slideEl);
 
-  // 1) Slide background (opaque full-slide gradients use JPEG q=0.88 to keep deck size compact)
-  if (slideStyle.backgroundImage && slideStyle.backgroundImage !== "none") {
-    const bgData = renderBackgroundToDataUrl(
-      slideStyle,
-      SLIDE_DESIGN_WIDTH,
-      SLIDE_DESIGN_HEIGHT,
-      0,
-      true,
-    );
-    if (bgData) {
-      slide.background = { data: bgData };
-    }
-  } else {
-    const bgColor = parseCssColor(slideStyle.backgroundColor);
-    slide.background = { color: bgColor && bgColor.alpha > 0.01 ? bgColor.hex : "FFFFFF" };
-  }
+  // 1) Composite slide background (html -> body -> ancestors -> slide) so dark deck themes survive export
+  slide.background = resolveSlideBackground(slideEl, doc, win);
 
   renderPseudoElement(pptx, slide, slideEl, "::before", { x: 0, y: 0, w: SLIDE_DESIGN_WIDTH, h: SLIDE_DESIGN_HEIGHT }, slideEl, win);
 
@@ -514,13 +606,14 @@ async function renderSlideToPptx(
         const radiusPx = parseFloat(st.borderTopLeftRadius) || 0;
         const borders = collectBorderSides(st);
         const hasUniformBorder =
-          borders.top.width > 0 &&
-          borders.top.width === borders.right.width &&
-          borders.top.width === borders.bottom.width &&
-          borders.top.width === borders.left.width &&
-          borders.top.color?.hex === borders.bottom.color?.hex;
+            borders.top.width > 0 &&
+            borders.top.width === borders.right.width &&
+            borders.top.width === borders.bottom.width &&
+            borders.top.width === borders.left.width &&
+            borders.top.color?.hex === borders.bottom.color?.hex;
 
-        if (st.backgroundImage && st.backgroundImage !== "none") {
+        const isClipText = isBackgroundClipText(st);
+        if (!isClipText && st.backgroundImage && st.backgroundImage !== "none") {
           const img = renderBackgroundToDataUrl(st, box.w, box.h, radiusPx, false);
           if (img) {
             slide.addImage({
@@ -531,11 +624,11 @@ async function renderSlideToPptx(
               h: pxToInY(box.h),
             });
           }
-        } else if (bg && bg.alpha * opacity > 0.01) {
+        } else if (!isClipText && bg && bg.alpha * opacity > 0.01) {
           const fillAlpha = bg.alpha * opacity;
           const borderColor = hasUniformBorder ? borders.top.color : null;
           const rectRadius =
-            radiusPx > 0 ? Math.min(1, radiusPx / Math.max(1, Math.min(box.w, box.h))) : 0;
+              radiusPx > 0 ? Math.min(1, radiusPx / Math.max(1, Math.min(box.w, box.h))) : 0;
           slide.addShape(radiusPx >= 2 ? pptx.ShapeType.roundRect : pptx.ShapeType.rect, {
             x: pxToInX(box.x),
             y: pxToInY(box.y),
@@ -547,22 +640,22 @@ async function renderSlideToPptx(
               transparency: fillAlpha < 0.99 ? alphaToTransparency(fillAlpha) : undefined,
             },
             line:
-              borderColor && borders.top.width > 0
-                ? {
-                    color: borderColor.hex,
-                    width: pxToPt(borders.top.width),
-                    transparency:
-                      borderColor.alpha * opacity < 0.99
-                        ? alphaToTransparency(borderColor.alpha * opacity)
-                        : undefined,
-                  }
-                : { type: "none" },
+                borderColor && borders.top.width > 0
+                    ? {
+                      color: borderColor.hex,
+                      width: pxToPt(borders.top.width),
+                      transparency:
+                          borderColor.alpha * opacity < 0.99
+                              ? alphaToTransparency(borderColor.alpha * opacity)
+                              : undefined,
+                    }
+                    : { type: "none" },
             shadow: buildPptxShadow(st.boxShadow, opacity),
           });
         } else if (hasUniformBorder && borders.top.color) {
           const bc = borders.top.color;
           const rectRadius =
-            radiusPx > 0 ? Math.min(1, radiusPx / Math.max(1, Math.min(box.w, box.h))) : 0;
+              radiusPx > 0 ? Math.min(1, radiusPx / Math.max(1, Math.min(box.w, box.h))) : 0;
           slide.addShape(radiusPx >= 2 ? pptx.ShapeType.roundRect : pptx.ShapeType.rect, {
             x: pxToInX(box.x),
             y: pxToInY(box.y),
@@ -574,7 +667,7 @@ async function renderSlideToPptx(
               color: bc.hex,
               width: pxToPt(borders.top.width),
               transparency:
-                bc.alpha * opacity < 0.99 ? alphaToTransparency(bc.alpha * opacity) : undefined,
+                  bc.alpha * opacity < 0.99 ? alphaToTransparency(bc.alpha * opacity) : undefined,
             },
           });
         }
@@ -659,23 +752,23 @@ async function renderSlideToPptx(
           const fontSize = parseFloat(st.fontSize) || 16;
           const lineHeight = parseFloat(st.lineHeight);
           const lineSpacingMultiple =
-            Number.isFinite(lineHeight) && fontSize > 0
-              ? Math.min(2.2, Math.max(1.0, lineHeight / fontSize))
-              : undefined;
+              Number.isFinite(lineHeight) && fontSize > 0
+                  ? Math.min(2.2, Math.max(1.0, lineHeight / fontSize))
+                  : undefined;
 
           slide.addText(
-            trimmed.map((r) => ({ text: r.text, options: r.options })),
-            {
-              x: pxToInX(tx),
-              y: pxToInY(ty),
-              w: pxToInX(tw),
-              h: pxToInY(th),
-              align: mapTextAlign(st.textAlign),
-              valign: st.display.includes("flex") && st.alignItems === "center" ? "middle" : "top",
-              margin: 0,
-              wrap: true,
-              lineSpacingMultiple,
-            },
+              trimmed.map((r) => ({ text: r.text, options: r.options })),
+              {
+                x: pxToInX(tx),
+                y: pxToInY(ty),
+                w: pxToInX(tw),
+                h: pxToInY(th),
+                align: mapTextAlign(st.textAlign),
+                valign: st.display.includes("flex") && st.alignItems === "center" ? "middle" : "top",
+                margin: 0,
+                wrap: true,
+                lineSpacingMultiple,
+              },
           );
           handledTextParents.add(el);
           return;
@@ -693,7 +786,7 @@ async function renderSlideToPptx(
         const tr = range.getBoundingClientRect();
         const tBox = clampRect(tr, slideRect);
         if (!isInsideSlide(tBox)) continue;
-        const color = parseCssColor(st.color) ?? { hex: "171717", alpha: 1 };
+        const color = resolveTextColor(el, slideEl, win);
         const op = effectiveOpacity(el, slideEl, win);
         slide.addText(text, {
           x: pxToInX(tBox.x),
@@ -744,20 +837,20 @@ export async function exportDeckToPptx(source: DeckSource): Promise<ExportPptxRe
     const loaded = new Promise<void>((resolve, reject) => {
       const timer = window.setTimeout(() => reject(new Error("渲染超时")), 8000);
       iframe.addEventListener(
-        "load",
-        () => {
-          window.clearTimeout(timer);
-          resolve();
-        },
-        { once: true },
+          "load",
+          () => {
+            window.clearTimeout(timer);
+            resolve();
+          },
+          { once: true },
       );
       iframe.addEventListener(
-        "error",
-        () => {
-          window.clearTimeout(timer);
-          reject(new Error("幻灯片加载失败"));
-        },
-        { once: true },
+          "error",
+          () => {
+            window.clearTimeout(timer);
+            reject(new Error("幻灯片加载失败"));
+          },
+          { once: true },
       );
     });
     iframe.srcdoc = safeHtml;
@@ -773,7 +866,7 @@ export async function exportDeckToPptx(source: DeckSource): Promise<ExportPptxRe
     }
 
     const slideNodes = Array.from(doc.body.children).filter(
-      (el): el is HTMLElement => el.tagName === "SECTION" && el.classList.contains("slide"),
+        (el): el is HTMLElement => el.tagName === "SECTION" && el.classList.contains("slide"),
     );
     const targets: HTMLElement[] = slideNodes.length > 0 ? slideNodes : [doc.body];
 
@@ -801,10 +894,10 @@ export async function exportDeckToPptx(source: DeckSource): Promise<ExportPptxRe
 
 /** Load workspace index.html + referenced local CSS files and export as a real .pptx file. */
 export async function exportProjectSlidesToPptx(
-  pid: string,
-  projectName: string | undefined,
-  files: readonly string[],
-  speakerNotes?: Record<number, string>,
+    pid: string,
+    projectName: string | undefined,
+    files: readonly string[],
+    speakerNotes?: Record<number, string>,
 ): Promise<ExportPptxResult> {
   const indexRes = await readProjectFile(pid, "index.html");
   const html = indexRes.content;
