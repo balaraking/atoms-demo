@@ -118,6 +118,21 @@ body {
   border-radius: 5px;
 }
 
+.atoms-md .atoms-mention {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.04em 0.45em;
+  margin: 0 0.12em;
+  border-radius: 6px;
+  background-color: #ebf3ff;
+  color: #2563eb;
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.45;
+  vertical-align: baseline;
+  white-space: nowrap;
+}
+
 .atoms-md pre {
   margin: 0.65em 0;
   padding: 0.7rem 0.85rem;
@@ -155,3 +170,81 @@ body {
   margin-bottom: 0;
 }
 
+/* 统一加载动效（适配低带宽首屏骨架屏、图片占位与预览加载） */
+@keyframes atoms-shimmer-slide {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
+@keyframes atoms-bar-indeterminate {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(300%);
+  }
+}
+
+.atoms-shimmer {
+  background-image: linear-gradient(
+    90deg,
+    #f1f1f4 0%,
+    #e6e6eb 45%,
+    #f7f7f9 55%,
+    #f1f1f4 100%
+  );
+  background-size: 200% 100%;
+  animation: atoms-shimmer-slide 1.5s ease-in-out infinite;
+}
+
+.atoms-shimmer-dark {
+  background-image: linear-gradient(
+    90deg,
+    #1c1c20 0%,
+    #2a2a31 45%,
+    #222228 55%,
+    #1c1c20 100%
+  );
+  background-size: 200% 100%;
+  animation: atoms-shimmer-slide 1.5s ease-in-out infinite;
+}
+
+.atoms-indeterminate {
+  width: 38%;
+  animation: atoms-bar-indeterminate 1.35s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+@keyframes atoms-avatar-hop {
+  0% {
+    transform: translateY(0) scale(1) rotate(0deg);
+  }
+  28% {
+    transform: translateY(-7px) scale(1.18) rotate(-5deg);
+  }
+  58% {
+    transform: translateY(-4px) scale(1.16) rotate(4deg);
+  }
+  82% {
+    transform: translateY(-5px) scale(1.17) rotate(-2deg);
+  }
+  100% {
+    transform: translateY(-4px) scale(1.16) rotate(0deg);
+  }
+}
+
+.atoms-avatar-hop {
+  animation: atoms-avatar-hop 0.52s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .atoms-shimmer,
+  .atoms-shimmer-dark,
+  .atoms-indeterminate,
+  .atoms-avatar-hop {
+    animation: none;
+  }
+}

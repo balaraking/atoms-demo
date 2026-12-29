@@ -2,6 +2,7 @@
 import { nextTick, ref, watch } from "vue";
 
 import type { AgentProfile } from "../data/agents";
+import ShimmerImage from "./ShimmerImage.vue";
 
 const props = defineProps<{
   agents: AgentProfile[];
@@ -54,13 +55,13 @@ watch(
       @mouseenter="emit('hover', idx)"
       @mousedown.prevent="emit('select', agent)"
     >
-      <span
-        class="w-7 h-7 rounded-full inline-flex items-center justify-center text-[12px] font-bold ring-1 shrink-0 mt-0.5"
-        :class="[agent.avatarBg, agent.ring]"
-        aria-hidden="true"
-      >
-        {{ agent.name[0] }}
-      </span>
+      <ShimmerImage
+        :src="agent.avatar"
+        :alt="agent.name"
+        :draggable="false"
+        :wrapper-class="`w-7 h-7 rounded-full overflow-hidden ring-1 ${agent.ring} shrink-0 mt-0.5 bg-white shadow-[0_1px_4px_rgba(0,0,0,0.08)]`"
+        img-class="w-full h-full object-cover select-none"
+      />
       <div class="min-w-0 flex-1">
         <div class="flex items-center gap-1.5">
           <span class="text-[13px] font-semibold text-[#171717]">{{ agent.name }}</span>

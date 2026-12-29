@@ -23,6 +23,7 @@ import { projectPath } from "../projectPath";
 import { useByokStore } from "../stores/byok";
 import { usePendingStore } from "../stores/pending";
 import { useWorkspaceStore } from "../stores/workspace";
+import ShimmerImage from "./ShimmerImage.vue";
 
 const props = defineProps<{
   models: string[];
@@ -626,14 +627,16 @@ onBeforeUnmount(() => {
           </span>
 
           <div class="flex items-center justify-center -space-x-2.5">
-            <img
+            <ShimmerImage
               v-for="(src, idx) in GAME_AVATARS"
               :key="idx"
               :src="src"
               :alt="`智能体头像 ${idx + 1}`"
-              class="w-11 h-11 sm:w-12 sm:h-12 rounded-full ring-2 ring-white shadow-xs object-cover transition-transform duration-200 group-hover:-translate-y-1"
+              loading="eager"
+              :draggable="false"
+              wrapper-class="relative w-11 h-11 sm:w-12 sm:h-12 rounded-full ring-2 ring-white shadow-xs overflow-hidden transition-transform duration-200 group-hover:-translate-y-1 shrink-0"
+              img-class="w-full h-full object-cover"
               :style="{ transitionDelay: `${idx * 18}ms` }"
-              draggable="false"
             />
           </div>
         </button>
@@ -867,10 +870,12 @@ onBeforeUnmount(() => {
             {{ ex.title }}
           </div>
           <div class="aspect-[16/10] w-full rounded-[12px] overflow-hidden bg-[#18181B]">
-            <img
+            <ShimmerImage
               :src="ex.coverImage"
               :alt="ex.title"
-              class="w-full h-full object-cover group-hover:scale-[1.04] transition duration-300"
+              :dark="true"
+              loading="lazy"
+              img-class="w-full h-full object-cover group-hover:scale-[1.04]"
             />
           </div>
         </button>

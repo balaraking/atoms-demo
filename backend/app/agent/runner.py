@@ -26,6 +26,7 @@ from ..config import get_settings
 from ..schemas import ChatRequest
 from .agui import AguiEncoder
 from .options import build_options, build_prompt
+from .routing import is_game_request, resolve_effective_mode
 from .stream import StreamAssembler
 
 QUERY_FN: Any = None  # 测试注入点；None = 真实 claude_agent_sdk.query
@@ -177,6 +178,14 @@ def _to_dict(value: Any) -> dict:
         return {}
 
 
+def _summarize_task(tool_input: dict) -> str:
+    raw = tool_input.get("description") or tool_input.get("prompt") or ""
+    if not isinstance(raw, str):
+        return ""
+    first_line = next((ln.strip() for ln in raw.splitlines() if ln.strip()), "")
+    return first_line[:140]
+
+
 def _extra_semantics(
     etype: str,
     payload: dict,
@@ -184,8 +193,10 @@ def _extra_semantics(
     write_tools: dict[str, str] | None = None,
     list_files: Callable[[], list[str]] | None = None,
     last_files: list[str] | None = None,
+    lead_agent: str = "mike",
+    subagent_spoke: set[str] | None = None,
 ):
-    """主语义事件之外派生的事件（files.changed / stage）。"""
+    """主语义事件之外派生的事件（files.changed / stage / 兜底子代理答复）。"""
     if etype == "tool.started":
         name = payload.get("tool_name")
         tool_input = payload.get("tool_input") or {}
@@ -199,13 +210,36 @@ def _extra_semantics(
         if name in _SUBAGENT_TOOLS:
             subagent = tool_input.get("subagent_type")
             if subagent:
-                agent_tools[tid] = str(subagent)
-                yield ("stage", {"agent": str(subagent), "stage": "start"})
+                sub = str(subagent)
+                agent_tools[tid] = sub
+                stage_payload: dict[str, Any] = {
+                    "agent": sub,
+                    "stage": "start",
+                    "from_agent": str(payload.get("agent") or lead_agent),
+                }
+                if tid:
+                    stage_payload["tool_use_id"] = tid
+                task_summary = _summarize_task(tool_input) if isinstance(tool_input, dict) else ""
+                if task_summary:
+                    stage_payload["task"] = task_summary
+                yield ("stage", stage_payload)
     elif etype == "tool.completed":
         tid = str(payload.get("tool_use_id") or "")
         is_subagent = tid in agent_tools
         if is_subagent:
-            yield ("stage", {"agent": agent_tools[tid], "stage": "done"})
+            sub = agent_tools[tid]
+            # 若子代理仅通过 ToolResult 返回最终报告而未流式/中途发出 AssistantMessage，
+            # 补发一条归属该角色的对话消息，让团队协作界面像真人接力对话一样完整可见。
+            raw_content = str(payload.get("content") or "").strip()
+            spoke = subagent_spoke is not None and (tid in subagent_spoke or sub in subagent_spoke)
+            if raw_content and not spoke and not payload.get("is_error"):
+                yield ("agent.message", {"role": "assistant", "agent": sub, "text": raw_content})
+            done_payload: dict[str, Any] = {"agent": sub, "stage": "done"}
+            if tid:
+                done_payload["tool_use_id"] = tid
+            if payload.get("is_error"):
+                done_payload["is_error"] = True
+            yield ("stage", done_payload)
         if list_files is not None and last_files is not None and not payload.get("is_error"):
             written_fp = write_tools.pop(tid, None) if write_tools is not None else None
             if written_fp is not None or is_subagent:
@@ -248,11 +282,14 @@ async def run_turn(
     def _snapshot_files() -> list[str]:
         return list_workspace_files(ws) if ws.is_dir() else []
 
-    async def _consume_once(prompt: str, options: Any, initial_files: list[str]) -> dict | None:
+    async def _consume_once(
+        prompt: str, options: Any, initial_files: list[str], lead_agent: str
+    ) -> dict | None:
         """消费一轮 query()。返回错误 dict（已编码前拦截）或 None（成功/未出错）。"""
         nonlocal agen, final_text, usage, cost
         agent_tools: dict[str, str] = {}
         write_tools: dict[str, str] = {}
+        subagent_spoke: set[str] = set()
         tracked_files = list(initial_files)
         assembler = StreamAssembler()
         encoder = AguiEncoder(thread_id=project_id, run_id=turn_id)
@@ -267,7 +304,14 @@ async def run_turn(
                     "message": str(getattr(message, "result", "") or "执行失败"),
                     "status": getattr(message, "api_error_status", None),
                 }
+            parent_tid = str(getattr(message, "parent_tool_use_id", None) or "")
             for etype, payload in assembler.process(message):
+                if etype in ("agent.message", "agent.text.delta") and payload.get("agent"):
+                    text_body = str(payload.get("text") or payload.get("delta") or "").strip()
+                    if text_body:
+                        subagent_spoke.add(str(payload["agent"]))
+                        if parent_tid:
+                            subagent_spoke.add(parent_tid)
                 for frame in encoder.encode(etype, payload):
                     emit(frame)
                 for extra_type, extra_payload in _extra_semantics(
@@ -277,6 +321,8 @@ async def run_turn(
                     write_tools=write_tools,
                     list_files=_snapshot_files,
                     last_files=tracked_files,
+                    lead_agent=lead_agent,
+                    subagent_spoke=subagent_spoke,
                 ):
                     for frame in encoder.encode(extra_type, extra_payload):
                         emit(frame)
@@ -288,13 +334,18 @@ async def run_turn(
 
     try:
         # —— 准备阶段同样在 try 内：任何一步失败都要走统一收尾（评审 I2）——
+        effective_mode, escalated, escalate_reason = resolve_effective_mode(
+            req.mode, req.message, bugfix=req.bugfix
+        )
+        lead_agent = "mike" if effective_mode == "team" else "alex"
+
         conn = db.get_conn()
         try:
             row = conn.execute("SELECT name FROM projects WHERE id=?", (project_id,)).fetchone()
             name = row["name"] if row else project_id
             conn.execute(
                 "UPDATE projects SET mode=?, model=?, updated_at=? WHERE id=?",
-                (req.mode, model_note, db.now_iso(), project_id),
+                (effective_mode, model_note, db.now_iso(), project_id),
             )
             conn.commit()
         finally:
@@ -311,28 +362,54 @@ async def run_turn(
             error_context=req.error_context,
         )
         byok_dict = req.byok.model_dump() if req.byok else None
+        game_skills = effective_mode != "slides" and is_game_request(
+            req.message, project_name=name, files=files
+        )
         options = build_options(
-            req.mode, req.model, byok_dict, ws, on_deny=_publish_denials(emit)
+            effective_mode,
+            req.model,
+            byok_dict,
+            ws,
+            on_deny=_publish_denials(emit),
+            game_skills=game_skills,
         )
 
-        emit(
-            {
-                "type": "RUN_STARTED",
-                "threadId": project_id,
-                "runId": turn_id,
-                "mode": req.mode,
-                "model": model_note or "",
-            }
-        )
+        run_started_frame: dict[str, Any] = {
+            "type": "RUN_STARTED",
+            "threadId": project_id,
+            "runId": turn_id,
+            "mode": effective_mode,
+            "model": model_note or "",
+        }
+        if game_skills:
+            run_started_frame["gameSkills"] = True
+        if escalated:
+            run_started_frame["escalatedFrom"] = req.mode
+            run_started_frame["escalateReason"] = escalate_reason
+        emit(run_started_frame)
 
+        if escalated:
+            emit(
+                {
+                    "type": "CUSTOM",
+                    "name": "mode.escalated",
+                    "value": {
+                        "from": req.mode,
+                        "to": effective_mode,
+                        "reason": escalate_reason,
+                    },
+                }
+            )
+
+        pre_stream_frames = len(bus.buffer)
         for attempt in (1, 2):
-            error = await _consume_once(prompt, options, files)
+            error = await _consume_once(prompt, options, files, lead_agent)
             if error is None:
                 break
             retryable = (
                 error.get("status") in _RETRYABLE_STATUS
                 and attempt == 1
-                and len(bus.buffer) <= 1  # 尚未流出任何内容，重试不重复事件
+                and len(bus.buffer) <= pre_stream_frames  # 尚未流出任何内容，重试不重复事件
             )
             if retryable:
                 await _bounded_aclose(agen)

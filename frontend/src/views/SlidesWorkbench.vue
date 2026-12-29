@@ -37,16 +37,18 @@ const agui = useAguiStore();
 const byok = useByokStore();
 const hasByok = computed(() => byok.configured);
 
-const { detail, userEntries, mode, model, models, loadError, sendChat, stop } = useProjectRun(
+const { detail, loading, userEntries, mode, model, models, loadError, sendChat, stop } = useProjectRun(
   () => props.pid,
   { fixedMode: "slides" },
 );
+const isProjectLoading = computed(() => loading.value && !detail.value && !loadError.value);
 const { reloadTick } = usePreviewReload();
 
 const slideState = ref<SlidesState>({ current: 0, total: 0, titles: [] });
 const current = ref(1);
 const userNavigated = ref(false);
 const probeOk = ref(false);
+const probing = ref(false);
 const exportingPptx = ref(false);
 const exportError = ref("");
 let exportErrorTimer: ReturnType<typeof setTimeout> | null = null;
@@ -199,14 +201,17 @@ function abortProbe() {
 async function verifyPreview() {
   abortProbe();
   if (!hasIndex.value) {
+    probing.value = false;
     probeOk.value = false;
     return;
   }
   const controller = new AbortController();
   probeController = controller;
+  probing.value = true;
   const ok = await probePreviewReady(props.pid, controller.signal);
   if (controller.signal.aborted || probeController !== controller) return;
   probeController = null;
+  probing.value = false;
   probeOk.value = ok;
 }
 
@@ -217,6 +222,7 @@ watch(
     current.value = 1;
     userNavigated.value = false;
     presenting.value = false;
+    probing.value = false;
     visibleThumbs.value = new Set();
     loadSpeakerNotes(nextPid);
     if (hasIndex.value) void verifyPreview();
@@ -229,6 +235,7 @@ watch(
   ([indexPresent]) => {
     if (!indexPresent) {
       abortProbe();
+      probing.value = false;
       probeOk.value = false;
       return;
     }
@@ -382,7 +389,15 @@ onBeforeUnmount(() => {
             <circle cx="15.8" cy="8.4" r="1.6" />
           </svg>
         </button>
-        <h1 class="text-[14px] font-semibold truncate">
+        <span v-if="isProjectLoading" class="inline-flex items-center gap-2 min-w-0">
+          <span
+            class="w-3.5 h-3.5 rounded-full border-[1.75px] border-[#D4D4D8] border-t-[#171717] animate-spin shrink-0"
+            aria-hidden="true"
+          ></span>
+          <span class="h-3.5 w-24 rounded-md atoms-shimmer" aria-hidden="true"></span>
+          <span class="sr-only">加载中…</span>
+        </span>
+        <h1 v-else class="text-[14px] font-semibold truncate">
           {{ detail?.project.name || (loadError ? `项目 ${pid}` : "加载中…") }}
         </h1>
       </div>
@@ -463,6 +478,7 @@ onBeforeUnmount(() => {
           :models="models"
           :model="model"
           :has-byok="hasByok"
+          :loading="isProjectLoading"
           fixed-mode
           @send="sendChat"
           @stop="stop"
@@ -611,6 +627,28 @@ onBeforeUnmount(() => {
             </div>
           </div>
         </template>
+
+        <div
+          v-else-if="isProjectLoading || probing"
+          role="status"
+          aria-live="polite"
+          aria-label="正在加载幻灯片"
+          class="flex-1 flex flex-col"
+        >
+          <div class="h-[2px] w-full bg-[#F1F1F4] overflow-hidden shrink-0">
+            <div class="h-full bg-[#6393F8] rounded-full atoms-indeterminate"></div>
+          </div>
+          <div class="flex-1 flex flex-col items-center justify-center p-8 gap-5">
+            <div class="w-full max-w-[520px] aspect-[16/9] rounded-xl border border-[#ECECEF] atoms-shimmer"></div>
+            <div class="inline-flex items-center gap-2 text-[13px] text-[#71717A]">
+              <span
+                class="w-4 h-4 rounded-full border-2 border-[#E4E4E7] border-t-[#6393F8] animate-spin shrink-0"
+                aria-hidden="true"
+              ></span>
+              <span>{{ isProjectLoading ? "正在加载项目…" : "正在加载幻灯片…" }}</span>
+            </div>
+          </div>
+        </div>
 
         <div v-else class="flex-1 flex items-center justify-center text-[13px] text-[#8E8E93]">
           {{ placeholder }}

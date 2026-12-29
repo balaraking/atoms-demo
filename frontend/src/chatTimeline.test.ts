@@ -255,3 +255,191 @@ describe("summarizeReasoningLine", () => {
     }
   });
 });
+
+describe("multi-agent team dialogue segments & handoffs", () => {
+  it("将同一轮内的 Mike → Emma → Mike → Alex → Mike 协作拆分为独立发言段并生成去重 OK 交接徽章", () => {
+    const messages: ChatMessage[] = [
+      { id: "m1", agent: "", text: "请先整理首版 PRD 与核心功能范围。 @Emma", done: true, turn: 1 },
+      { id: "m2", agent: "emma", text: "收到，我已梳理 P0/P1 清单，请 @Mike 确认后交由 @Alex 开发。", done: true, turn: 1 },
+      { id: "m3", agent: "", text: "好的，按 Emma 的 PRD 开始搭建前端页面。 @Alex", done: true, turn: 1 },
+      { id: "m4", agent: "alex", text: "收到，已完成页面编写并通过自检，请 @Mike 复核。", done: true, turn: 1 },
+      { id: "m5", agent: "", text: "整体已验收通过，右侧可直接预览体验。", done: true, turn: 1 },
+    ];
+    const terminalEvents: TerminalEvent[] = [
+      ev({
+        key: 10,
+        kind: "tool",
+        label: "⚙ Agent",
+        toolName: "Agent",
+        toolCallId: "tu-emma",
+        detail: "emma",
+        handoffTo: "emma",
+        handoffTask: "梳理首版 PRD",
+        status: "ok",
+        epochMs: T0 + 1000,
+      }),
+      ev({
+        key: 11,
+        kind: "stage",
+        agent: "emma",
+        label: "▶ emma 开始",
+        toolCallId: "tu-emma",
+        handoffTo: "emma",
+        handoffFrom: "mike",
+        handoffTask: "梳理首版 PRD",
+        status: "ok",
+        epochMs: T0 + 1050,
+      }),
+      ev({
+        key: 20,
+        kind: "tool",
+        label: "⚙ Agent",
+        toolName: "Agent",
+        toolCallId: "tu-alex",
+        detail: "alex",
+        handoffTo: "alex",
+        handoffTask: "搭建前端页面",
+        status: "ok",
+        epochMs: T0 + 3000,
+      }),
+      ev({
+        key: 21,
+        kind: "stage",
+        agent: "alex",
+        label: "▶ alex 开始",
+        toolCallId: "tu-alex",
+        handoffTo: "alex",
+        handoffFrom: "mike",
+        handoffTask: "搭建前端页面",
+        status: "ok",
+        epochMs: T0 + 3050,
+      }),
+      ev({
+        key: 22,
+        kind: "tool",
+        agent: "alex",
+        label: "⚙ Write",
+        toolName: "Write",
+        detail: "./index.html",
+        status: "ok",
+        epochMs: T0 + 3500,
+      }),
+      ev({
+        key: 23,
+        kind: "tool",
+        agent: "alex",
+        label: "⚙ Write",
+        toolName: "Write",
+        detail: "./src/app.js",
+        status: "ok",
+        epochMs: T0 + 3800,
+      }),
+      ev({
+        key: 30,
+        kind: "tool",
+        label: "⚙ Read",
+        toolName: "Read",
+        detail: "./index.html",
+        status: "ok",
+        epochMs: T0 + 5000,
+      }),
+    ];
+    const activity: ActivityItem[] = [
+      { key: 1, turn: 1, kind: "text", messageId: "m1", epochMs: T0 + 500 },
+      { key: 2, turn: 1, kind: "steps", eventKeys: [10, 11], epochMs: T0 + 1000 },
+      { key: 3, turn: 1, kind: "text", messageId: "m2", epochMs: T0 + 2000 },
+      { key: 4, turn: 1, kind: "text", messageId: "m3", epochMs: T0 + 2500 },
+      { key: 5, turn: 1, kind: "steps", eventKeys: [20, 21, 22, 23], epochMs: T0 + 3000 },
+      { key: 6, turn: 1, kind: "text", messageId: "m4", epochMs: T0 + 4500 },
+      { key: 7, turn: 1, kind: "steps", eventKeys: [30], epochMs: T0 + 5000 },
+      { key: 8, turn: 1, kind: "text", messageId: "m5", epochMs: T0 + 5500 },
+    ];
+
+    const turns = buildTurnTimelines({
+      userEntries: [{ key: 1, text: "我要实现一个 atoms 网站，请规划架构并落地", turn: 1 }],
+      messages,
+      terminalEvents,
+      activity,
+      reasonings: [],
+      runActive: false,
+      defaultAgent: "alex",
+      turnModes: { 1: "team" },
+      turnEscalations: {
+        1: { from: "engineer", to: "team", reason: "检测到架构设计需求，已自动切换为团队模式" },
+      },
+    });
+
+    expect(turns).toHaveLength(1);
+    const t = turns[0];
+    expect(t.escalation?.to).toBe("team");
+    expect(t.segments.map((s) => s.agent)).toEqual(["mike", "emma", "mike", "alex", "mike"]);
+
+    // Segment 0 (Mike -> Emma): delegation message promoted to visible body + 1 deduplicated OK handoff
+    expect(t.segments[0].messages.map((m) => m.id)).toEqual(["m1"]);
+    expect(t.segments[0].stepCount).toBe(1);
+    expect(t.segments[0].handoffOnlySteps).toBe(true);
+    expect(t.segments[0].handoffs).toEqual([
+      expect.objectContaining({ toAgent: "emma", status: "done", toolCallId: "tu-emma" }),
+    ]);
+
+    // Segment 1 (Emma): own reply, no handoffs
+    expect(t.segments[1].messages.map((m) => m.id)).toEqual(["m2"]);
+    expect(t.segments[1].handoffs).toEqual([]);
+
+    // Segment 2 (Mike -> Alex): delegation message + 1 deduplicated OK handoff
+    expect(t.segments[2].messages.map((m) => m.id)).toEqual(["m3"]);
+    expect(t.segments[2].stepCount).toBe(1);
+    expect(t.segments[2].handoffs).toEqual([
+      expect.objectContaining({ toAgent: "alex", status: "done", toolCallId: "tu-alex" }),
+    ]);
+
+    // Segment 3 (Alex): 2 file write steps + Alex's own reply
+    expect(t.segments[3].stepCount).toBe(2);
+    expect(t.segments[3].messages.map((m) => m.id)).toEqual(["m4"]);
+
+    // Segment 4 (Mike): 1 Read review step + final summary
+    expect(t.segments[4].stepCount).toBe(1);
+    expect(t.segments[4].messages.map((m) => m.id)).toEqual(["m5"]);
+  });
+
+  it("团队协作进行中时，底部状态栏精准展示当前工作的子成员名称", () => {
+    expect(
+      describeLiveStatus({
+        agentLabel: "Mike",
+        turnCount: 1,
+        terminalEvents: [
+          ev({
+            key: 1,
+            kind: "tool",
+            agent: "alex",
+            label: "⚙ Write",
+            toolName: "Write",
+            detail: "./src/app.js",
+            status: "running",
+          }),
+        ],
+        messages: [],
+        reasoningActive: false,
+      }),
+    ).toBe("Alex 正在写入 src/app.js");
+
+    expect(
+      describeLiveStatus({
+        agentLabel: "Mike",
+        turnCount: 1,
+        terminalEvents: [
+          ev({
+            key: 2,
+            kind: "stage",
+            agent: "emma",
+            label: "▶ emma 开始",
+            handoffTo: "emma",
+            status: "running",
+          }),
+        ],
+        messages: [],
+        reasoningActive: false,
+      }),
+    ).toBe("Emma 正在执行任务…");
+  });
+});

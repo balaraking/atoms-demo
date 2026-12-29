@@ -7,6 +7,7 @@ import type { DiscoverItem } from "../data/discover";
 import { projectPath } from "../projectPath";
 import { useByokStore } from "../stores/byok";
 import { useWorkspaceStore } from "../stores/workspace";
+import ShimmerImage from "./ShimmerImage.vue";
 
 const props = defineProps<{
   item: DiscoverItem;
@@ -200,10 +201,11 @@ onBeforeUnmount(() => {
     <!-- Main Showcase Preview Stage -->
     <div class="rounded-[20px] border border-[#E6E6EA] bg-[#F5F4F0] overflow-hidden shadow-[0_4px_24px_rgba(0,0,0,0.03)]">
       <div class="aspect-[16/10] w-full bg-[#F5F4F0] overflow-hidden">
-        <img
+        <ShimmerImage
           :src="item.coverImage"
           :alt="item.title"
-          class="w-full h-full object-cover"
+          loading="eager"
+          img-class="w-full h-full object-cover"
         />
       </div>
     </div>
@@ -231,7 +233,13 @@ onBeforeUnmount(() => {
             <path stroke-linecap="round" stroke-linejoin="round" d="M6 6l12 12M18 6L6 18" />
           </svg>
         </button>
-        <img :src="item.coverImage" :alt="item.title" class="w-full h-auto max-h-[82vh] object-contain bg-[#F5F4F0]" />
+        <ShimmerImage
+          :src="item.coverImage"
+          :alt="item.title"
+          loading="eager"
+          wrapper-class="relative w-full min-h-[280px] flex items-center justify-center bg-[#F5F4F0] overflow-hidden"
+          img-class="w-full h-auto max-h-[82vh] object-contain bg-[#F5F4F0]"
+        />
       </div>
     </div>
   </section>

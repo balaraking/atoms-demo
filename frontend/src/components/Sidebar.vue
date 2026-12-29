@@ -285,6 +285,20 @@ onBeforeUnmount(() => {
               {{ p.name }}
             </button>
           </li>
+          <li v-if="projects.length > 10">
+            <button
+              type="button"
+              class="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl text-[13px] text-[#71717A] hover:bg-[#EFEFF2] hover:text-[#171717] transition"
+              :aria-label="`查看全部 ${projects.length} 个项目`"
+              :title="`还有 ${projects.length - 10} 个项目，点击查看全部`"
+              @click="onNavClick('projects')"
+            >
+              <span class="tracking-widest font-medium leading-none">···</span>
+              <span class="text-[11.5px] text-[#8E8E93] tabular-nums">
+                还有 {{ projects.length - 10 }} 个
+              </span>
+            </button>
+          </li>
         </ul>
       </div>
     </div>

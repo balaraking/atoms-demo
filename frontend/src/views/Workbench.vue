@@ -23,6 +23,7 @@ const hasByok = computed(() => byok.configured);
 
 const {
   detail,
+  loading,
   userEntries,
   mode,
   model,
@@ -32,6 +33,7 @@ const {
   sendChat,
   stop,
 } = useProjectRun(() => props.pid);
+const isProjectLoading = computed(() => loading.value && !detail.value && !loadError.value);
 const tab = ref<"preview" | "editor" | "terminal" | "versions">("preview");
 const chatCollapsed = ref(false);
 const previewMobile = ref(false);
@@ -95,7 +97,15 @@ function fmtDuration(ms: number | null): string {
             class="inline-flex items-center gap-1 min-w-0 px-1.5 py-1 rounded-lg hover:bg-[#EAEAEF] transition text-left"
             @click="router.push('/')"
           >
-            <h1 class="text-[14px] font-semibold text-[#171717] truncate max-w-[180px] sm:max-w-[220px]">
+            <span v-if="isProjectLoading" class="inline-flex items-center gap-2 min-w-0">
+              <span
+                class="w-3.5 h-3.5 rounded-full border-[1.75px] border-[#D4D4D8] border-t-[#171717] animate-spin shrink-0"
+                aria-hidden="true"
+              ></span>
+              <span class="h-3.5 w-24 rounded-md atoms-shimmer" aria-hidden="true"></span>
+              <span class="sr-only">加载中…</span>
+            </span>
+            <h1 v-else class="text-[14px] font-semibold text-[#171717] truncate max-w-[180px] sm:max-w-[220px]">
               {{ detail?.project.name || (loadError ? `项目 ${pid}` : "加载中…") }}
             </h1>
             <svg class="w-3.5 h-3.5 text-[#8E8E93] shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -353,6 +363,7 @@ function fmtDuration(ms: number | null): string {
           :models="models"
           :model="model"
           :has-byok="hasByok"
+          :loading="isProjectLoading"
           @send="onSend"
           @stop="onStop"
           @update="(u: ChatUpdatePayload) => { if (u.mode) mode = u.mode; if (u.model !== undefined) model = u.model }"
@@ -373,7 +384,7 @@ function fmtDuration(ms: number | null): string {
           v-show="tab === 'preview'"
           :pid="pid"
           :files="detail?.files ?? []"
-          :loading="!detail && !loadError"
+          :loading="isProjectLoading"
           :mobile="previewMobile"
           :reload-tick="previewReloadTick"
           @autofix="onAutofix"

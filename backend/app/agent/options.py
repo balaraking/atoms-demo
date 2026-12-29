@@ -20,7 +20,15 @@ from claude_agent_sdk import ClaudeAgentOptions
 
 from ..config import get_settings
 from .cage import build_file_tracker, build_path_cage
-from .personas import ALEX_PROMPT, BUGFIX_PROMPT_SUFFIX, MIKE_PROMPT, SLIDES_PROMPT, TEAM_AGENTS
+from .personas import (
+    ALEX_PROMPT,
+    BUGFIX_PROMPT_SUFFIX,
+    MIKE_PROMPT,
+    SLIDES_PROMPT,
+    TEAM_AGENTS,
+    get_system_prompt,
+    get_team_agents,
+)
 
 # 测试可替换（kwargs 防御过滤的锚点）
 OPTIONS_CLS = ClaudeAgentOptions
@@ -44,6 +52,7 @@ def build_options(
     *,
     on_deny: Callable[[str, str], None] | None = None,
     publish: Callable[[list[str]], Awaitable[None]] | None = None,
+    game_skills: bool = False,
 ) -> Any:
     settings = get_settings()
     if byok:
@@ -75,13 +84,10 @@ def build_options(
 
     allowed_tools = list(_BASE_TOOLS)
     agents: dict | None = None
-    system_prompt: str = ALEX_PROMPT
+    system_prompt: str = get_system_prompt(mode, game_skills=game_skills)
     if mode == "team":
         allowed_tools.append(_SUBAGENT_TOOL)
-        agents = dict(TEAM_AGENTS)
-        system_prompt = MIKE_PROMPT
-    elif mode == "slides":
-        system_prompt = SLIDES_PROMPT
+        agents = get_team_agents(game_skills=game_skills)
 
     resolved_model = model or (byok or {}).get("model")
 

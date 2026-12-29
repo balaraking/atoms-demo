@@ -39,4 +39,14 @@ describe("renderMarkdown", () => {
       "<p>先创建入口 index.html：</p>",
     );
   });
+
+  it("将正文里的官方 @成员 渲染为蓝色提及标签，但忽略行内代码与围栏代码块", () => {
+    const html = renderMarkdown(
+      "请先梳理首版功能范围。 @emma\n\n随后交由 @Alex 实现，代码里的 `@alex` 不应转换。\n\n```js\n// @Mike\n```",
+    );
+    expect(html).toContain('<span class="atoms-mention">@ Emma</span>');
+    expect(html).toContain('<span class="atoms-mention">@ Alex</span>');
+    expect(html).toContain("<code>@alex</code>");
+    expect(html).toContain("<pre><code>// @Mike</code></pre>");
+  });
 });

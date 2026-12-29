@@ -41,6 +41,7 @@ const MAX_REATTACH_RETRIES = 2;
  */
 export function useProjectRun(pid: MaybeRefOrGetter<string>, options: UseProjectRunOptions = {}): {
   detail: Ref<ProjectDetail | null>;
+  loading: Ref<boolean>;
   userEntries: Ref<UserEntry[]>;
   mode: Ref<Mode>;
   model: Ref<string>;
@@ -55,6 +56,7 @@ export function useProjectRun(pid: MaybeRefOrGetter<string>, options: UseProject
   const byok = useByokStore();
 
   const detail = ref<ProjectDetail | null>(null);
+  const loading = ref(true);
   const userEntries = ref<UserEntry[]>([]);
   const mode = ref<Mode>(options.fixedMode ?? "engineer");
   const model = ref("");
@@ -119,7 +121,27 @@ export function useProjectRun(pid: MaybeRefOrGetter<string>, options: UseProject
     }, FILES_SYNC_DEBOUNCE_MS);
   }
 
+  function applyLiveModeFromFrame(frame: AguiFrame) {
+    if (options.fixedMode || !frame || typeof frame !== "object") return;
+    let nextMode: Mode | null = null;
+    if (frame.type === "RUN_STARTED" && frame.mode === "team") {
+      nextMode = "team";
+    } else if (frame.type === "CUSTOM" && frame.name === "mode.escalated" && frame.value?.to === "team") {
+      nextMode = "team";
+    }
+    if (nextMode && mode.value !== nextMode) {
+      mode.value = nextMode;
+      if (detail.value) {
+        detail.value = {
+          ...detail.value,
+          project: { ...detail.value.project, mode: nextMode },
+        };
+      }
+    }
+  }
+
   function applyLiveFilesFromFrame(frame: AguiFrame, expectedEpoch: number, expectedPid: string) {
+    applyLiveModeFromFrame(frame);
     if (!detail.value || !frame || typeof frame !== "object") return;
     if (frame.type === "CUSTOM" && frame.name === "files.changed") {
       const changed: string[] = Array.isArray(frame.value?.changed) ? frame.value.changed : [];
@@ -323,6 +345,7 @@ export function useProjectRun(pid: MaybeRefOrGetter<string>, options: UseProject
     stopPolling();
     clearFilesSyncTimer();
     detail.value = null;
+    loading.value = true;
     userEntries.value = [];
     loadError.value = "";
     agui.reset();
@@ -333,6 +356,10 @@ export function useProjectRun(pid: MaybeRefOrGetter<string>, options: UseProject
         loadError.value = "后端暂未连接";
       }
       return;
+    } finally {
+      if (!isStale(myEpoch, targetPid)) {
+        loading.value = false;
+      }
     }
     const first = pending.take(targetPid);
     if (first && !isStale(myEpoch, targetPid)) {
@@ -347,12 +374,14 @@ export function useProjectRun(pid: MaybeRefOrGetter<string>, options: UseProject
 
   onMounted(async () => {
     byok.refresh();
-    try {
-      models.value = (await listModels()).models;
-    } catch {
-      models.value = [];
-    }
-    await bootstrapProject(currentPid());
+    const modelsTask = listModels()
+      .then((res) => {
+        if (!unmounted) models.value = res.models;
+      })
+      .catch(() => {
+        if (!unmounted) models.value = [];
+      });
+    await Promise.all([modelsTask, bootstrapProject(currentPid())]);
   });
 
   watch(currentPid, (nextPid, prevPid) => {
@@ -368,5 +397,5 @@ export function useProjectRun(pid: MaybeRefOrGetter<string>, options: UseProject
     clearFilesSyncTimer();
   });
 
-  return { detail, userEntries, mode, model, models, loadError, loadDetail, sendChat, stop };
+  return { detail, loading, userEntries, mode, model, models, loadError, loadDetail, sendChat, stop };
 }

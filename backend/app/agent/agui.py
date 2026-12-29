@@ -184,10 +184,12 @@ class AguiEncoder:
     def _on_agent_thinking_start(self, payload: dict[str, Any]) -> list[dict]:
         message_id = str(payload.get("message_id") or new_id())
         self.reasoning_message_id = message_id
-        return [
-            _frame(REASONING_START, messageId=message_id),
-            _frame(REASONING_MESSAGE_START, messageId=message_id, role="reasoning"),
-        ]
+        start = _frame(REASONING_START, messageId=message_id)
+        msg_start = _frame(REASONING_MESSAGE_START, messageId=message_id, role="reasoning")
+        if payload.get("agent"):
+            start["agent"] = payload["agent"]
+            msg_start["agent"] = payload["agent"]
+        return [start, msg_start]
 
     def _on_agent_thinking_delta(self, payload: dict[str, Any]) -> list[dict]:
         message_id = str(
@@ -285,17 +287,32 @@ class AguiEncoder:
     def _on_agent_result(self, payload: dict[str, Any]) -> list[dict]:
         return [_custom("agent.result", payload)]
 
+    def _on_mode_escalated(self, payload: dict[str, Any]) -> list[dict]:
+        return [_custom("mode.escalated", payload)]
+
     def _on_stage(self, payload: dict[str, Any]) -> list[dict]:
         agent = str(payload.get("agent") or "?")
         stage = str(payload.get("stage") or "")
+        run_key = str(payload.get("tool_use_id") or agent)
         if stage == "start":
-            run_id = self._subagent_run_ids.setdefault(agent, new_id())
+            run_id = new_id()
+            self._subagent_run_ids[run_key] = run_id
             frame = _frame(SUBAGENT_STARTED, subagentRunId=run_id, name=agent)
+            if payload.get("from_agent"):
+                frame["fromAgent"] = str(payload["from_agent"])
+            if payload.get("task"):
+                frame["task"] = str(payload["task"])
+            if payload.get("tool_use_id"):
+                frame["toolCallId"] = str(payload["tool_use_id"])
             return [frame]
         if stage == "done":
-            run_id = self._subagent_run_ids.get(agent) or new_id()
+            run_id = self._subagent_run_ids.pop(run_key, None) or self._subagent_run_ids.pop(agent, None) or new_id()
             frame = _frame(SUBAGENT_FINISHED, subagentRunId=run_id)
             frame["name"] = agent  # 协议模型无 name 字段，作为额外属性（允许）——前端据此标注
+            if payload.get("tool_use_id"):
+                frame["toolCallId"] = str(payload["tool_use_id"])
+            if payload.get("is_error"):
+                frame["isError"] = True
             if payload.get("result") is not None:
                 frame["result"] = payload["result"]
             return [frame]

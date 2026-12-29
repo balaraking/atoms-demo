@@ -343,5 +343,61 @@ describe("live workspace files sync", () => {
     expect(s.workspaceFiles).toBeNull();
     expect(s.filesRevision).toBe(0);
   });
+
+  it("记录自动切换团队模式事件、思考归属角色与子代理交接生命周期", () => {
+    const s = useAguiStore();
+    s.dispatch(
+      frame("RUN_STARTED", {
+        mode: "team",
+        escalatedFrom: "engineer",
+        escalateReason: "检测到架构设计需求，已自动切换为团队模式",
+      }),
+    );
+    expect(s.turnModes[1]).toBe("team");
+    expect(s.turnEscalations[1]).toEqual({
+      from: "engineer",
+      to: "team",
+      reason: "检测到架构设计需求，已自动切换为团队模式",
+    });
+
+    s.dispatch(frame("REASONING_START", { messageId: "r-alex", agent: "alex" }));
+    s.dispatch(frame("REASONING_MESSAGE_CONTENT", { messageId: "r-alex", delta: "规划模块" }));
+    expect(s.reasonings[0].agent).toBe("alex");
+
+    s.dispatch(
+      frame("SUBAGENT_STARTED", {
+        subagentRunId: "sr-1",
+        name: "alex",
+        fromAgent: "mike",
+        task: "实现前端页面",
+        toolCallId: "tu-1",
+      }),
+    );
+    const started = s.terminalEvents.find((e) => e.kind === "stage" && e.toolCallId === "tu-1");
+    expect(started).toMatchObject({
+      handoffTo: "alex",
+      handoffFrom: "mike",
+      handoffTask: "实现前端页面",
+      status: "running",
+      inTimeline: true,
+    });
+
+    s.dispatch(
+      frame("SUBAGENT_FINISHED", {
+        subagentRunId: "sr-1",
+        name: "alex",
+        toolCallId: "tu-1",
+        isError: false,
+      }),
+    );
+    expect(started?.status).toBe("ok");
+    const finished = s.terminalEvents[s.terminalEvents.length - 1];
+    expect(finished.inTimeline).toBe(false);
+    expect(finished.label).toContain("alex");
+
+    s.reset();
+    expect(s.turnModes).toEqual({});
+    expect(s.turnEscalations).toEqual({});
+  });
 });
 

@@ -92,14 +92,22 @@ onBeforeUnmount(() => {
 
       <button
         type="button"
-        class="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-[13px] text-[#71717A] hover:text-[#171717] hover:bg-[#EFEFF2] transition"
+        :disabled="loading"
+        class="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-[13px] text-[#71717A] hover:text-[#171717] hover:bg-[#EFEFF2] disabled:opacity-60 transition"
         @click="emit('refresh')"
       >
-        <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+        <svg
+          class="w-3.5 h-3.5"
+          :class="loading ? 'animate-spin' : ''"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.8"
+        >
           <path stroke-linecap="round" stroke-linejoin="round" d="M21 12a9 9 0 11-2.64-6.36L21 8" />
           <path stroke-linecap="round" stroke-linejoin="round" d="M21 3v5h-5" />
         </svg>
-        <span>刷新</span>
+        <span>{{ loading ? "加载中…" : "刷新" }}</span>
       </button>
     </div>
 
@@ -149,16 +157,16 @@ onBeforeUnmount(() => {
     </div>
 
     <!-- Loading Skeleton -->
-    <div v-if="loading" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
+    <div v-if="loading" role="status" aria-live="polite" aria-label="正在加载项目列表" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
       <div
         v-for="i in 6"
         :key="i"
-        class="rounded-[18px] border border-[#E6E6EA] bg-white overflow-hidden animate-pulse"
+        class="rounded-[18px] border border-[#E6E6EA] bg-white overflow-hidden"
       >
-        <div class="aspect-[16/10] bg-[#F2F2F5]"></div>
-        <div class="px-4 py-3.5 space-y-2">
-          <div class="h-4 w-2/3 rounded bg-[#ECECEF]"></div>
-          <div class="h-3 w-1/3 rounded bg-[#F2F2F5]"></div>
+        <div class="aspect-[16/10] atoms-shimmer"></div>
+        <div class="px-4 py-3.5 space-y-2.5 border-t border-[#F1F1F4]">
+          <div class="h-4 w-2/3 rounded-md atoms-shimmer"></div>
+          <div class="h-3 w-1/3 rounded-md atoms-shimmer"></div>
         </div>
       </div>
     </div>

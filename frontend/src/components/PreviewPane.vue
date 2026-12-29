@@ -38,6 +38,8 @@ const { reloadTick } = usePreviewReload(toRef(props, "reloadTick"));
 
 const iframeEl = ref<HTMLIFrameElement | null>(null);
 const probeOk = ref(false);
+const probing = ref(false);
+const iframeLoaded = ref(false);
 const frameKey = ref(0);
 let probeController: AbortController | null = null;
 
@@ -51,6 +53,12 @@ let storageSaveTimer: ReturnType<typeof setTimeout> | null = null;
 const hasIndex = computed(() => hasIndexHtml(props.files));
 const showFrame = computed(() =>
   shouldShowPreviewFrame({ hasIndex: hasIndex.value, probeOk: probeOk.value }),
+);
+const previewBusy = computed(
+  () => props.loading || probing.value || (showFrame.value && !iframeLoaded.value),
+);
+const loadingLabel = computed(() =>
+  props.loading ? "正在加载项目…" : "正在加载预览页面…",
 );
 const placeholder = computed(() =>
   resolvePreviewPlaceholder({
@@ -140,20 +148,29 @@ async function verifyPreview(nextTick: number) {
   const targetPid = props.pid;
   abortProbe();
   if (!hasIndex.value) {
+    probing.value = false;
     probeOk.value = false;
+    iframeLoaded.value = false;
     return;
   }
   const controller = new AbortController();
   probeController = controller;
+  probing.value = true;
   const [ok] = await Promise.all([
     probePreviewReady(targetPid, controller.signal),
     syncStorageBeforeLoad(targetPid),
   ]);
   if (controller.signal.aborted || probeController !== controller || props.pid !== targetPid) return;
   probeController = null;
+  probing.value = false;
   probeOk.value = ok;
   if (ok) {
+    if (frameKey.value !== nextTick || !showFrame.value) {
+      iframeLoaded.value = false;
+    }
     frameKey.value = nextTick;
+  } else {
+    iframeLoaded.value = false;
   }
 }
 
@@ -164,6 +181,8 @@ watch(
       await flushStorage(prevPid);
     }
     probeOk.value = false;
+    probing.value = false;
+    iframeLoaded.value = false;
     frameKey.value = 0;
     void verifyPreview(reloadTick.value);
   },
@@ -174,7 +193,9 @@ watch(
   ([indexPresent, tick]) => {
     if (!indexPresent) {
       abortProbe();
+      probing.value = false;
       probeOk.value = false;
+      iframeLoaded.value = false;
       return;
     }
     void verifyPreview(tick);
@@ -266,28 +287,69 @@ const frameClasses = computed(() =>
       </div>
     </div>
 
-    <!-- Full-Bleed Preview Frame or Clean Empty State -->
+    <!-- Full-Bleed Preview Frame or Loading/Empty State -->
     <div
-      v-if="showFrame"
-      class="flex-1 flex items-stretch justify-center overflow-hidden"
-      :class="mobile ? 'bg-[#F4F4F5] px-4' : 'bg-white'"
+      class="relative flex-1 flex items-stretch justify-center overflow-hidden"
+      :class="showFrame && mobile ? 'bg-[#F4F4F5] px-4' : 'bg-white'"
     >
       <iframe
+        v-if="showFrame"
         ref="iframeEl"
-        :key="frameKey"
+        :key="`${pid}:${frameKey}`"
         :src="`/preview/${pid}/`"
         sandbox="allow-scripts allow-forms allow-pointer-lock"
-        :class="frameClasses"
-        class="h-full bg-white transition-all"
+        :class="[frameClasses, iframeLoaded ? 'opacity-100' : 'opacity-0']"
+        class="h-full bg-white transition-opacity duration-300"
         title="应用实时预览"
+        @load="iframeLoaded = true"
       ></iframe>
-    </div>
 
-    <div
-      v-else
-      class="flex-1 flex items-center justify-center bg-white text-[13px] text-[#8E8E93]"
-    >
-      {{ placeholder }}
+      <!-- Smooth Loading Overlay while fetching project, probing preview, or waiting for iframe -->
+      <div
+        v-if="previewBusy"
+        role="status"
+        aria-live="polite"
+        :aria-label="loadingLabel"
+        class="absolute inset-0 z-10 flex flex-col bg-white"
+      >
+        <div class="h-[2px] w-full bg-[#F1F1F4] overflow-hidden shrink-0">
+          <div class="h-full bg-[#6393F8] rounded-full atoms-indeterminate"></div>
+        </div>
+
+        <div class="flex-1 flex flex-col items-center justify-center p-8 gap-6">
+          <!-- Subtle wireframe skeleton hinting at the incoming page -->
+          <div class="w-full max-w-[460px] rounded-2xl border border-[#ECECEF] bg-[#FAFAFB] p-5 space-y-4">
+            <div class="flex items-center justify-between gap-4">
+              <div class="h-3.5 w-28 rounded-md atoms-shimmer"></div>
+              <div class="flex gap-1.5">
+                <div class="h-2.5 w-10 rounded-full atoms-shimmer"></div>
+                <div class="h-2.5 w-10 rounded-full atoms-shimmer"></div>
+              </div>
+            </div>
+            <div class="h-28 w-full rounded-xl atoms-shimmer"></div>
+            <div class="grid grid-cols-3 gap-3">
+              <div class="h-12 rounded-lg atoms-shimmer"></div>
+              <div class="h-12 rounded-lg atoms-shimmer"></div>
+              <div class="h-12 rounded-lg atoms-shimmer"></div>
+            </div>
+          </div>
+
+          <div class="inline-flex items-center gap-2 text-[13px] text-[#71717A]">
+            <span
+              class="w-4 h-4 rounded-full border-2 border-[#E4E4E7] border-t-[#6393F8] animate-spin shrink-0"
+              aria-hidden="true"
+            ></span>
+            <span>{{ loadingLabel }}</span>
+          </div>
+        </div>
+      </div>
+
+      <div
+        v-else-if="!showFrame"
+        class="flex-1 flex items-center justify-center bg-white text-[13px] text-[#8E8E93]"
+      >
+        {{ placeholder }}
+      </div>
     </div>
   </div>
 </template>

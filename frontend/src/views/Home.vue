@@ -11,7 +11,7 @@ import {
   renameProject,
   setProjectFavorite,
 } from "../api";
-import agentAvatarsImg from "../assets/agent-avatars.png";
+import AgentAvatarRow from "../components/AgentAvatarRow.vue";
 import ApiConfigModal from "../components/ApiConfigModal.vue";
 import DiscoverDetailView from "../components/DiscoverDetailView.vue";
 import GamesHomeView from "../components/GamesHomeView.vue";
@@ -19,8 +19,10 @@ import ProjectGrid from "../components/ProjectGrid.vue";
 import ProjectsView from "../components/ProjectsView.vue";
 import PromptComposer from "../components/PromptComposer.vue";
 import ScheduledTasksView from "../components/ScheduledTasksView.vue";
+import ShimmerImage from "../components/ShimmerImage.vue";
 import Sidebar, { type SidebarNavKey } from "../components/Sidebar.vue";
 import SlidesHomeView from "../components/SlidesHomeView.vue";
+import TypeCycleHeadline from "../components/TypeCycleHeadline.vue";
 import WorkspaceCreateModal from "../components/WorkspaceCreateModal.vue";
 import { DISCOVER_ITEMS, findDiscoverItem, type DiscoverItem } from "../data/discover";
 import { SHOWCASE_TEMPLATES, type ShowcaseTemplate } from "../data/templates";
@@ -394,23 +396,13 @@ onMounted(() => {
       <template v-else>
         <!-- Centered Hero Section -->
         <section class="w-full max-w-[1060px] mx-auto px-4 sm:px-8 pt-10 sm:pt-20 pb-10 flex flex-col items-center">
-          <!-- Agent Team Avatars Row -->
-          <div class="mb-5 flex items-center justify-center">
-            <img
-              :src="agentAvatarsImg"
-              alt="Atoms 智能体团队头像"
-              class="h-[46px] sm:h-[58px] w-auto max-w-full object-contain select-none pointer-events-none"
-              draggable="false"
-            />
+          <!-- Interactive Agent Team Avatars Row -->
+          <div class="mb-5 flex items-center justify-center relative z-20">
+            <AgentAvatarRow />
           </div>
 
-          <!-- Reference Headline -->
-          <h1
-            class="text-[24px] sm:text-[36px] font-semibold tracking-[-0.025em] text-[#171717] text-center leading-[1.3] mb-7"
-            style="text-wrap: balance"
-          >
-            <span class="inline-block">输入想法，产出产品。</span><span class="inline-block">开始构建吧。</span>
-          </h1>
+          <!-- Animated Hero Headline (character-by-character fade out & back in) -->
+          <TypeCycleHeadline :segments="['输入想法，产出产品。', '开始构建吧。']" />
 
           <!-- Signature Composer Card + Starter Chips -->
           <PromptComposer
@@ -458,7 +450,12 @@ onMounted(() => {
                 @click="showcaseTab = 'projects'"
               >
                 项目
-                <span v-if="projects.length > 0" class="ml-1 text-[11px] text-[#8E8E93] tabular-nums">{{ projects.length }}</span>
+                <span
+                  v-if="loading && showcaseTab === 'projects'"
+                  class="ml-1 inline-block w-2.5 h-2.5 rounded-full border-[1.5px] border-[#D4D4D8] border-t-[#171717] animate-spin align-middle"
+                  aria-hidden="true"
+                ></span>
+                <span v-else-if="projects.length > 0" class="ml-1 text-[11px] text-[#8E8E93] tabular-nums">{{ projects.length }}</span>
               </button>
               <button
                 type="button"
@@ -508,10 +505,11 @@ onMounted(() => {
               @click="openDiscoverDetail(item)"
             >
               <div class="aspect-[16/10] w-full bg-[#F5F4F0] border-b border-[#F1F1F4] overflow-hidden">
-                <img
+                <ShimmerImage
                   :src="item.coverImage"
                   :alt="item.title"
-                  class="w-full h-full object-cover group-hover:scale-[1.02] transition duration-300"
+                  loading="eager"
+                  img-class="w-full h-full object-cover group-hover:scale-[1.02]"
                 />
               </div>
               <div class="px-4 py-3.5 flex items-center gap-3">
@@ -543,12 +541,12 @@ onMounted(() => {
 
           <!-- Projects Tab: User's generated projects with live first-screen artifact thumbnails -->
           <div v-else-if="showcaseTab === 'projects'">
-            <div v-if="loading" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
-              <div v-for="i in 3" :key="i" class="rounded-[16px] border border-[#EAEAEE] bg-white overflow-hidden animate-pulse">
-                <div class="aspect-[16/10] bg-[#F4F4F5]"></div>
-                <div class="px-4 py-3.5 space-y-2">
-                  <div class="h-4 w-2/3 rounded bg-[#ECECEF]"></div>
-                  <div class="h-3 w-1/3 rounded bg-[#F4F4F5]"></div>
+            <div v-if="loading" role="status" aria-live="polite" aria-label="正在加载项目" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
+              <div v-for="i in 3" :key="i" class="rounded-[16px] border border-[#EAEAEE] bg-white overflow-hidden">
+                <div class="aspect-[16/10] atoms-shimmer"></div>
+                <div class="px-4 py-3.5 space-y-2.5 border-t border-[#F1F1F4]">
+                  <div class="h-4 w-2/3 rounded-md atoms-shimmer"></div>
+                  <div class="h-3 w-1/3 rounded-md atoms-shimmer"></div>
                 </div>
               </div>
             </div>
@@ -575,10 +573,11 @@ onMounted(() => {
               @click="useTemplate(tpl)"
             >
               <div class="aspect-[16/10] w-full bg-[#F5F5F7] border-b border-[#F1F1F4] overflow-hidden">
-                <img
+                <ShimmerImage
                   :src="tpl.image"
                   :alt="tpl.title"
-                  class="w-full h-full object-cover group-hover:scale-[1.02] transition duration-300"
+                  loading="lazy"
+                  img-class="w-full h-full object-cover group-hover:scale-[1.02]"
                 />
               </div>
               <div class="px-4 py-3.5 flex items-center justify-between gap-2">

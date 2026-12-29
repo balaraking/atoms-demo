@@ -21,6 +21,7 @@ from typing import TypedDict
 from claude_agent_sdk import AgentDefinition
 
 SKILLS_DIR = Path(__file__).resolve().parent / "skills"
+GAME_SKILLS_DIR = SKILLS_DIR / "game"
 _SHARED_CONTRACT_PLACEHOLDER = "{{SHARED_CONTRACT}}"
 
 
@@ -47,6 +48,13 @@ def load_skill_prompt(skill_name: str) -> str:
         shared = _read_skill_raw("_shared_contract")
         text = text.replace(_SHARED_CONTRACT_PLACEHOLDER, shared)
     return text.strip()
+
+
+@lru_cache(maxsize=None)
+def load_game_skill(skill_name: str) -> str:
+    """读取 `skills/game/` 下的游戏专项 Skill Markdown（GameDesignOS / GameCraft）。"""
+    path = GAME_SKILLS_DIR / f"{skill_name}.md"
+    return path.read_text(encoding="utf-8").strip()
 
 
 # 8 位官方角色清单（含主控 Mike 与 7 位 Team 子代理）
@@ -121,6 +129,18 @@ ALEX_PROMPT = load_skill_prompt("alex")
 MIKE_PROMPT = load_skill_prompt("mike")
 SLIDES_PROMPT = load_skill_prompt("slides")
 
+GAME_DESIGN_OS_PROMPT = load_game_skill("game_design_os")
+GAME_CRAFT_PROMPT = load_game_skill("game_craft")
+MIKE_GAME_PROMPT = load_game_skill("mike_game")
+
+_IRIS_GAME_LENS = """\
+## GameDesignOS 竞品拆解视角（游戏专项）
+分析经典或竞品游戏时，按 `GameDesignOS` 拆解：核心玩家动词、核心循环闭环、四拍节奏（Hook / Loop / Link / Surprise）、可迁移机制与受众/技术迁移边界，拒绝停留在表面美术或泛泛夸赞。"""
+
+_DAVID_GAME_LENS = """\
+## GameDesignOS 体验密度指标视角（游戏专项）
+分析游戏数据时，结合体验密度 `ED = MD/min × (SF + EB + AR) / CLP`，重点关注关卡通过率、死亡热区、决策间隔、难度曲线与留存漏斗，并给出可验证的调参建议。"""
+
 _SUBAGENT_DESCRIPTIONS: dict[str, str] = {
     "emma": (
         "产品经理。明确目标用户、核心操作流程、MVP 与功能优先级，撰写结构化 PRD。"
@@ -161,6 +181,44 @@ TEAM_AGENTS: dict[str, AgentDefinition] = {
     for entry in AGENTS_CATALOG
     if entry["id"] != "mike"
 }
+
+_GAME_TEAM_ADDONS: dict[str, tuple[str, ...]] = {
+    "emma": (GAME_DESIGN_OS_PROMPT,),
+    "bob": (GAME_CRAFT_PROMPT,),
+    "alex": (GAME_DESIGN_OS_PROMPT, GAME_CRAFT_PROMPT),
+    "iris": (_IRIS_GAME_LENS,),
+    "david": (_DAVID_GAME_LENS,),
+}
+
+
+def get_system_prompt(mode: str, *, game_skills: bool = False) -> str:
+    """按运行模式返回系统提示词；仅在游戏任务时按需挂载 GameDesignOS + GameCraft。"""
+    if mode == "slides":
+        return SLIDES_PROMPT
+    if mode == "team":
+        return f"{MIKE_PROMPT}\n\n{MIKE_GAME_PROMPT}" if game_skills else MIKE_PROMPT
+    if game_skills:
+        return f"{ALEX_PROMPT}\n\n{GAME_DESIGN_OS_PROMPT}\n\n{GAME_CRAFT_PROMPT}"
+    return ALEX_PROMPT
+
+
+def get_team_agents(*, game_skills: bool = False) -> dict[str, AgentDefinition]:
+    """返回 Team 模式子代理映射；开启 game_skills 时为相关角色按需拼装游戏专项 Skill。"""
+    if not game_skills:
+        return dict(TEAM_AGENTS)
+    augmented: dict[str, AgentDefinition] = {}
+    for agent_id, base in TEAM_AGENTS.items():
+        addons = _GAME_TEAM_ADDONS.get(agent_id)
+        if not addons:
+            augmented[agent_id] = base
+            continue
+        augmented[agent_id] = AgentDefinition(
+            description=base.description,
+            prompt="\n\n".join((base.prompt, *addons)),
+            tools=list(base.tools or []),
+        )
+    return augmented
+
 
 BUGFIX_PROMPT_SUFFIX = """\
 ## 修复模式

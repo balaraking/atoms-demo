@@ -2,8 +2,13 @@
 import { computed, nextTick, ref, watch } from "vue";
 
 import { readByok, type ByokConfig } from "../byok";
-import { buildTurnTimelines, describeLiveStatus, type TurnTimeline } from "../chatTimeline";
-import type { AgentProfile } from "../data/agents";
+import {
+  buildTurnTimelines,
+  describeLiveStatus,
+  type AgentSegment,
+  type TurnTimeline,
+} from "../chatTimeline";
+import { getAgentProfile, type AgentProfile } from "../data/agents";
 import { renderMarkdown } from "../markdown";
 import { applyMention, filterMentionAgents, findActiveMention, type ActiveMention } from "../mentions";
 import { useAguiStore, type ChatMessage } from "../stores/agui";
@@ -12,6 +17,7 @@ import AgentBadge from "./AgentBadge.vue";
 import MentionPicker from "./MentionPicker.vue";
 import MessageBubble from "./MessageBubble.vue";
 import ReasoningNode from "./ReasoningNode.vue";
+import ShimmerImage from "./ShimmerImage.vue";
 import ToolGroupCard from "./ToolGroupCard.vue";
 
 const props = defineProps<{
@@ -28,6 +34,8 @@ const props = defineProps<{
   hasByok: boolean;
   /** 模式固定（如幻灯片工作台）：隐藏 Engineer / Team 切换 */
   fixedMode?: boolean;
+  /** 项目历史记录加载中：显示骨架屏而非空状态文案 */
+  loading?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -46,10 +54,12 @@ const bannerDismissed = ref(false);
 const pinnedToBottom = ref(true);
 const activeMention = ref<ActiveMention | null>(null);
 const mentionIndex = ref(0);
-/** 按轮次记录"已处理 N 步"是否折叠；默认展开以匹配 Atoms 时间线视图 */
-const turnCollapsed = ref<Record<number, boolean>>({});
+/** 按智能体发言段记录"已处理 N 步"是否折叠 */
+const segmentCollapsed = ref<Record<string, boolean>>({});
 
-const mentionEnabled = computed(() => props.mode === "team" && !props.runActive);
+const mentionEnabled = computed(
+  () => !props.fixedMode && (props.mode === "team" || props.mode === "engineer") && !props.runActive,
+);
 const mentionCandidates = computed(() =>
   activeMention.value ? filterMentionAgents(activeMention.value.query) : [],
 );
@@ -154,6 +164,8 @@ const turns = computed<TurnTimeline[]>(() =>
     reasonings: agui.reasonings,
     runActive: props.runActive,
     defaultAgent: defaultAgent.value,
+    turnModes: agui.turnModes,
+    turnEscalations: agui.turnEscalations,
   }),
 );
 
@@ -162,8 +174,9 @@ const activeTurn = computed(() => turns.value.find((t) => t.turn === agui.turnCo
 const activeTurnSteps = computed(() => activeTurn.value?.stepCount ?? 0);
 
 const activeAgentLabel = computed(() => {
-  const agent = activeTurn.value?.agent || defaultAgent.value;
-  return agent.charAt(0).toUpperCase() + agent.slice(1);
+  const agent =
+    activeTurn.value?.segments.at(-1)?.agent || activeTurn.value?.agent || defaultAgent.value;
+  return getAgentProfile(agent).name;
 });
 
 const liveStatusText = computed(() =>
@@ -176,19 +189,24 @@ const liveStatusText = computed(() =>
   }),
 );
 
-function isStepsExpanded(turnNumber: number): boolean {
-  return !turnCollapsed.value[turnNumber];
+function isSegmentStepsExpanded(seg: AgentSegment): boolean {
+  const explicit = segmentCollapsed.value[seg.key];
+  if (explicit !== undefined) return !explicit;
+  // 纯任务指派步骤已由下方 OK | 角色 徽章直观展示，默认收起让团队对话更清爽
+  if (seg.handoffOnlySteps && !seg.active) return false;
+  return true;
 }
 
-function toggleTurnSteps(turnNumber: number) {
-  turnCollapsed.value = {
-    ...turnCollapsed.value,
-    [turnNumber]: !turnCollapsed.value[turnNumber],
+function toggleSegmentSteps(seg: AgentSegment) {
+  const nextCollapsed = isSegmentStepsExpanded(seg);
+  segmentCollapsed.value = {
+    ...segmentCollapsed.value,
+    [seg.key]: nextCollapsed,
   };
 }
 
-function isActiveTurn(turnNumber: number): boolean {
-  return props.runActive && turnNumber === agui.turnCount;
+function isSegmentActive(turnNumber: number, seg: AgentSegment): boolean {
+  return props.runActive && turnNumber === agui.turnCount && seg.active;
 }
 
 function onScroll() {
@@ -229,7 +247,7 @@ watch(
 watch(
   () => props.pid,
   () => {
-    turnCollapsed.value = {};
+    segmentCollapsed.value = {};
     bannerDismissed.value = false;
     pinnedToBottom.value = true;
   },
@@ -297,7 +315,51 @@ watch(
         @scroll="onScroll"
       >
         <div
-          v-if="turns.length === 0 && !runActive && !lastRunError"
+          v-if="loading && turns.length === 0 && !runActive && !lastRunError"
+          role="status"
+          aria-live="polite"
+          aria-label="正在加载对话记录"
+          class="space-y-5 pt-2"
+        >
+          <div class="flex items-center gap-2 text-[12.5px] text-[#71717A] px-1">
+            <span
+              class="w-3.5 h-3.5 rounded-full border-[1.75px] border-[#D4D4D8] border-t-[#171717] animate-spin shrink-0"
+              aria-hidden="true"
+            ></span>
+            <span>正在加载对话记录…</span>
+          </div>
+
+          <!-- User message skeleton -->
+          <div class="flex justify-end">
+            <div class="w-[74%] rounded-[18px] bg-white border border-[#ECECEF] p-3.5 space-y-2">
+              <div class="h-3 w-[88%] rounded-md atoms-shimmer"></div>
+              <div class="h-3 w-[56%] rounded-md atoms-shimmer"></div>
+            </div>
+          </div>
+
+          <!-- Assistant turn skeleton -->
+          <div class="space-y-3">
+            <div class="flex items-center gap-2">
+              <div class="w-6 h-6 rounded-full atoms-shimmer shrink-0"></div>
+              <div class="h-3 w-16 rounded-md atoms-shimmer"></div>
+              <div class="h-2.5 w-10 rounded-md atoms-shimmer"></div>
+            </div>
+            <div class="pl-8 space-y-2.5">
+              <div class="h-10 w-[86%] rounded-xl border border-[#ECECEF] bg-white p-2.5 flex items-center gap-2.5">
+                <div class="w-4 h-4 rounded-md atoms-shimmer shrink-0"></div>
+                <div class="h-2.5 w-2/3 rounded-md atoms-shimmer"></div>
+              </div>
+              <div class="space-y-2 pt-1">
+                <div class="h-3 w-[94%] rounded-md atoms-shimmer"></div>
+                <div class="h-3 w-[82%] rounded-md atoms-shimmer"></div>
+                <div class="h-3 w-[61%] rounded-md atoms-shimmer"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div
+          v-else-if="turns.length === 0 && !runActive && !lastRunError"
           class="pt-8 px-2 text-center space-y-2"
         >
           <p class="text-[14px] font-medium text-[#3F3F46]">开始与智能体对话</p>
@@ -314,135 +376,256 @@ watch(
           <!-- User Message -->
           <MessageBubble v-if="turn.user" role="user" :text="turn.user.text" />
 
-          <!-- Assistant Turn: Single Header + Collapsible Interleaved Timeline + Markdown Final Reply -->
-          <div v-if="turn.hasAssistantContent" class="space-y-3">
-            <AgentBadge :agent="turn.agent" :time="turn.startedTime || undefined" />
+          <!-- Auto-Escalation Notice (Engineer -> Team) -->
+          <div v-if="turn.escalation" class="flex items-center">
+            <div
+              class="inline-flex items-center gap-1.5 rounded-full bg-[#EFF6FF] border border-[#DBEAFE] px-3 py-1 text-[12px] font-medium text-[#1D4ED8]"
+            >
+              <svg
+                class="w-3.5 h-3.5 shrink-0"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                aria-hidden="true"
+              >
+                <path stroke-linecap="round" stroke-linejoin="round" d="M17 21v-2a4 4 0 00-4-4H5a4 4 0 00-4 4v2" />
+                <circle cx="9" cy="7" r="4" />
+                <path stroke-linecap="round" stroke-linejoin="round" d="M23 21v-2a4 4 0 00-3-3.87M16 3.13a4 4 0 010 7.75" />
+              </svg>
+              <span>{{ turn.escalation.reason }}</span>
+            </div>
+          </div>
 
-            <!-- Process Nodes (interleaved reasoning, narration, grouped tool cards) -->
-            <div v-if="turn.processNodes.length > 0" class="pl-8 space-y-2.5">
-              <template v-if="turn.stepCount > 0">
-                <button
-                  type="button"
-                  class="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-[#52525B] hover:text-[#171717] transition"
-                  :aria-expanded="isStepsExpanded(turn.turn)"
-                  @click="toggleTurnSteps(turn.turn)"
+          <!-- Assistant Turn: Sequential Per-Agent Dialogue Segments -->
+          <div v-if="turn.hasAssistantContent" class="space-y-5">
+            <div v-for="seg in turn.segments" :key="seg.key" class="space-y-2.5">
+              <AgentBadge :agent="seg.agent" :time="seg.startedTime || undefined" />
+
+              <!-- Process Nodes (interleaved reasoning, narration, grouped tool cards) -->
+              <div v-if="seg.processNodes.length > 0" class="pl-9 space-y-2.5">
+                <template v-if="seg.stepCount > 0">
+                  <button
+                    type="button"
+                    class="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-[#52525B] hover:text-[#171717] transition cursor-pointer"
+                    :aria-expanded="isSegmentStepsExpanded(seg)"
+                    @click="toggleSegmentSteps(seg)"
+                  >
+                    <span
+                      v-if="isSegmentActive(turn.turn, seg)"
+                      class="w-3.5 h-3.5 rounded-full border-[1.75px] border-[#3B82F6]/30 border-t-[#2563EB] animate-spin shrink-0"
+                      aria-hidden="true"
+                    ></span>
+                    <svg
+                      v-else
+                      class="w-3.5 h-3.5 text-[#52525B] shrink-0"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="2"
+                      aria-hidden="true"
+                    >
+                      <circle cx="12" cy="12" r="9" />
+                      <path stroke-linecap="round" stroke-linejoin="round" d="M8.5 12.5l2.2 2.2 4.8-5" />
+                    </svg>
+                    <span class="tabular-nums">已处理 {{ seg.stepCount }} 步</span>
+                    <svg
+                      class="w-3.5 h-3.5 text-[#8E8E93] transition-transform"
+                      :class="isSegmentStepsExpanded(seg) ? 'rotate-180' : ''"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="2"
+                      aria-hidden="true"
+                    >
+                      <path stroke-linecap="round" stroke-linejoin="round" d="M6 9l6 6 6-6" />
+                    </svg>
+                  </button>
+
+                  <div
+                    v-if="isSegmentStepsExpanded(seg)"
+                    class="relative ml-[6px] pl-4 border-l border-dashed border-[#D4D4D8] space-y-3"
+                  >
+                    <div v-for="node in seg.processNodes" :key="node.key" class="relative">
+                      <!-- Reasoning Node -->
+                      <template v-if="node.kind === 'reasoning'">
+                        <span
+                          class="absolute -left-[20.5px] top-[6px] w-2 h-2 rounded-full ring-2 ring-[#F7F7F8]"
+                          :class="!node.block.done && runActive ? 'bg-[#3B82F6] animate-pulse' : 'bg-[#D4D4D8]'"
+                          aria-hidden="true"
+                        ></span>
+                        <ReasoningNode
+                          :block="node.block"
+                          :duration-sec="node.durationSec"
+                          :active="!node.block.done && runActive"
+                        />
+                      </template>
+
+                      <!-- Narration Node (interleaved explanation before tool call) -->
+                      <template v-else-if="node.kind === 'narration'">
+                        <span
+                          class="absolute -left-[20.5px] top-[9px] w-2 h-2 rounded-full bg-[#D4D4D8] ring-2 ring-[#F7F7F8]"
+                          aria-hidden="true"
+                        ></span>
+                        <div class="atoms-md atoms-md-inline min-w-0">
+                          <div v-html="renderMarkdown(node.message.text)"></div>
+                          <span
+                            v-if="node.streaming"
+                            class="inline-block w-1.5 h-3.5 align-text-bottom bg-[#2563EB] animate-pulse ml-0.5 rounded-xs"
+                          ></span>
+                        </div>
+                      </template>
+
+                      <!-- Tool Group Card -->
+                      <template v-else>
+                        <span
+                          class="absolute -left-[20.5px] top-3.5 w-2 h-2 rounded-full ring-2 ring-[#F7F7F8]"
+                          :class="
+                            node.steps.some((s) => s.isError)
+                              ? 'bg-[#DC2626]'
+                              : node.steps.some((s) => s.status === 'running')
+                                ? 'bg-[#2563EB] animate-pulse'
+                                : 'bg-[#D4D4D8]'
+                          "
+                          aria-hidden="true"
+                        ></span>
+                        <ToolGroupCard :steps="node.steps" />
+                      </template>
+                    </div>
+                  </div>
+                </template>
+
+                <!-- Reasoning-only before any tool call: same borderless Atoms timeline rail (no white box) -->
+                <template v-else>
+                  <div class="relative ml-[6px] pl-4 border-l border-dashed border-[#D4D4D8] space-y-2.5">
+                    <div v-for="node in seg.processNodes" :key="node.key" class="relative">
+                      <template v-if="node.kind === 'reasoning'">
+                        <span
+                          class="absolute -left-[20.5px] top-[6px] w-2 h-2 rounded-full ring-2 ring-[#F7F7F8]"
+                          :class="!node.block.done && runActive ? 'bg-[#3B82F6] animate-pulse' : 'bg-[#D4D4D8]'"
+                          aria-hidden="true"
+                        ></span>
+                        <ReasoningNode
+                          :block="node.block"
+                          :duration-sec="node.durationSec"
+                          :active="!node.block.done && runActive"
+                        />
+                      </template>
+                    </div>
+                  </div>
+                </template>
+              </div>
+
+              <!-- Segment Prose Messages (Markdown with @Role pills + snug OK handoff badges) -->
+              <div v-if="seg.messages.length > 0" class="pl-9 space-y-3">
+                <MessageBubble
+                  v-for="(msg, msgIdx) in seg.messages"
+                  :key="msg.id"
+                  role="assistant"
+                  :agent="msg.agent || seg.agent"
+                  :text="msg.text"
+                  :streaming="!msg.done && runActive"
+                  :hide-header="true"
+                >
+                  <template v-if="msgIdx === seg.messages.length - 1 && seg.handoffs.length > 0" #after>
+                    <div class="mt-2 flex flex-wrap items-center gap-2">
+                      <div
+                        v-for="handoff in seg.handoffs"
+                        :key="handoff.key"
+                        :title="handoff.task || `已将任务指派给 ${getAgentProfile(handoff.toAgent).name}`"
+                        class="inline-flex items-center gap-2 rounded-full bg-[#EFEFF1] border border-[#E4E4E7]/90 px-2.5 py-1 text-[12px] leading-none select-none"
+                      >
+                        <span
+                          v-if="handoff.status === 'running'"
+                          class="inline-flex items-center gap-1 text-[#2563EB] font-semibold"
+                        >
+                          <span
+                            class="w-2.5 h-2.5 rounded-full border-[1.5px] border-[#93C5FD] border-t-[#2563EB] animate-spin"
+                            aria-hidden="true"
+                          ></span>
+                          <span>指派中</span>
+                        </span>
+                        <span
+                          v-else-if="handoff.status === 'error'"
+                          class="font-bold text-[#DC2626]"
+                        >
+                          异常
+                        </span>
+                        <span
+                          v-else
+                          class="font-extrabold italic tracking-tight text-[#C26D1F]"
+                        >
+                          OK
+                        </span>
+                        <span class="h-3 w-px bg-[#D4D4D8]" aria-hidden="true"></span>
+                        <span class="inline-flex items-center gap-1.5 text-[#3F3F46] font-medium">
+                          <span
+                            class="w-4 h-4 rounded-full overflow-hidden shrink-0"
+                            :class="getAgentProfile(handoff.toAgent).avatarBg"
+                          >
+                            <ShimmerImage
+                              :src="getAgentProfile(handoff.toAgent).avatar"
+                              :alt="getAgentProfile(handoff.toAgent).name"
+                              img-class="w-full h-full object-cover"
+                            />
+                          </span>
+                          <span>{{ getAgentProfile(handoff.toAgent).name }}</span>
+                        </span>
+                      </div>
+                    </div>
+                  </template>
+                </MessageBubble>
+              </div>
+
+              <!-- Fallback Handoff Pills when a delegation happened without preceding text -->
+              <div
+                v-else-if="seg.handoffs.length > 0"
+                class="pl-9 flex flex-wrap items-center gap-2 pt-0.5"
+              >
+                <div
+                  v-for="handoff in seg.handoffs"
+                  :key="handoff.key"
+                  :title="handoff.task || `已将任务指派给 ${getAgentProfile(handoff.toAgent).name}`"
+                  class="inline-flex items-center gap-2 rounded-full bg-[#EFEFF1] border border-[#E4E4E7]/90 px-2.5 py-1 text-[12px] leading-none select-none"
                 >
                   <span
-                    v-if="isActiveTurn(turn.turn)"
-                    class="w-3.5 h-3.5 rounded-full border-[1.75px] border-[#3B82F6]/30 border-t-[#2563EB] animate-spin shrink-0"
-                    aria-hidden="true"
-                  ></span>
-                  <svg
+                    v-if="handoff.status === 'running'"
+                    class="inline-flex items-center gap-1 text-[#2563EB] font-semibold"
+                  >
+                    <span
+                      class="w-2.5 h-2.5 rounded-full border-[1.5px] border-[#93C5FD] border-t-[#2563EB] animate-spin"
+                      aria-hidden="true"
+                    ></span>
+                    <span>指派中</span>
+                  </span>
+                  <span
+                    v-else-if="handoff.status === 'error'"
+                    class="font-bold text-[#DC2626]"
+                  >
+                    异常
+                  </span>
+                  <span
                     v-else
-                    class="w-3.5 h-3.5 text-[#52525B] shrink-0"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="2"
-                    aria-hidden="true"
+                    class="font-extrabold italic tracking-tight text-[#C26D1F]"
                   >
-                    <circle cx="12" cy="12" r="9" />
-                    <path stroke-linecap="round" stroke-linejoin="round" d="M8.5 12.5l2.2 2.2 4.8-5" />
-                  </svg>
-                  <span class="tabular-nums">已处理 {{ turn.stepCount }} 步</span>
-                  <svg
-                    class="w-3.5 h-3.5 text-[#8E8E93] transition-transform"
-                    :class="isStepsExpanded(turn.turn) ? 'rotate-180' : ''"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="2"
-                    aria-hidden="true"
-                  >
-                    <path stroke-linecap="round" stroke-linejoin="round" d="M6 9l6 6 6-6" />
-                  </svg>
-                </button>
-
-                <div
-                  v-if="isStepsExpanded(turn.turn)"
-                  class="relative ml-[6px] pl-4 border-l border-dashed border-[#D4D4D8] space-y-3"
-                >
-                  <div v-for="node in turn.processNodes" :key="node.key" class="relative">
-                    <!-- Reasoning Node -->
-                    <template v-if="node.kind === 'reasoning'">
-                      <span
-                        class="absolute -left-[20.5px] top-[6px] w-2 h-2 rounded-full ring-2 ring-[#F7F7F8]"
-                        :class="!node.block.done && runActive ? 'bg-[#3B82F6] animate-pulse' : 'bg-[#D4D4D8]'"
-                        aria-hidden="true"
-                      ></span>
-                      <ReasoningNode
-                        :block="node.block"
-                        :duration-sec="node.durationSec"
-                        :active="!node.block.done && runActive"
+                    OK
+                  </span>
+                  <span class="h-3 w-px bg-[#D4D4D8]" aria-hidden="true"></span>
+                  <span class="inline-flex items-center gap-1.5 text-[#3F3F46] font-medium">
+                    <span
+                      class="w-4 h-4 rounded-full overflow-hidden shrink-0"
+                      :class="getAgentProfile(handoff.toAgent).avatarBg"
+                    >
+                      <ShimmerImage
+                        :src="getAgentProfile(handoff.toAgent).avatar"
+                        :alt="getAgentProfile(handoff.toAgent).name"
+                        img-class="w-full h-full object-cover"
                       />
-                    </template>
-
-                    <!-- Narration Node (interleaved explanation before tool call) -->
-                    <template v-else-if="node.kind === 'narration'">
-                      <span
-                        class="absolute -left-[20.5px] top-[9px] w-2 h-2 rounded-full bg-[#D4D4D8] ring-2 ring-[#F7F7F8]"
-                        aria-hidden="true"
-                      ></span>
-                      <div class="atoms-md atoms-md-inline min-w-0">
-                        <div v-html="renderMarkdown(node.message.text)"></div>
-                        <span
-                          v-if="node.streaming"
-                          class="inline-block w-1.5 h-3.5 align-text-bottom bg-[#2563EB] animate-pulse ml-0.5 rounded-xs"
-                        ></span>
-                      </div>
-                    </template>
-
-                    <!-- Tool Group Card -->
-                    <template v-else>
-                      <span
-                        class="absolute -left-[20.5px] top-3.5 w-2 h-2 rounded-full ring-2 ring-[#F7F7F8]"
-                        :class="
-                          node.steps.some((s) => s.isError)
-                            ? 'bg-[#DC2626]'
-                            : node.steps.some((s) => s.status === 'running')
-                              ? 'bg-[#2563EB] animate-pulse'
-                              : 'bg-[#D4D4D8]'
-                        "
-                        aria-hidden="true"
-                      ></span>
-                      <ToolGroupCard :steps="node.steps" />
-                    </template>
-                  </div>
+                    </span>
+                    <span>{{ getAgentProfile(handoff.toAgent).name }}</span>
+                  </span>
                 </div>
-              </template>
-
-              <!-- Reasoning-only before any tool call: same borderless Atoms timeline rail (no white box) -->
-              <template v-else>
-                <div class="relative ml-[6px] pl-4 border-l border-dashed border-[#D4D4D8] space-y-2.5">
-                  <div v-for="node in turn.processNodes" :key="node.key" class="relative">
-                    <template v-if="node.kind === 'reasoning'">
-                      <span
-                        class="absolute -left-[20.5px] top-[6px] w-2 h-2 rounded-full ring-2 ring-[#F7F7F8]"
-                        :class="!node.block.done && runActive ? 'bg-[#3B82F6] animate-pulse' : 'bg-[#D4D4D8]'"
-                        aria-hidden="true"
-                      ></span>
-                      <ReasoningNode
-                        :block="node.block"
-                        :duration-sec="node.durationSec"
-                        :active="!node.block.done && runActive"
-                      />
-                    </template>
-                  </div>
-                </div>
-              </template>
-            </div>
-
-            <!-- Final Summary Markdown Messages (below process timeline) -->
-            <div v-if="turn.finalMessages.length > 0" class="pl-8 space-y-3">
-              <MessageBubble
-                v-for="msg in turn.finalMessages"
-                :key="msg.id"
-                role="assistant"
-                :agent="msg.agent || turn.agent"
-                :text="msg.text"
-                :streaming="!msg.done && runActive"
-                :hide-header="true"
-              />
+              </div>
             </div>
           </div>
         </div>
@@ -505,9 +688,9 @@ watch(
           aria-label="输入消息"
           class="w-full resize-none bg-transparent px-1 pt-0.5 text-[14px] leading-[1.55] text-[#171717] placeholder:text-[#9CA3AF] focus:outline-none min-h-[52px]"
           :placeholder="
-            mode === 'team'
-              ? '按 Return 发送消息…（输入 @ 指定团队成员）'
-              : '按 Return 发送消息…'
+            mode === 'slides'
+              ? '按 Return 发送消息…'
+              : '按 Return 发送消息…（输入 @ 可指定团队成员）'
           "
           :disabled="runActive"
           @input="syncMention"

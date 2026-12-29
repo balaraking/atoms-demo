@@ -50,7 +50,33 @@ const videoModalOpen = ref(false);
 const activeMention = ref<ActiveMention | null>(null);
 const mentionIndex = ref(0);
 
-const mentionEnabled = computed(() => mode.value === "team");
+const ENGINEER_PLACEHOLDERS = [
+  "请 Alex 构建一个 Web 应用。",
+  "请 Alex 做一个可交互的番茄钟与任务看板。",
+  "请 Alex 开发一个清爽的个人作品集网站。",
+  "请 Alex 做一个支持键盘操作的数字合并小游戏。",
+  "请 Alex 设计一个数据可视化仪表盘。",
+  "请 Alex 构建一个支持本地保存的待办清单。",
+] as const;
+
+const TEAM_PLACEHOLDERS = [
+  "告诉 Mike 你的目标，或输入 @ 指定团队成员（如 @iris 调研竞品、@emma 梳理 PRD）。",
+  "请 Mike 统筹团队，从零规划并开发一款 SaaS 官网。",
+  "让 @emma 输出需求文档，再由 @bob 设计架构、@alex 完成开发。",
+  "让 @iris 做竞品调研，@sarah 给出 SEO 优化建议。",
+] as const;
+
+const placeholderIdx = ref(0);
+let placeholderTimer: ReturnType<typeof setInterval> | null = null;
+
+const activePlaceholders = computed(() =>
+  mode.value === "team" ? TEAM_PLACEHOLDERS : ENGINEER_PLACEHOLDERS,
+);
+const currentPlaceholder = computed(
+  () => activePlaceholders.value[placeholderIdx.value % activePlaceholders.value.length],
+);
+
+const mentionEnabled = computed(() => mode.value === "team" || mode.value === "engineer");
 const mentionCandidates = computed(() =>
   activeMention.value ? filterMentionAgents(activeMention.value.query) : [],
 );
@@ -201,13 +227,35 @@ function onDocKeydown(ev: KeyboardEvent) {
   }
 }
 
+function startPlaceholderRotation() {
+  if (placeholderTimer) return;
+  const prefersReduced =
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  if (prefersReduced) return;
+  placeholderTimer = setInterval(() => {
+    if (prompt.value.length > 0) return;
+    placeholderIdx.value = (placeholderIdx.value + 1) % activePlaceholders.value.length;
+  }, 3200);
+}
+
+watch(mode, () => {
+  placeholderIdx.value = 0;
+});
+
 onMounted(() => {
   document.addEventListener("click", onDocClick);
   document.addEventListener("keydown", onDocKeydown);
+  startPlaceholderRotation();
 });
 onBeforeUnmount(() => {
   document.removeEventListener("click", onDocClick);
   document.removeEventListener("keydown", onDocKeydown);
+  if (placeholderTimer) {
+    clearInterval(placeholderTimer);
+    placeholderTimer = null;
+  }
 });
 
 async function submit() {
@@ -288,23 +336,39 @@ defineExpose({
           </button>
         </div>
 
-        <textarea
-          ref="textareaEl"
-          v-model="prompt"
-          rows="3"
-          aria-label="输入应用构建想法"
-          class="w-full resize-none bg-transparent text-[15px] leading-[1.6] text-[#171717] placeholder:text-[#9CA3AF] focus:outline-none min-h-[86px]"
-          :placeholder="
-            mode === 'team'
-              ? '告诉 Mike 你的目标，或输入 @ 指定团队成员（如 @iris 调研竞品、@emma 梳理 PRD）。'
-              : '请Alex构建一个Web应用。'
-          "
-          @input="syncMention"
-          @click="syncMention"
-          @keyup="onPromptKeyup"
-          @blur="activeMention = null"
-          @keydown="onPromptKeydown"
-        />
+        <div class="relative">
+          <Transition
+            mode="out-in"
+            enter-active-class="transition-all duration-300 ease-out"
+            enter-from-class="opacity-0 translate-y-1"
+            enter-to-class="opacity-100 translate-y-0"
+            leave-active-class="transition-all duration-250 ease-in"
+            leave-from-class="opacity-100 translate-y-0"
+            leave-to-class="opacity-0 -translate-y-1"
+          >
+            <span
+              v-if="!prompt"
+              :key="`${mode}-${placeholderIdx}`"
+              aria-hidden="true"
+              class="pointer-events-none select-none absolute inset-x-0 top-0 text-[15px] leading-[1.6] text-[#9CA3AF]"
+            >
+              {{ currentPlaceholder }}
+            </span>
+          </Transition>
+
+          <textarea
+            ref="textareaEl"
+            v-model="prompt"
+            rows="3"
+            aria-label="输入应用构建想法"
+            class="relative w-full resize-none bg-transparent text-[15px] leading-[1.6] text-[#171717] focus:outline-none min-h-[86px]"
+            @input="syncMention"
+            @click="syncMention"
+            @keyup="onPromptKeyup"
+            @blur="activeMention = null"
+            @keydown="onPromptKeydown"
+          />
+        </div>
 
         <!-- Optional Project Name Inline Row -->
         <div
@@ -407,7 +471,7 @@ defineExpose({
               >
                 <div>
                   <div class="text-[13px] font-semibold text-[#171717]">构建 · Engineer</div>
-                  <div class="text-[12px] text-[#71717A] mt-0.5">Alex 单兵直出，响应更快</div>
+                  <div class="text-[12px] text-[#71717A] mt-0.5">Alex 单兵直出，复杂需求自动切团队协作</div>
                 </div>
                 <svg
                   v-if="mode === 'engineer'"
@@ -480,26 +544,54 @@ defineExpose({
     </div>
 
     <!-- Quick Starter Chips Row (幻灯片 / 游戏 / 视频) -->
-    <div class="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+    <div class="mt-5 flex flex-wrap items-center justify-center gap-3">
       <button
         v-for="chip in STARTER_CHIPS"
         :key="chip.id"
         type="button"
-        class="inline-flex items-center gap-2 px-4 py-2 rounded-full border border-[#ECECEF] bg-white text-[13px] font-medium text-[#3F3F46] hover:border-[#D4D4D8] hover:text-[#171717] hover:bg-[#FCFCFD] shadow-[0_1px_2px_rgba(0,0,0,0.02)] transition whitespace-nowrap"
+        class="group cursor-pointer inline-flex items-center gap-2 px-4 py-2 rounded-full border border-[#E4E4E7] bg-white text-[13px] font-medium text-[#3F3F46] shadow-[0_1px_2px_rgba(0,0,0,0.03)] transition-all duration-200 ease-out will-change-transform hover:-translate-y-1 hover:scale-[1.03] hover:text-[#171717] active:translate-y-0 active:scale-[0.98] focus-visible:outline-none focus-visible:-translate-y-1 focus-visible:ring-2 focus-visible:ring-[#171717]/15 motion-reduce:transition-none motion-reduce:hover:transform-none whitespace-nowrap"
+        :class="
+          chip.icon === 'slides'
+            ? 'hover:border-[#93C5FD] hover:bg-[#F5F9FF] hover:shadow-[0_10px_22px_-6px_rgba(37,99,235,0.24),0_4px_10px_-4px_rgba(24,24,27,0.08)] focus-visible:border-[#93C5FD]'
+            : chip.icon === 'game'
+              ? 'hover:border-[#C4B5FD] hover:bg-[#F8F5FF] hover:shadow-[0_10px_22px_-6px_rgba(124,58,237,0.24),0_4px_10px_-4px_rgba(24,24,27,0.08)] focus-visible:border-[#C4B5FD]'
+              : 'hover:border-[#FDA4AF] hover:bg-[#FFF5F6] hover:shadow-[0_10px_22px_-6px_rgba(225,29,72,0.22),0_4px_10px_-4px_rgba(24,24,27,0.08)] focus-visible:border-[#FDA4AF]'
+        "
         @click="applyChip(chip)"
       >
         <!-- Slides icon -->
-        <svg v-if="chip.icon === 'slides'" class="w-4 h-4 text-[#52525B]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75">
+        <svg
+          v-if="chip.icon === 'slides'"
+          class="w-4 h-4 text-[#52525B] transition-all duration-200 ease-out group-hover:text-[#2563EB] group-hover:scale-110 group-hover:-rotate-6 motion-reduce:transition-none"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.75"
+        >
           <rect x="3" y="4" width="18" height="13" rx="2" />
           <path stroke-linecap="round" d="M8 20h8M12 17v3" />
           <polygon points="10.5 8.5 14.5 10.5 10.5 12.5 10.5 8.5" fill="currentColor" stroke="none" />
         </svg>
         <!-- Game icon -->
-        <svg v-else-if="chip.icon === 'game'" class="w-4 h-4 text-[#52525B]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75">
+        <svg
+          v-else-if="chip.icon === 'game'"
+          class="w-4 h-4 text-[#52525B] transition-all duration-200 ease-out group-hover:text-[#7C3AED] group-hover:scale-110 group-hover:rotate-6 motion-reduce:transition-none"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.75"
+        >
           <path stroke-linecap="round" stroke-linejoin="round" d="M6 12h4M8 10v4M15.5 11.5h.01M17.5 13.5h.01M6.5 6h11A4.5 4.5 0 0122 10.5v3a4.5 4.5 0 01-4.5 4.5h-1.6a2 2 0 01-1.5-.68l-1.05-1.2a1.8 1.8 0 00-2.7 0l-1.05 1.2a2 2 0 01-1.5.68H6.5A4.5 4.5 0 012 13.5v-3A4.5 4.5 0 016.5 6z" />
         </svg>
         <!-- Video icon -->
-        <svg v-else class="w-4 h-4 text-[#52525B]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75">
+        <svg
+          v-else
+          class="w-4 h-4 text-[#52525B] transition-all duration-200 ease-out group-hover:text-[#E11D48] group-hover:scale-110 group-hover:-rotate-6 motion-reduce:transition-none"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.75"
+        >
           <rect x="3" y="5" width="18" height="14" rx="2.5" />
           <path stroke-linecap="round" stroke-linejoin="round" d="M10 9.2v5.6l4.8-2.8z" />
         </svg>

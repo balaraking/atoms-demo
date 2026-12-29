@@ -34,10 +34,12 @@ const DESIGN_HEIGHT = 720;
 
 const iframeEl = ref<HTMLIFrameElement | null>(null);
 const src = ref<string | undefined>(undefined);
+const frameLoaded = ref(false);
 
 watch(
-  () => [props.reloadKey, props.load],
+  () => [props.reloadKey, props.load, props.pid],
   () => {
+    frameLoaded.value = false;
     src.value = props.load ? `/preview/${props.pid}/#${props.page}` : undefined;
   },
   { immediate: true },
@@ -74,15 +76,28 @@ defineExpose({ goTo });
 
 <template>
   <div class="relative overflow-hidden bg-white" :style="boxStyle">
+    <div
+      v-if="!frameLoaded"
+      aria-hidden="true"
+      class="absolute inset-0 z-10 atoms-shimmer flex flex-col items-center justify-center gap-2.5"
+    >
+      <template v-if="width >= 260">
+        <span class="w-5 h-5 rounded-full border-2 border-[#D4D4D8] border-t-[#6393F8] animate-spin"></span>
+        <span class="text-[12px] text-[#71717A]">正在加载幻灯片…</span>
+      </template>
+    </div>
+
     <iframe
+      v-if="load"
       ref="iframeEl"
-      :key="`${reloadKey}:${load ? 1 : 0}`"
+      :key="`${pid}:${reloadKey}`"
       :src="src"
       :title="label"
       sandbox="allow-scripts allow-forms allow-pointer-lock"
-      class="block"
-      :class="!interactive ? 'pointer-events-none' : ''"
+      class="block transition-opacity duration-300"
+      :class="[!interactive ? 'pointer-events-none' : '', frameLoaded ? 'opacity-100' : 'opacity-0']"
       :style="frameStyle"
+      @load="frameLoaded = true"
     ></iframe>
   </div>
 </template>

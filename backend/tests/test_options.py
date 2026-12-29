@@ -254,3 +254,91 @@ def test_team_and_slides_prompts_share_incremental_rhythm():
     assert "不要在思考里起草" in SLIDES_PROMPT and "边做边说" in SLIDES_PROMPT
     # Mike 不写文件，但委派时同样要说一步、做一步
     assert "说一步、做一步" in MIKE_PROMPT
+
+
+def test_prompts_prevent_vue_runtime_only_blank_screen():
+    for label, prompt in (
+        ("alex", ALEX_PROMPT),
+        ("mike", MIKE_PROMPT),
+        ("bob", TEAM_AGENTS["bob"].prompt),
+    ):
+        assert "runtime-only" in prompt, f"{label} 提示词缺 runtime-only 警示"
+        assert "vue.esm-browser.prod.js" in prompt, f"{label} 提示词缺完整版 Vue 入口"
+        assert "h()" in prompt, f"{label} 提示词缺 h() 替代方案"
+    for label, prompt in (("alex", ALEX_PROMPT), ("mike", MIKE_PROMPT)):
+        assert "#app" in prompt and "重新加载" in prompt, f"{label} 提示词缺白屏加载兜底"
+
+
+def test_prompts_pin_sandbox_relative_paths_and_react_zero_build():
+    for label, prompt in (
+        ("alex", ALEX_PROMPT),
+        ("mike", MIKE_PROMPT),
+        ("bob", TEAM_AGENTS["bob"].prompt),
+    ):
+        assert "相对路径" in prompt, f"{label} 缺子路径相对路径约束"
+        assert "window.alert" in prompt and "history.pushState" in prompt, f"{label} 缺沙箱弹窗/路由禁区"
+        assert "React.createElement" in prompt and "htm" in prompt, f"{label} 缺 React 零构建约束"
+
+
+def test_slides_prompt_pins_pdf_and_pptx_export_fidelity():
+    for keyword in (
+        "相对路径",
+        "静态 HTML",
+        "print-color-adjust: exact",
+        "PDF",
+        "PPTX",
+    ):
+        assert keyword in SLIDES_PROMPT, f"slides 提示词缺导出保真约束：{keyword}"
+
+
+def test_specialist_prompts_pin_domain_guardrails():
+    assert "Out of Scope" in TEAM_AGENTS["emma"].prompt and "本地存储" in TEAM_AGENTS["emma"].prompt
+    assert "计算公式" in TEAM_AGENTS["david"].prompt and "绝不编造" in TEAM_AGENTS["david"].prompt
+    assert "Core Web Vitals" in TEAM_AGENTS["sarah"].prompt and "robots.txt" in TEAM_AGENTS["sarah"].prompt
+    assert "UTM" in TEAM_AGENTS["adrian"].prompt and "合规" in TEAM_AGENTS["adrian"].prompt
+    assert "待联网核实清单" in TEAM_AGENTS["iris"].prompt and "未实时抓取网页" in TEAM_AGENTS["iris"].prompt
+
+
+def test_game_skills_injected_dynamically_for_engineer_and_team(ws):
+    eng = build_options("engineer", None, None, ws, game_skills=True)
+    assert eng.system_prompt.startswith(ALEX_PROMPT)
+    assert "GameDesignOS" in eng.system_prompt
+    assert "ED = MD/min" in eng.system_prompt
+    assert "src/sprites.js" in eng.system_prompt
+    assert "Web Audio" in eng.system_prompt
+
+    team = build_options("team", None, None, ws, game_skills=True)
+    assert team.system_prompt.startswith(MIKE_PROMPT)
+    assert "GameDesignOS" in team.system_prompt
+    assert team.agents is not None
+    assert "GameDesignOS" in team.agents["emma"].prompt
+    assert "src/sprites.js" in team.agents["bob"].prompt
+    assert "GameDesignOS" in team.agents["alex"].prompt and "src/sprites.js" in team.agents["alex"].prompt
+    assert "GameDesignOS" in team.agents["iris"].prompt
+    assert "ED = MD/min" in team.agents["david"].prompt
+    # 只读专家依然保持只读工具集
+    for readonly_agent in ("emma", "bob", "david", "sarah", "adrian", "iris"):
+        tools = set(team.agents[readonly_agent].tools)
+        assert "Write" not in tools and "Edit" not in tools
+
+    # slides 模式不受游戏技能影响
+    slides = build_options("slides", None, None, ws, game_skills=True)
+    assert slides.system_prompt == SLIDES_PROMPT
+
+
+def test_mounted_gamedesignos_skill_files_exist():
+    from app.agent.personas import GAME_SKILLS_DIR
+
+    for rel in (
+        "game_design_os.md",
+        "game_craft.md",
+        "mike_game.md",
+        "gamedesignos/game-concept-architect/SKILL.md",
+        "gamedesignos/game-experience-density-optimizer/SKILL.md",
+        "gamedesignos/game-experience-analyzer/SKILL.md",
+        "gamedesignos/game-design-proposal-writer/SKILL.md",
+    ):
+        assert (GAME_SKILLS_DIR / rel).is_file(), f"缺少游戏技能文件：{rel}"
+
+
+

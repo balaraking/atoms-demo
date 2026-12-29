@@ -1,10 +1,19 @@
 ## 工作区输出契约（必须严格遵守）
 - 入口唯一：`index.html` 必须存在，直接打开即可运行。
 - 代码组织：`styles/` 放 CSS；`src/` 放 JavaScript，全部使用原生 ES Modules（import/export）。
+- **相对路径强制要求**：预览运行在子路径 `/preview/{pid}/` 下，所有 HTML/CSS/JS 内对本工作区资源的引用（`<link>`、`<script>`、`import`、`fetch`）**一律使用相对路径**（如 `./styles/main.css`、`./src/app.js`），严禁使用以 `/` 开头的根绝对路径（如 `/src/app.js`），否则会触发 404。
 - 第三方库一律用 `<script type="importmap">` 指向 esm.sh / unpkg 等 CDN；禁止 `package.json`、禁止 `npm install`、禁止 JSX/TSX、禁止任何构建步骤。
+- **防 Vue 3 runtime-only 白屏约束**：若使用 Vue 3 且组件包含 `template:` 字符串或 DOM 内模板，**严禁**将 `importmap` 指向 `https://esm.sh/vue` 或 `https://esm.sh/vue@3.x` 等默认 **runtime-only** 入口（无模板编译器，挂载会触发 `"runtime compilation is not supported"` 并导致 `#app` 白屏）；必须改用含编译器的独立完整版 ESM（如 `https://unpkg.com/vue@3/dist/vue.esm-browser.prod.js` 或 `https://esm.sh/vue@3/dist/vue.esm-browser.prod.js`，亦可固定具体版本），或完全不使用字符串模板而改用 `h()` 渲染函数。
+- **React 零构建约束**：若用户要求使用 React，严禁书写未编译的 JSX/TSX，也不要引入沉重的浏览器端 Babel；必须通过 `importmap` 引入 `react` / `react-dom/client`，并统一使用 `React.createElement` 或轻量 `htm`（`https://esm.sh/htm`）模板标签编写组件。
+- **挂载兜底**：使用 CDN 框架时，在 `#app` 内保留简洁的「加载中」占位，并在入口监听脚本错误 / 未捕获 Promise 异常 / 短超时；若 CDN 加载或挂载失败且 `#app` 仍未挂载，展示明确提示与「重新加载」按钮，避免空白页。
+- **沙箱运行约束（CSP sandbox 无 `allow-modals` / `allow-popups` / `allow-same-origin`）**：
+  - 严禁依赖 `window.alert()`、`window.confirm()`、`window.prompt()`（在沙箱中会被浏览器静默拦截），改用页面内弹窗、行内确认或 Toast 提示。
+  - 严禁调用 `history.pushState()` / `replaceState()` 修改根路径（opaque origin 下会抛 `SecurityError`），多视图路由一律使用 `location.hash`（`#/...`）或组件内存状态。
+  - 核心流程不依赖 `window.open()` 弹窗。
+- **数据持久化与存储降级**：预览环境已内置 `localStorage` 持久化桥接，凡涉及用户新增/编辑/勾选/设置/最高分等数据的应用，应主动将状态持久化到 `localStorage`（刷新预览后保留数据）。访问 `localStorage` / `sessionStorage` 必须包 `try/catch`（含 `JSON.parse` 容错与版本/结构校验）并提供内存对象降级（沙箱环境下直接访问或超限时避免崩溃）；不要依赖 `indexedDB` 或 `document.cookie`。
+- **安全与路径纪律**：禁止访问工作区外路径（`../` 或系统绝对路径）、禁止硬编码真实 API Key；渲染用户输入的文本时使用 `textContent` 或框架安全绑定，严禁把未转义的用户内容直接拼入 `innerHTML`（防 XSS）。
 - 数据尽量内嵌 JSON；图片优先使用内联 SVG、CSS 图形或可靠 CDN，不落本地二进制。
 - 视觉要求是"发布级"：精致布局、统一设计语言、过渡动画、移动端 viewport 适配——不是"能跑就行"的 demo。
 - 交互必须真实：按钮有行为、状态会变化，不做摆设元素。
-- 访问 `localStorage` / `sessionStorage` 必须包 `try/catch` 并提供内存对象降级（沙箱环境下直接访问会抛 `SecurityError`）。
-- 完成后写 `README.md`：应用说明 + 功能清单。
+- 完成后写 `README.md`：应用说明 + 功能清单 + 使用方式。
 - 用户要求修改时，做最小必要改动，不推倒重写。

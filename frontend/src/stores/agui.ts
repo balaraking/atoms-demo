@@ -1,6 +1,12 @@
 import { defineStore } from "pinia";
 
-import type { AguiFrame, PreviewError } from "../types";
+import type { AguiFrame, Mode, PreviewError } from "../types";
+
+export interface TurnEscalation {
+  from: Mode;
+  to: Mode;
+  reason: string;
+}
 
 export interface ChatMessage {
   id: string;
@@ -14,6 +20,7 @@ export interface ChatMessage {
 export interface ReasoningBlock {
   id: string;
   turn: number;
+  agent?: string;
   text: string;
   done: boolean;
   startedMs: number | null;
@@ -91,6 +98,12 @@ export interface TerminalEvent {
   status?: "running" | "ok" | "error";
   /** 失败原因（status === "error"） */
   error?: string;
+  /** 任务指派目标角色（Agent 工具或 SUBAGENT_STARTED） */
+  handoffTo?: string;
+  /** 任务指派发起角色（通常为 mike） */
+  handoffFrom?: string;
+  /** 任务指派摘要 */
+  handoffTask?: string;
   /** 是否出现在对话时间线里（false = 只进"运行日志"面板） */
   inTimeline: boolean;
   /** 所属轮次（RUN_STARTED 自增） */
@@ -148,6 +161,31 @@ function extractToolDetail(raw: unknown): string {
   return "";
 }
 
+/** 从 Agent/Task 工具入参 JSON 中提取委派目标与简短任务摘要 */
+function extractHandoffFields(raw: unknown): { to?: string; task?: string } {
+  if (typeof raw !== "string" || !raw.trim()) return {};
+  try {
+    const input = JSON.parse(raw);
+    if (!input || typeof input !== "object") return {};
+    const rec = input as Record<string, unknown>;
+    const to = typeof rec.subagent_type === "string" && rec.subagent_type.trim()
+      ? rec.subagent_type.trim().toLowerCase()
+      : undefined;
+    const rawTask =
+      (typeof rec.description === "string" && rec.description.trim()) ||
+      (typeof rec.prompt === "string" && rec.prompt.trim()) ||
+      "";
+    const task = rawTask ? rawTask.replace(/\s+/g, " ").trim().slice(0, 120) : undefined;
+    return { to, task };
+  } catch {
+    return {};
+  }
+}
+
+function isModeValue(v: unknown): v is Mode {
+  return v === "engineer" || v === "team" || v === "slides";
+}
+
 /** 计费当量（与后端 db.tokens_of 同口径）：input×1 + output×5 + cache-read×0.1 + cache-creation×1.25 */
 function tokensOf(usage: Record<string, any> | null | undefined): number | null {
   if (!usage || typeof usage !== "object") return null;
@@ -194,6 +232,10 @@ export const useAguiStore = defineStore("agui", {
     lastRunError: null as string | null,
     /** 已开始的轮数（RUN_STARTED 自增；reset 归零） */
     turnCount: 0,
+    /** 每轮实际执行的模式（含复杂问题自动升级后的 team 模式） */
+    turnModes: {} as Record<number, Mode>,
+    /** 每轮自动切换模式的提示元数据 */
+    turnEscalations: {} as Record<number, TurnEscalation>,
     /** subagentRunId -> 角色名（SUBAGENT_FINISHED 缺 name 时查它） */
     _subagents: {} as Record<string, string>,
     /** 每次自增都请求预览整体重载（回滚、手改保存后由工作台触发） */
@@ -219,6 +261,8 @@ export const useAguiStore = defineStore("agui", {
       this.collectErrors = false;
       this.turnStats = null;
       this.turnCount = 0;
+      this.turnModes = {};
+      this.turnEscalations = {};
       this._subagents = {};
       // 注意：不清 lastRunError —— loadDetail 的 reset 不能吞掉"失败发送"的报错
       // （预检拒绝/网络错误不会落库，回放里也没有；评审 I3）。下一次 RUN_STARTED 才清。
@@ -259,20 +303,24 @@ export const useAguiStore = defineStore("agui", {
     _openReasoning(frame?: AguiFrame): ReasoningBlock {
       const epochMs = typeof frame?.timestamp === "number" ? frame.timestamp : null;
       const rawId = typeof frame?.messageId === "string" && frame.messageId ? frame.messageId : "";
+      const agent = typeof frame?.agent === "string" && frame.agent.trim() ? frame.agent.trim() : undefined;
       if (rawId) {
         const existing = this.reasonings.find((r) => r.id === rawId);
         if (existing) {
+          if (agent && !existing.agent) existing.agent = agent;
           return existing;
         }
       }
       const last = this.reasonings[this.reasonings.length - 1];
       if (last && !last.done && last.turn === this.turnCount && !rawId) {
+        if (agent && !last.agent) last.agent = agent;
         return last;
       }
       const id = rawId || `r-${++this._seq}`;
       const block: ReasoningBlock = {
         id,
         turn: this.turnCount,
+        agent,
         text: "",
         done: false,
         startedMs: epochMs,
@@ -307,7 +355,11 @@ export const useAguiStore = defineStore("agui", {
         }
       }
       for (const ev of this.terminalEvents) {
-        if (ev.turn === this.turnCount && ev.kind === "tool" && ev.status === "running") {
+        if (
+          ev.turn === this.turnCount &&
+          (ev.kind === "tool" || ev.kind === "stage") &&
+          ev.status === "running"
+        ) {
           ev.status = failed ? "error" : "ok";
           if (failed) {
             ev.tone = "error";
@@ -344,6 +396,19 @@ export const useAguiStore = defineStore("agui", {
           this.beginTurn();
           const mode = frame.mode || "";
           const model = frame.model || "";
+          if (isModeValue(mode)) {
+            this.turnModes[this.turnCount] = mode;
+          }
+          if (isModeValue(frame.escalatedFrom)) {
+            this.turnEscalations[this.turnCount] = {
+              from: frame.escalatedFrom,
+              to: isModeValue(mode) ? mode : "team",
+              reason:
+                typeof frame.escalateReason === "string" && frame.escalateReason.trim()
+                  ? frame.escalateReason.trim()
+                  : "任务较复杂，已自动切换为团队模式",
+            };
+          }
           term({
             kind: "run",
             label: `任务开始 ${mode}${model ? " · " + model : ""}`,
@@ -456,7 +521,10 @@ export const useAguiStore = defineStore("agui", {
         }
         case "TOOL_CALL_START": {
           this._closeOpenReasoning(frame);
+          const toolName = frame.toolCallName || "tool";
           const detail = extractToolDetail(frame.delta);
+          const isHandoffTool = toolName === "Agent" || toolName === "Task";
+          const handoff = isHandoffTool ? extractHandoffFields(frame.delta) : {};
           // 流式提前发出的 TOOL_CALL_START 与完整快照去重
           if (frame.toolCallId) {
             const existing = [...this.terminalEvents]
@@ -464,18 +532,23 @@ export const useAguiStore = defineStore("agui", {
               .find((e) => e.kind === "tool" && e.toolCallId === frame.toolCallId);
             if (existing) {
               if (detail && !existing.detail) existing.detail = detail;
+              if (handoff.to && !existing.handoffTo) existing.handoffTo = handoff.to;
+              if (handoff.task && !existing.handoffTask) existing.handoffTask = handoff.task;
               break;
             }
           }
           term({
             kind: "tool",
             agent: frame.agent,
-            label: `⚙ ${frame.toolCallName || "tool"}`,
+            label: `⚙ ${toolName}`,
             detail,
             toolCallId: frame.toolCallId,
-            toolName: frame.toolCallName || "tool",
+            toolName,
             status: "running",
             tone: "normal",
+            handoffTo: handoff.to,
+            handoffFrom: isHandoffTool ? frame.agent : undefined,
+            handoffTask: handoff.task,
           });
           break;
         }
@@ -488,6 +561,11 @@ export const useAguiStore = defineStore("agui", {
           if (ev) {
             const picked = extractToolDetail(frame.delta);
             if (picked) ev.detail = picked;
+            if (ev.toolName === "Agent" || ev.toolName === "Task") {
+              const handoff = extractHandoffFields(frame.delta);
+              if (handoff.to) ev.handoffTo = handoff.to;
+              if (handoff.task) ev.handoffTask = handoff.task;
+            }
           }
           break;
         }
@@ -518,24 +596,67 @@ export const useAguiStore = defineStore("agui", {
           if (frame.subagentRunId && frame.name) {
             this._subagents[frame.subagentRunId] = frame.name;
           }
-          term({ kind: "stage", agent: frame.name, label: `▶ ${frame.name} 开始`, tone: "muted" });
+          const toAgent = typeof frame.name === "string" && frame.name ? frame.name.toLowerCase() : undefined;
+          const fromAgent =
+            typeof frame.fromAgent === "string" && frame.fromAgent ? frame.fromAgent.toLowerCase() : undefined;
+          const task = typeof frame.task === "string" && frame.task.trim() ? frame.task.trim() : undefined;
+          term({
+            kind: "stage",
+            agent: frame.name,
+            label: `▶ ${frame.name} 开始`,
+            detail: task,
+            tone: "muted",
+            toolCallId: typeof frame.toolCallId === "string" ? frame.toolCallId : undefined,
+            status: "running",
+            handoffTo: toAgent,
+            handoffFrom: fromAgent,
+            handoffTask: task,
+          });
           break;
         }
         case "SUBAGENT_FINISHED": {
           // AG-UI 模型的 SUBAGENT_FINISHED 没有 name 字段：后端在附加属性里带了 name，
           // 旧数据/缺省时查 STARTED 记下的映射（评审 I8）
           const name = frame.name || this._subagents[frame.subagentRunId] || "";
+          const normName = name.toLowerCase();
+          const started = [...this.terminalEvents].reverse().find((e) => {
+            if (e.kind !== "stage" || e.status !== "running") return false;
+            if (frame.toolCallId && e.toolCallId === frame.toolCallId) return true;
+            return Boolean(normName && (e.handoffTo === normName || e.agent?.toLowerCase() === normName));
+          });
+          if (started) {
+            started.status = frame.isError ? "error" : "ok";
+          }
           term({
+            inTimeline: false,
             kind: "stage",
             agent: name || undefined,
             label: name ? `■ ${name} 完成` : "■ 子代理完成",
             tone: "muted",
+            toolCallId: typeof frame.toolCallId === "string" ? frame.toolCallId : undefined,
+            status: frame.isError ? "error" : "ok",
           });
           break;
         }
         default: {
           if (frame.type === "CUSTOM") {
-            if (frame.name === "files.changed") {
+            if (frame.name === "mode.escalated") {
+              const fromMode = isModeValue(frame.value?.from) ? frame.value.from : "engineer";
+              const toMode = isModeValue(frame.value?.to) ? frame.value.to : "team";
+              const reason =
+                typeof frame.value?.reason === "string" && frame.value.reason.trim()
+                  ? frame.value.reason.trim()
+                  : "任务较复杂，已自动切换为团队模式";
+              this.turnModes[this.turnCount] = toMode;
+              this.turnEscalations[this.turnCount] = { from: fromMode, to: toMode, reason };
+              term({
+                inTimeline: false,
+                kind: "run",
+                label: "⇢ 自动切换团队模式",
+                detail: reason,
+                tone: "muted",
+              });
+            } else if (frame.name === "files.changed") {
               const changed: string[] = Array.isArray(frame.value?.changed) ? frame.value.changed : [];
               const snapshot: string[] | null = Array.isArray(frame.value?.files)
                 ? frame.value.files

@@ -11,8 +11,40 @@ const escapeHtml = (s: string): string =>
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;");
 
+const MENTION_CANONICAL: Record<string, string> = {
+  mike: "Mike",
+  emma: "Emma",
+  bob: "Bob",
+  alex: "Alex",
+  david: "David",
+  sarah: "Sarah",
+  adrian: "Adrian",
+  iris: "Iris",
+};
+
+const MENTION_RE =
+  /(^|[\s（(\[【,，。；;：:、!！?？])@\s?(Mike|Emma|Bob|Alex|David|Sarah|Adrian|Iris)(?![A-Za-z0-9_])/gi;
+
+function formatProseInline(s: string): string {
+  return s
+    .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+    .replace(MENTION_RE, (_m, prefix: string, rawName: string) => {
+      const canonical = MENTION_CANONICAL[rawName.toLowerCase()] || rawName;
+      return `${prefix}<span class="atoms-mention">@ ${canonical}</span>`;
+    });
+}
+
 function inline(s: string): string {
-  return s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>").replace(/`([^`]+)`/g, "<code>$1</code>");
+  // 先拆分行内代码，避免把代码中的 `@alex` 或 `**foo**` 误转义为标签
+  const segments = s.split(/(`[^`]+`)/g);
+  return segments
+    .map((seg) => {
+      if (seg.startsWith("`") && seg.endsWith("`") && seg.length >= 2) {
+        return `<code>${seg.slice(1, -1)}</code>`;
+      }
+      return formatProseInline(seg);
+    })
+    .join("");
 }
 
 /** 把文本按行组装成块级元素（s 必须已转义）。 */

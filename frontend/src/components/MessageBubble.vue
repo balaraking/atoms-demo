@@ -58,7 +58,7 @@ async function copyText() {
   <div v-else class="group flex flex-col items-start gap-2">
     <AgentBadge v-if="!hideHeader" :agent="agent || 'alex'" />
 
-    <div class="w-full min-w-0" :class="hideHeader ? '' : 'pl-8'">
+    <div class="w-full min-w-0" :class="hideHeader ? '' : 'pl-9'">
       <div class="atoms-md">
         <!-- renderMarkdown 先整体转义 HTML 再做受控子集替换 -->
         <div v-html="renderedHtml"></div>
@@ -67,6 +67,8 @@ async function copyText() {
           class="inline-block w-1.5 h-4 align-text-bottom bg-[#2563EB] animate-pulse mt-0.5 rounded-xs"
         ></span>
       </div>
+
+      <slot name="after"></slot>
 
       <div class="mt-1.5 flex items-center gap-2 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition">
         <button
