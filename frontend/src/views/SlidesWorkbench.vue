@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { useRouter } from "vue-router";
 
 import { readProjectFile } from "../api";
 import { readByok } from "../byok";
 import ApiConfigModal from "../components/ApiConfigModal.vue";
 import ChatPanel from "../components/ChatPanel.vue";
+import HomeBrandButton from "../components/HomeBrandButton.vue";
 import SlideFrame from "../components/slides/SlideFrame.vue";
 import { usePreviewReload } from "../composables/usePreviewReload";
 import { useProjectRun } from "../composables/useProjectRun";
@@ -34,12 +34,11 @@ const NEAR_THUMB_REACH = 3;
 const FALLBACK_WIDTH = 960;
 const STAGE_PADDING = 32;
 
-const router = useRouter();
 const agui = useAguiStore();
 const byok = useByokStore();
 const hasByok = computed(() => byok.configured);
 
-const { detail, loading, userEntries, mode, model, models, loadError, sendChat, stop } = useProjectRun(
+const { detail, loading, stopping, userEntries, mode, model, models, loadError, sendChat, stop } = useProjectRun(
   () => props.pid,
   { fixedMode: "slides" },
 );
@@ -433,21 +432,9 @@ onBeforeUnmount(() => {
 <template>
   <div class="h-screen w-full flex flex-col bg-[#F7F7F8] text-[#171717] overflow-hidden">
     <!-- Top Bar -->
-    <header class="h-12 px-3 flex items-center gap-3 shrink-0">
+    <header class="relative z-30 h-12 px-3 flex items-center gap-3 shrink-0">
       <div class="flex items-center gap-2 w-full md:w-[30%] md:min-w-[330px] md:max-w-[400px] shrink-0">
-        <button
-          type="button"
-          aria-label="返回首页"
-          title="返回首页"
-          class="w-7 h-7 rounded-full bg-[#171717] flex items-center justify-center shrink-0 hover:opacity-90 transition"
-          @click="router.push('/')"
-        >
-          <svg class="w-4 h-4 text-white" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-            <circle cx="9.2" cy="9.2" r="3.4" />
-            <circle cx="15.4" cy="14.8" r="2.5" />
-            <circle cx="15.8" cy="8.4" r="1.6" />
-          </svg>
-        </button>
+        <HomeBrandButton />
         <span v-if="isProjectLoading" class="inline-flex items-center gap-2 min-w-0">
           <span
             class="w-3.5 h-3.5 rounded-full border-[1.75px] border-[#D4D4D8] border-t-[#171717] animate-spin shrink-0"
@@ -604,7 +591,8 @@ onBeforeUnmount(() => {
           :models="models"
           :model="model"
           :has-byok="hasByok"
-          :loading="isProjectLoading"
+          :loading="loading"
+          :stopping="stopping"
           fixed-mode
           @send="sendChat"
           @stop="stop"

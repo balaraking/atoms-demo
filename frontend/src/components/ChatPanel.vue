@@ -34,8 +34,10 @@ const props = defineProps<{
   hasByok: boolean;
   /** 模式固定（如幻灯片工作台）：隐藏 Engineer / Team 切换 */
   fixedMode?: boolean;
-  /** 项目历史记录加载中：显示骨架屏而非空状态文案 */
+  /** 项目历史记录加载中：显示骨架屏并禁止发送 */
   loading?: boolean;
+  /** 正在取消当前运行：暂停按钮展示 loading 态 */
+  stopping?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -57,8 +59,12 @@ const mentionIndex = ref(0);
 /** 按智能体发言段记录"已处理 N 步"是否折叠 */
 const segmentCollapsed = ref<Record<string, boolean>>({});
 
+const composerBlocked = computed(
+  () => props.runActive || Boolean(props.loading) || Boolean(props.stopping),
+);
+
 const mentionEnabled = computed(
-  () => !props.fixedMode && (props.mode === "team" || props.mode === "engineer") && !props.runActive,
+  () => !props.fixedMode && (props.mode === "team" || props.mode === "engineer") && !composerBlocked.value,
 );
 const mentionCandidates = computed(() =>
   activeMention.value ? filterMentionAgents(activeMention.value.query) : [],
@@ -201,6 +207,10 @@ const liveStatusText = computed(() =>
   }),
 );
 
+const displayLiveStatus = computed(() =>
+  props.stopping ? "正在暂停当前任务…" : liveStatusText.value,
+);
+
 function isSegmentStepsExpanded(seg: AgentSegment): boolean {
   const explicit = segmentCollapsed.value[seg.key];
   if (explicit !== undefined) return !explicit;
@@ -236,7 +246,7 @@ function scrollToBottom(smooth = false) {
 
 function submit() {
   const text = input.value.trim();
-  if (!text || props.runActive) return;
+  if (!text || composerBlocked.value) return;
   input.value = "";
   activeMention.value = null;
   bannerDismissed.value = false;
@@ -295,7 +305,7 @@ watch(
             {{ mode === "slides" ? "制作幻灯片" : "持续构建" }}
           </span>
           <span class="text-[12px] text-[#71717A] truncate">
-            {{ liveStatusText }}
+            {{ displayLiveStatus }}
           </span>
         </div>
         <div class="flex items-center gap-2.5 shrink-0">
@@ -754,7 +764,7 @@ watch(
               <circle cx="15.8" cy="8.4" r="1.6" />
             </svg>
           </span>
-          <span class="truncate">{{ liveStatusText }}</span>
+          <span class="truncate">{{ displayLiveStatus }}</span>
         </div>
 
         <div
@@ -801,13 +811,17 @@ watch(
           v-model="input"
           rows="2"
           aria-label="输入消息"
-          class="w-full resize-none bg-transparent px-1 pt-0.5 text-[14px] leading-[1.55] text-[#171717] placeholder:text-[#9CA3AF] focus:outline-none min-h-[52px]"
+          class="w-full resize-none bg-transparent px-1 pt-0.5 text-[14px] leading-[1.55] text-[#171717] placeholder:text-[#9CA3AF] focus:outline-none min-h-[52px] disabled:cursor-not-allowed disabled:opacity-65"
           :placeholder="
-            mode === 'slides'
-              ? '按 Return 发送消息…'
-              : '按 Return 发送消息…（输入 @ 可指定团队成员）'
+            loading
+              ? '历史对话加载中，请稍候…'
+              : stopping
+                ? '正在终止任务，结束后可继续发送…'
+                : mode === 'slides'
+                  ? '按 Return 发送消息…'
+                  : '按 Return 发送消息…（输入 @ 可指定团队成员）'
           "
-          :disabled="runActive"
+          :disabled="composerBlocked"
           @input="syncMention"
           @click="syncMention"
           @keyup="onComposerKeyup"
@@ -817,7 +831,7 @@ watch(
 
         <!-- Expandable Mode & Model Row -->
         <div
-          v-if="showOptions"
+          v-if="showOptions && !loading"
           class="mb-2 pt-2 border-t border-[#F1F1F4] flex flex-wrap items-center gap-2"
         >
           <div v-if="!fixedMode" class="inline-flex rounded-lg bg-[#F4F4F5] p-0.5 text-[12px]">
@@ -856,10 +870,11 @@ watch(
             <button
               type="button"
               :aria-label="showOptions ? '收起模式与模型选项' : '展开模式与模型选项'"
-              :aria-expanded="showOptions"
+              :aria-expanded="showOptions && !loading"
               title="切换模式与模型"
-              class="h-8 w-8 rounded-full flex items-center justify-center text-[#52525B] hover:text-[#171717] hover:bg-[#F4F4F5] transition shrink-0"
-              :class="showOptions ? 'bg-[#F4F4F5] text-[#171717]' : ''"
+              :disabled="loading"
+              class="h-8 w-8 rounded-full flex items-center justify-center text-[#52525B] hover:text-[#171717] hover:bg-[#F4F4F5] disabled:opacity-50 disabled:cursor-not-allowed transition shrink-0"
+              :class="showOptions && !loading ? 'bg-[#F4F4F5] text-[#171717]' : ''"
               @click="showOptions = !showOptions"
             >
               <svg class="w-[17px] h-[17px]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9">
@@ -869,7 +884,8 @@ watch(
 
             <button
               type="button"
-              class="text-[12px] text-[#71717A] hover:text-[#171717] px-2 py-1 rounded-lg hover:bg-[#F4F4F5] transition whitespace-nowrap"
+              :disabled="loading"
+              class="text-[12px] text-[#71717A] hover:text-[#171717] px-2 py-1 rounded-lg hover:bg-[#F4F4F5] disabled:opacity-50 disabled:cursor-not-allowed transition whitespace-nowrap"
               @click="showOptions = !showOptions"
             >
               {{ mode === "slides" ? "幻灯片模式" : mode === "team" ? "Team 模式" : "Engineer 模式" }}
@@ -890,19 +906,27 @@ watch(
           <div class="flex items-center gap-2 shrink-0">
             <!-- Send button -->
             <button
-              v-if="!runActive"
+              v-if="!runActive && !stopping"
               type="button"
-              aria-label="发送消息"
+              data-testid="chat-send-button"
+              :aria-label="loading ? '历史对话加载中' : '发送消息'"
+              :aria-busy="loading ? 'true' : undefined"
+              :title="loading ? '历史对话加载中，加载完成后可发送' : '发送消息'"
               class="h-9 w-9 rounded-full flex items-center justify-center transition shrink-0"
               :class="
-                input.trim()
-                  ? 'bg-[#171717] text-white hover:bg-[#27272A]'
+                !loading && input.trim()
+                  ? 'bg-[#171717] text-white hover:bg-[#27272A] cursor-pointer'
                   : 'bg-[#D4D4D8] text-white cursor-not-allowed'
               "
-              :disabled="!input.trim()"
+              :disabled="loading || !input.trim()"
               @click="submit"
             >
-              <svg class="w-[17px] h-[17px]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+              <span
+                v-if="loading"
+                class="w-4 h-4 rounded-full border-2 border-white/40 border-t-white animate-spin"
+                aria-hidden="true"
+              ></span>
+              <svg v-else class="w-[17px] h-[17px]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
                 <path stroke-linecap="round" stroke-linejoin="round" d="M12 19V5M5 12l7-7 7 7" />
               </svg>
             </button>
@@ -911,12 +935,25 @@ watch(
             <button
               v-else
               type="button"
-              aria-label="停止运行"
-              title="停止当前任务"
-              class="h-9 w-9 rounded-full bg-[#171717] text-white hover:bg-[#27272A] flex items-center justify-center transition shrink-0"
-              @click="emit('stop')"
+              data-testid="chat-stop-button"
+              :aria-label="stopping ? '正在暂停' : '停止运行'"
+              :aria-busy="stopping ? 'true' : undefined"
+              :title="stopping ? '正在暂停当前任务…' : '停止当前任务'"
+              :disabled="stopping"
+              class="h-9 w-9 rounded-full flex items-center justify-center transition shrink-0"
+              :class="
+                stopping
+                  ? 'bg-[#3F3F46] text-white cursor-wait opacity-90'
+                  : 'bg-[#171717] text-white hover:bg-[#27272A] cursor-pointer'
+              "
+              @click="!stopping && emit('stop')"
             >
-              <span class="w-3 h-3 rounded-[3px] bg-white"></span>
+              <span
+                v-if="stopping"
+                class="w-4 h-4 rounded-full border-2 border-white/30 border-t-white animate-spin"
+                aria-hidden="true"
+              ></span>
+              <span v-else class="w-3 h-3 rounded-[3px] bg-white"></span>
             </button>
           </div>
         </div>

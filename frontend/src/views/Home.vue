@@ -92,8 +92,12 @@ async function refresh() {
 }
 
 async function refreshAll() {
-  await workspace.load();
-  await refresh();
+  loading.value = true;
+  try {
+    await workspace.load();
+  } finally {
+    await refresh();
+  }
 }
 
 async function refreshGateway() {
@@ -266,6 +270,7 @@ function handleViewAll() {
 watch(
   () => workspace.activeId,
   () => {
+    projects.value = [];
     void refresh();
   },
 );
@@ -284,6 +289,7 @@ onMounted(() => {
       <Sidebar
         :active-nav="activeNav"
         :projects="projects"
+        :loading="loading"
         :gateway="gateway"
         @collapse="sidebarCollapsed = true"
         @navigate="handleNavigate"
@@ -301,6 +307,7 @@ onMounted(() => {
       <Sidebar
         :active-nav="activeNav"
         :projects="projects"
+        :loading="loading"
         :gateway="gateway"
         :mobile-open="true"
         @close-mobile="mobileDrawerOpen = false"

@@ -6,6 +6,7 @@ import { buildAutofixBody, readByok, type ByokConfig } from "../byok";
 import ApiConfigModal from "../components/ApiConfigModal.vue";
 import ChatPanel from "../components/ChatPanel.vue";
 import EditorPane from "../components/EditorPane.vue";
+import HomeBrandButton from "../components/HomeBrandButton.vue";
 import PreviewPane from "../components/PreviewPane.vue";
 import TerminalPane from "../components/TerminalPane.vue";
 import VersionsPane from "../components/VersionsPane.vue";
@@ -24,6 +25,7 @@ const hasByok = computed(() => byok.configured);
 const {
   detail,
   loading,
+  stopping,
   userEntries,
   mode,
   model,
@@ -71,26 +73,14 @@ function fmtDuration(ms: number | null): string {
 <template>
   <div class="h-screen w-full flex flex-col bg-[#F7F7F8] text-[#171717] overflow-hidden">
     <!-- Unified Atoms Top Bar (matches image_0b17abc3.png & image_ee120d4b.png) -->
-    <header class="h-12 px-3 flex items-center gap-3 shrink-0 bg-[#F7F7F8]">
+    <header class="relative z-30 h-12 px-3 flex items-center gap-3 shrink-0 bg-[#F7F7F8]">
       <!-- Left Zone: Brand + Project Name + History & Collapse Chat Controls -->
       <div
         class="flex items-center justify-between gap-2 shrink-0 transition-all"
         :class="chatCollapsed ? 'w-auto' : 'w-auto md:w-[36%] lg:w-[34%] md:min-w-[330px] md:max-w-[440px]'"
       >
         <div class="flex items-center gap-2 min-w-0">
-          <button
-            type="button"
-            aria-label="返回首页"
-            title="返回首页"
-            class="w-7 h-7 rounded-full bg-[#171717] flex items-center justify-center shrink-0 hover:opacity-90 transition"
-            @click="router.push('/')"
-          >
-            <svg class="w-4 h-4 text-white" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-              <circle cx="9.2" cy="9.2" r="3.4" />
-              <circle cx="15.4" cy="14.8" r="2.5" />
-              <circle cx="15.8" cy="8.4" r="1.6" />
-            </svg>
-          </button>
+          <HomeBrandButton />
 
           <button
             type="button"
@@ -363,7 +353,8 @@ function fmtDuration(ms: number | null): string {
           :models="models"
           :model="model"
           :has-byok="hasByok"
-          :loading="isProjectLoading"
+          :loading="loading"
+          :stopping="stopping"
           @send="onSend"
           @stop="onStop"
           @update="(u: ChatUpdatePayload) => { if (u.mode) mode = u.mode; if (u.model !== undefined) model = u.model }"

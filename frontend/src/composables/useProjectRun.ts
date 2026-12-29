@@ -42,6 +42,7 @@ const MAX_REATTACH_RETRIES = 2;
 export function useProjectRun(pid: MaybeRefOrGetter<string>, options: UseProjectRunOptions = {}): {
   detail: Ref<ProjectDetail | null>;
   loading: Ref<boolean>;
+  stopping: Ref<boolean>;
   userEntries: Ref<UserEntry[]>;
   mode: Ref<Mode>;
   model: Ref<string>;
@@ -57,6 +58,7 @@ export function useProjectRun(pid: MaybeRefOrGetter<string>, options: UseProject
 
   const detail = ref<ProjectDetail | null>(null);
   const loading = ref(true);
+  const stopping = ref(false);
   const userEntries = ref<UserEntry[]>([]);
   const mode = ref<Mode>(options.fixedMode ?? "engineer");
   const model = ref("");
@@ -66,6 +68,8 @@ export function useProjectRun(pid: MaybeRefOrGetter<string>, options: UseProject
   let pollTimer: ReturnType<typeof setTimeout> | null = null;
   let filesSyncTimer: ReturnType<typeof setTimeout> | null = null;
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
+  let stopCheckTimer: ReturnType<typeof setTimeout> | null = null;
+  let stopRequestInFlight = false;
   let streamController: AbortController | null = null;
   let unmounted = false;
   let userSeq = 0;
@@ -98,6 +102,19 @@ export function useProjectRun(pid: MaybeRefOrGetter<string>, options: UseProject
       clearTimeout(filesSyncTimer);
       filesSyncTimer = null;
     }
+  }
+
+  function clearStopCheckTimer() {
+    if (stopCheckTimer) {
+      clearTimeout(stopCheckTimer);
+      stopCheckTimer = null;
+    }
+  }
+
+  function resetStopping() {
+    clearStopCheckTimer();
+    stopRequestInFlight = false;
+    stopping.value = false;
   }
 
   async function refreshWorkspaceFiles(expectedEpoch = epoch, expectedPid = currentPid()) {
@@ -193,11 +210,22 @@ export function useProjectRun(pid: MaybeRefOrGetter<string>, options: UseProject
     if (d.run.active) {
       agui.runActive = true;
       void attachActiveRun(reattachRetry, expectedEpoch, expectedPid);
+    } else {
+      resetStopping();
     }
   }
 
   async function loadDetail() {
-    await loadDetailInternal(0, epoch, currentPid());
+    const expectedEpoch = epoch;
+    const expectedPid = currentPid();
+    loading.value = true;
+    try {
+      await loadDetailInternal(0, expectedEpoch, expectedPid);
+    } finally {
+      if (!isStale(expectedEpoch, expectedPid)) {
+        loading.value = false;
+      }
+    }
   }
 
   async function attachActiveRun(retryCount: number, expectedEpoch: number, expectedPid: string) {
@@ -282,8 +310,10 @@ export function useProjectRun(pid: MaybeRefOrGetter<string>, options: UseProject
   }
 
   async function sendChat(payload: ChatPayload) {
+    if (loading.value || stopping.value || agui.runActive) return;
     const expectedEpoch = epoch;
     const expectedPid = currentPid();
+    resetStopping();
     abortStream();
     stopPolling();
     clearFilesSyncTimer();
@@ -331,16 +361,78 @@ export function useProjectRun(pid: MaybeRefOrGetter<string>, options: UseProject
     }
   }
 
+  function scheduleStopConfirmation(
+    expectedEpoch: number,
+    expectedPid: string,
+    delayMs = 1500,
+  ) {
+    clearStopCheckTimer();
+    stopCheckTimer = setTimeout(() => {
+      stopCheckTimer = null;
+      if (isStale(expectedEpoch, expectedPid) || !stopping.value) return;
+      void (async () => {
+        try {
+          const status = await getRunStatus(expectedPid);
+          if (isStale(expectedEpoch, expectedPid)) return;
+          if (!status.active) {
+            await loadDetailInternal(0, expectedEpoch, expectedPid);
+            if (!isStale(expectedEpoch, expectedPid)) {
+              agui.runActive = false;
+              resetStopping();
+            }
+            return;
+          }
+        } catch {
+          /* 网络抖动继续确认，直到服务端真正终止 */
+        }
+        if (!isStale(expectedEpoch, expectedPid) && stopping.value) {
+          scheduleStopConfirmation(expectedEpoch, expectedPid, 1500);
+        }
+      })();
+    }, delayMs);
+  }
+
   async function stop() {
+    if (stopping.value || !agui.runActive) return;
+    const expectedEpoch = epoch;
+    const expectedPid = currentPid();
+    stopping.value = true;
+    stopRequestInFlight = true;
+    clearStopCheckTimer();
     try {
-      await stopProject(currentPid());
+      await stopProject(expectedPid);
+      if (isStale(expectedEpoch, expectedPid)) return;
+      stopRequestInFlight = false;
+      if (!agui.runActive) {
+        resetStopping();
+        return;
+      }
+      // 后端 /stop 已返回但前端流可能还在收尾：先快速核验，若仍未完全终止则持续轮询，直到真正终止才解锁发送
+      scheduleStopConfirmation(expectedEpoch, expectedPid, 300);
     } catch {
-      /* 404 = 已结束 */
+      /* 404 = 服务端已结束，确认拉取最新状态后再解锁 */
+      if (isStale(expectedEpoch, expectedPid)) return;
+      stopRequestInFlight = false;
+      try {
+        const status = await getRunStatus(expectedPid);
+        if (isStale(expectedEpoch, expectedPid)) return;
+        if (status.active) {
+          scheduleStopConfirmation(expectedEpoch, expectedPid, 1500);
+          return;
+        }
+        await loadDetailInternal(0, expectedEpoch, expectedPid);
+      } catch {
+        agui.runActive = false;
+      }
+      if (!isStale(expectedEpoch, expectedPid)) {
+        resetStopping();
+      }
     }
   }
 
   async function bootstrapProject(targetPid: string) {
     const myEpoch = ++epoch;
+    resetStopping();
     abortStream();
     stopPolling();
     clearFilesSyncTimer();
@@ -372,6 +464,15 @@ export function useProjectRun(pid: MaybeRefOrGetter<string>, options: UseProject
     }
   }
 
+  watch(
+    () => agui.runActive,
+    (active) => {
+      if (!active && !stopRequestInFlight) {
+        resetStopping();
+      }
+    },
+  );
+
   onMounted(async () => {
     byok.refresh();
     const modelsTask = listModels()
@@ -392,10 +493,23 @@ export function useProjectRun(pid: MaybeRefOrGetter<string>, options: UseProject
   onBeforeUnmount(() => {
     unmounted = true;
     epoch++;
+    resetStopping();
     abortStream();
     stopPolling();
     clearFilesSyncTimer();
   });
 
-  return { detail, loading, userEntries, mode, model, models, loadError, loadDetail, sendChat, stop };
+  return {
+    detail,
+    loading,
+    stopping,
+    userEntries,
+    mode,
+    model,
+    models,
+    loadError,
+    loadDetail,
+    sendChat,
+    stop,
+  };
 }

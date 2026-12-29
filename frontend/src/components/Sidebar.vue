@@ -12,6 +12,7 @@ export type SidebarNavKey = "home" | "projects" | "templates" | "schedules";
 defineProps<{
   activeNav: SidebarNavKey;
   projects: Project[];
+  loading?: boolean;
   gateway: GatewayStatus | null;
   mobileOpen?: boolean;
 }>();
@@ -245,7 +246,12 @@ onBeforeUnmount(() => {
             </svg>
             <span>项目</span>
           </span>
-          <span v-if="projects.length > 0" class="text-[12px] text-[#8E8E93] tabular-nums">
+          <span
+            v-if="loading && projects.length === 0"
+            class="w-3 h-3 rounded-full border-[1.5px] border-[#D4D4D8] border-t-[#71717A] animate-spin shrink-0"
+            aria-hidden="true"
+          ></span>
+          <span v-else-if="projects.length > 0" class="text-[12px] text-[#8E8E93] tabular-nums">
             {{ projects.length }}
           </span>
         </button>
@@ -270,11 +276,57 @@ onBeforeUnmount(() => {
 
       <!-- Recent Projects Section -->
       <div class="space-y-1.5">
-        <div class="px-2.5 text-[12px] font-medium text-[#8E8E93]">最近</div>
-        <div v-if="projects.length === 0" class="px-2.5 py-1 text-[13px] text-[#A1A1AA]">
+        <div class="px-2.5 flex items-center justify-between gap-2 text-[12px] font-medium text-[#8E8E93]">
+          <span>最近</span>
+          <span
+            v-if="loading && projects.length > 0"
+            class="inline-flex items-center gap-1 text-[11px] font-normal text-[#A1A1AA]"
+            role="status"
+            aria-live="polite"
+          >
+            <span
+              class="w-2.5 h-2.5 rounded-full border-[1.5px] border-[#D4D4D8] border-t-[#71717A] animate-spin shrink-0"
+              aria-hidden="true"
+            ></span>
+            <span>刷新中</span>
+          </span>
+        </div>
+
+        <div
+          v-if="loading && projects.length === 0"
+          role="status"
+          aria-live="polite"
+          data-testid="sidebar-recent-loading"
+          class="px-2.5 py-1 space-y-2"
+        >
+          <div class="flex items-center gap-2 text-[12.5px] text-[#71717A]">
+            <span
+              class="w-3.5 h-3.5 rounded-full border-[1.75px] border-[#D4D4D8] border-t-[#52525B] animate-spin shrink-0"
+              aria-hidden="true"
+            ></span>
+            <span>正在加载项目…</span>
+          </div>
+          <div class="space-y-1.5 pt-0.5" aria-hidden="true">
+            <div class="h-6 w-[84%] rounded-lg atoms-shimmer"></div>
+            <div class="h-6 w-[68%] rounded-lg atoms-shimmer"></div>
+            <div class="h-6 w-[90%] rounded-lg atoms-shimmer"></div>
+            <div class="h-6 w-[58%] rounded-lg atoms-shimmer"></div>
+          </div>
+        </div>
+
+        <div
+          v-else-if="projects.length === 0"
+          data-testid="sidebar-recent-empty"
+          class="px-2.5 py-1 text-[13px] text-[#A1A1AA]"
+        >
           暂无最近项目
         </div>
-        <ul v-else class="space-y-0.5">
+
+        <ul
+          v-else
+          class="space-y-0.5 transition-opacity duration-150"
+          :class="loading ? 'opacity-65' : 'opacity-100'"
+        >
           <li v-for="p in projects.slice(0, 10)" :key="p.id">
             <button
               type="button"
@@ -379,10 +431,18 @@ onBeforeUnmount(() => {
             type="button"
             aria-label="刷新项目列表"
             title="刷新项目列表"
-            class="h-8 w-8 rounded-lg flex items-center justify-center text-[#52525B] hover:text-[#171717] hover:bg-[#EAEAEF] transition"
+            :disabled="loading"
+            class="h-8 w-8 rounded-lg flex items-center justify-center text-[#52525B] hover:text-[#171717] hover:bg-[#EAEAEF] disabled:opacity-60 transition"
             @click="emit('refresh')"
           >
-            <svg class="w-[16px] h-[16px]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75">
+            <svg
+              class="w-[16px] h-[16px]"
+              :class="loading ? 'animate-spin' : ''"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.75"
+            >
               <path stroke-linecap="round" stroke-linejoin="round" d="M21 12a9 9 0 11-2.64-6.36L21 8" />
               <path stroke-linecap="round" stroke-linejoin="round" d="M21 3v5h-5" />
             </svg>
