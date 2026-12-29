@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
-import { useRouter } from "vue-router";
 
 import { buildAutofixBody, readByok, type ByokConfig } from "../byok";
 import ApiConfigModal from "../components/ApiConfigModal.vue";
@@ -8,6 +7,7 @@ import ChatPanel from "../components/ChatPanel.vue";
 import EditorPane from "../components/EditorPane.vue";
 import HomeBrandButton from "../components/HomeBrandButton.vue";
 import PreviewPane from "../components/PreviewPane.vue";
+import ProjectTitle from "../components/ProjectTitle.vue";
 import TerminalPane from "../components/TerminalPane.vue";
 import VersionsPane from "../components/VersionsPane.vue";
 import { useProjectRun } from "../composables/useProjectRun";
@@ -16,7 +16,6 @@ import { useByokStore } from "../stores/byok";
 import type { ChatUpdatePayload, Mode, PreviewError } from "../types";
 
 const props = defineProps<{ pid: string }>();
-const router = useRouter();
 const agui = useAguiStore();
 const byok = useByokStore();
 
@@ -36,6 +35,9 @@ const {
   stop,
 } = useProjectRun(() => props.pid);
 const isProjectLoading = computed(() => loading.value && !detail.value && !loadError.value);
+const projectTitle = computed(
+  () => detail.value?.project.name || (loadError.value ? `项目 ${props.pid}` : "加载中…"),
+);
 const tab = ref<"preview" | "editor" | "terminal" | "versions">("preview");
 const chatCollapsed = ref(false);
 const previewMobile = ref(false);
@@ -82,26 +84,7 @@ function fmtDuration(ms: number | null): string {
         <div class="flex items-center gap-2 min-w-0">
           <HomeBrandButton />
 
-          <button
-            type="button"
-            class="inline-flex items-center gap-1 min-w-0 px-1.5 py-1 rounded-lg hover:bg-[#EAEAEF] transition text-left"
-            @click="router.push('/')"
-          >
-            <span v-if="isProjectLoading" class="inline-flex items-center gap-2 min-w-0">
-              <span
-                class="w-3.5 h-3.5 rounded-full border-[1.75px] border-[#D4D4D8] border-t-[#171717] animate-spin shrink-0"
-                aria-hidden="true"
-              ></span>
-              <span class="h-3.5 w-24 rounded-md atoms-shimmer" aria-hidden="true"></span>
-              <span class="sr-only">加载中…</span>
-            </span>
-            <h1 v-else class="text-[14px] font-semibold text-[#171717] truncate max-w-[180px] sm:max-w-[220px]">
-              {{ detail?.project.name || (loadError ? `项目 ${pid}` : "加载中…") }}
-            </h1>
-            <svg class="w-3.5 h-3.5 text-[#8E8E93] shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <path stroke-linecap="round" stroke-linejoin="round" d="M6 9l6 6 6-6" />
-            </svg>
-          </button>
+          <ProjectTitle :title="projectTitle" :loading="isProjectLoading" />
         </div>
 
         <div class="flex items-center gap-1 shrink-0">
