@@ -26,7 +26,7 @@ from ..config import get_settings
 from ..schemas import ChatRequest
 from .agui import AguiEncoder
 from .options import build_options, build_prompt
-from .routing import is_game_request, resolve_effective_mode
+from .routing import is_game_request, is_web_design_request, resolve_effective_mode
 from .stream import StreamAssembler
 
 QUERY_FN: Any = None  # 测试注入点；None = 真实 claude_agent_sdk.query
@@ -365,6 +365,13 @@ async def run_turn(
         game_skills = effective_mode != "slides" and is_game_request(
             req.message, project_name=name, files=files
         )
+        web_design_skills = (
+            effective_mode != "slides"
+            and not req.bugfix
+            and is_web_design_request(
+                req.message, project_name=name, files=files, is_game=game_skills
+            )
+        )
         options = build_options(
             effective_mode,
             req.model,
@@ -372,6 +379,7 @@ async def run_turn(
             ws,
             on_deny=_publish_denials(emit),
             game_skills=game_skills,
+            web_design_skills=web_design_skills,
         )
 
         run_started_frame: dict[str, Any] = {
@@ -383,6 +391,8 @@ async def run_turn(
         }
         if game_skills:
             run_started_frame["gameSkills"] = True
+        if web_design_skills:
+            run_started_frame["webDesignSkills"] = True
         if escalated:
             run_started_frame["escalatedFrom"] = req.mode
             run_started_frame["escalateReason"] = escalate_reason

@@ -6,7 +6,7 @@ import pytest
 
 from app.agent.agui import AguiEncoder
 from app.agent.personas import MIKE_PROMPT, TEAM_AGENTS
-from app.agent.routing import is_game_request, resolve_effective_mode
+from app.agent.routing import is_game_request, is_web_design_request, resolve_effective_mode
 
 
 @pytest.mark.parametrize(
@@ -54,6 +54,18 @@ def test_is_game_request_detects_prompts_projects_and_files():
     # 非游戏普通 Web 应用不触发，避免白耗 token
     assert is_game_request("做一个番茄钟和待办清单", project_name="日常待办", files=["index.html", "src/app.js"]) is False
     assert is_game_request("设计一个企业 SaaS 官网首页", project_name="企业官网") is False
+
+
+def test_is_web_design_request_detects_web_ui_and_skips_games_or_pure_analysis():
+    assert is_web_design_request("设计一个企业 SaaS 官网首页") is True
+    assert is_web_design_request("Design a better landing page for this app, then build it.") is True
+    assert is_web_design_request("把间距调宽一点", files=["index.html", "styles/main.css"]) is True
+    # 游戏任务不混入网页设计技能
+    assert is_web_design_request("设计个魂斗罗第一关游戏", is_game=True) is False
+    # 纯调研 / 纯数据分析 / 纯广告方案不注入 UI 技能
+    assert is_web_design_request("只做一次竞品调研和市场分析") is False
+    assert is_web_design_request("分析这份 sales.csv 数据分析与漏斗分析") is False
+    assert is_web_design_request("准备 Google Ads 广告投放方案") is False
 
 
 def test_slides_team_and_bugfix_never_auto_escalate():

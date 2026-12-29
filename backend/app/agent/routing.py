@@ -196,6 +196,116 @@ def is_game_request(
     return False
 
 
+# 网页与界面设计专项技能识别（仅在非游戏任务中按需挂载 UI Design Skill）
+_WEB_DESIGN_ZH_KEYWORDS: tuple[str, ...] = (
+    "网页",
+    "网站",
+    "官网",
+    "首页",
+    "着陆页",
+    "落地页",
+    "界面",
+    "页面",
+    "前端",
+    "配色",
+    "排版",
+    "布局",
+    "视觉",
+    "改版",
+    "美化",
+    "样式",
+    "组件",
+    "按钮",
+    "卡片",
+    "导航",
+    "弹窗",
+    "表单",
+    "看板",
+    "仪表盘",
+    "工作台",
+    "后台",
+    "控制台",
+    "管理系统",
+    "作品集",
+    "博客",
+    "电商",
+    "商城",
+    "定价页",
+    "登录页",
+    "引导页",
+    "个人主页",
+    "待办",
+    "笔记",
+    "记账",
+    "番茄钟",
+    "聊天室",
+    "应用",
+)
+
+_WEB_DESIGN_EN_RE = re.compile(
+    r"\b(?:"
+    r"ui|ux|web|website|webpage|frontend|landing\s*page|homepage|"
+    r"dashboard|pricing\s*page|onboarding|portfolio|blog|store|ecommerce|"
+    r"redesign|layout|typography|palette|theme|component|responsive|saas"
+    r")\b",
+    re.IGNORECASE,
+)
+
+_NON_UI_ONLY_SIGNALS: tuple[str, ...] = (
+    "仅做调研",
+    "只做调研",
+    "市场调研",
+    "竞品调研",
+    "竞品分析",
+    "数据分析",
+    "指标分析",
+    "漏斗分析",
+    "seo 审计",
+    "seo审计",
+    "google ads",
+    "谷歌广告",
+    "广告投放",
+)
+
+
+def is_web_design_request(
+    message: str,
+    *,
+    project_name: str = "",
+    files: list[str] | None = None,
+    is_game: bool = False,
+) -> bool:
+    """判断本轮是否为网页/界面设计或前端构建任务，用于按需注入 UI Design Skill。"""
+    if is_game:
+        return False
+
+    msg = (message or "").strip()
+    msg_lower = msg.lower()
+    has_explicit_ui_in_msg = bool(msg) and (
+        any(kw in msg_lower for kw in _WEB_DESIGN_ZH_KEYWORDS)
+        or bool(_WEB_DESIGN_EN_RE.search(msg))
+    )
+
+    # 纯调研 / 纯数据分析 / 纯广告方案且未要求建站或改页面时，不注入 UI 技能省 token
+    if msg and any(sig in msg_lower for sig in _NON_UI_ONLY_SIGNALS) and not has_explicit_ui_in_msg:
+        return False
+
+    if has_explicit_ui_in_msg:
+        return True
+
+    proj = (project_name or "").strip()
+    if proj:
+        proj_lower = proj.lower()
+        if any(kw in proj_lower for kw in _WEB_DESIGN_ZH_KEYWORDS) or _WEB_DESIGN_EN_RE.search(proj):
+            return True
+
+    if files:
+        lower_files = {p.lower() for p in files}
+        if "index.html" in lower_files or any(p.endswith(".css") for p in lower_files):
+            return True
+    return False
+
+
 def resolve_effective_mode(
     requested_mode: Mode,
     message: str,

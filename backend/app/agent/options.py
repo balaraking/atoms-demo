@@ -53,6 +53,7 @@ def build_options(
     on_deny: Callable[[str, str], None] | None = None,
     publish: Callable[[list[str]], Awaitable[None]] | None = None,
     game_skills: bool = False,
+    web_design_skills: bool = False,
 ) -> Any:
     settings = get_settings()
     if byok:
@@ -84,10 +85,14 @@ def build_options(
 
     allowed_tools = list(_BASE_TOOLS)
     agents: dict | None = None
-    system_prompt: str = get_system_prompt(mode, game_skills=game_skills)
+    system_prompt: str = get_system_prompt(
+        mode, game_skills=game_skills, web_design_skills=web_design_skills
+    )
     if mode == "team":
         allowed_tools.append(_SUBAGENT_TOOL)
-        agents = get_team_agents(game_skills=game_skills)
+        agents = get_team_agents(
+            game_skills=game_skills, web_design_skills=web_design_skills
+        )
 
     resolved_model = model or (byok or {}).get("model")
 

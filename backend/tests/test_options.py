@@ -341,4 +341,44 @@ def test_mounted_gamedesignos_skill_files_exist():
         assert (GAME_SKILLS_DIR / rel).is_file(), f"缺少游戏技能文件：{rel}"
 
 
+def test_web_design_skills_injected_dynamically_for_engineer_and_team(ws):
+    eng = build_options("engineer", None, None, ws, web_design_skills=True)
+    assert eng.system_prompt.startswith(ALEX_PROMPT)
+    assert "UI Design Skill" in eng.system_prompt
+    assert "Design Tokens" in eng.system_prompt
+    assert "严禁" in eng.system_prompt and "UX Pilot MCP" in eng.system_prompt
+
+    team = build_options("team", None, None, ws, web_design_skills=True)
+    assert team.system_prompt.startswith(MIKE_PROMPT)
+    assert "UI Design Skill" in team.system_prompt
+    assert team.agents is not None
+    assert "设计简报" in team.agents["emma"].prompt
+    assert "设计令牌" in team.agents["bob"].prompt
+    assert "UI Design Skill" in team.agents["alex"].prompt
+    assert team.agents["sarah"].prompt == TEAM_AGENTS["sarah"].prompt
+    for readonly_agent in ("emma", "bob", "david", "sarah", "adrian", "iris"):
+        tools = set(team.agents[readonly_agent].tools)
+        assert "Write" not in tools and "Edit" not in tools
+
+    # slides 模式不受网页设计技能影响
+    slides = build_options("slides", None, None, ws, web_design_skills=True)
+    assert slides.system_prompt == SLIDES_PROMPT
+
+
+def test_mounted_web_design_skill_files_exist():
+    from app.agent.personas import WEB_DESIGN_SKILLS_DIR
+
+    for rel in (
+        "ui_design.md",
+        "mike_web_design.md",
+        "README.md",
+        "uxpilot_ui_design/SKILL.md",
+        "uxpilot_ui_design/LICENSE.txt",
+        "uxpilot_ui_design/NOTICE.txt",
+        "uxpilot_ui_design/references/implementing.md",
+    ):
+        assert (WEB_DESIGN_SKILLS_DIR / rel).is_file(), f"缺少网页设计技能文件：{rel}"
+
+
+
 
