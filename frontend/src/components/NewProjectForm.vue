@@ -3,13 +3,16 @@ import { onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
 
 import { ApiError, createProject, listModels } from "../api";
+import { readByok } from "../byok";
 import { usePendingStore } from "../stores/pending";
+import { useProjectTitlesStore } from "../stores/projectTitles";
 import { useWorkspaceStore } from "../stores/workspace";
 
 const emit = defineEmits<{ created: [] }>();
 
 const router = useRouter();
 const pending = usePendingStore();
+const projectTitles = useProjectTitlesStore();
 const workspace = useWorkspaceStore();
 
 const name = ref("");
@@ -37,12 +40,23 @@ async function submit() {
   submitting.value = true;
   error.value = "";
   try {
+    const customName = name.value.trim();
+    const shouldAutoTitle = !customName;
     const project = await createProject({
-      name: name.value.trim() || message.slice(0, 20),
+      name: customName || undefined,
+      auto_title: shouldAutoTitle,
       mode: mode.value,
       model: model.value || null,
       workspace_id: workspace.activeId,
     });
+    if (shouldAutoTitle) {
+      void projectTitles.startAutoTitle(project.id, {
+        message,
+        mode: mode.value,
+        model: model.value || null,
+        byok: readByok(),
+      });
+    }
     pending.set(project.id, message); // 首条消息只在前端，工作台发出后即清
     emit("created");
     router.push(`/w/${project.id}`);
@@ -98,7 +112,7 @@ async function submit() {
       <input
         v-model="name"
         class="flex-1 rounded-lg border border-neutral-200 dark:border-neutral-700 bg-transparent px-3 py-2 text-sm"
-        placeholder="项目名（可选，默认取首句）"
+        placeholder="项目名（可选，留空由 AI 自动总结）"
       />
       <button
         type="submit"

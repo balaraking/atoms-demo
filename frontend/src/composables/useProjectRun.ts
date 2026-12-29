@@ -1,4 +1,4 @@
-import { onBeforeUnmount, onMounted, ref, toValue, watch, type MaybeRefOrGetter, type Ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, toValue, watch, type ComputedRef, type MaybeRefOrGetter, type Ref } from "vue";
 
 import { getProject, getRunStatus, listModels, listProjectFiles, stopProject } from "../api";
 import { readByok, type ByokConfig } from "../byok";
@@ -6,6 +6,7 @@ import { parseSSEStream } from "../sse";
 import { didTurnStart, mergeWorkspaceFiles, useAguiStore } from "../stores/agui";
 import { useByokStore } from "../stores/byok";
 import { usePendingStore } from "../stores/pending";
+import { useProjectTitlesStore } from "../stores/projectTitles";
 import type { AguiFrame, Mode, PreviewErrorContext, ProjectDetail } from "../types";
 
 export interface ChatPayload {
@@ -43,6 +44,7 @@ export function useProjectRun(pid: MaybeRefOrGetter<string>, options: UseProject
   detail: Ref<ProjectDetail | null>;
   loading: Ref<boolean>;
   stopping: Ref<boolean>;
+  titleGenerating: ComputedRef<boolean>;
   userEntries: Ref<UserEntry[]>;
   mode: Ref<Mode>;
   model: Ref<string>;
@@ -55,10 +57,17 @@ export function useProjectRun(pid: MaybeRefOrGetter<string>, options: UseProject
   const agui = useAguiStore();
   const pending = usePendingStore();
   const byok = useByokStore();
+  const projectTitles = useProjectTitlesStore();
 
   const detail = ref<ProjectDetail | null>(null);
   const loading = ref(true);
   const stopping = ref(false);
+  const titleGenerating = computed(() => {
+    const id = toValue(pid);
+    if (!id) return false;
+    if (projectTitles.isGenerating(id)) return true;
+    return Boolean(detail.value?.project.auto_title) && !projectTitles.titleOf(id);
+  });
   const userEntries = ref<UserEntry[]>([]);
   const mode = ref<Mode>(options.fixedMode ?? "engineer");
   const model = ref("");
@@ -160,6 +169,17 @@ export function useProjectRun(pid: MaybeRefOrGetter<string>, options: UseProject
   function applyLiveFilesFromFrame(frame: AguiFrame, expectedEpoch: number, expectedPid: string) {
     applyLiveModeFromFrame(frame);
     if (!detail.value || !frame || typeof frame !== "object") return;
+    if (frame.type === "CUSTOM" && frame.name === "project.title_updated") {
+      const nextName = typeof frame.value?.name === "string" ? frame.value.name.trim() : "";
+      if (nextName) {
+        detail.value = {
+          ...detail.value,
+          project: { ...detail.value.project, name: nextName, auto_title: false },
+        };
+        projectTitles.applyTitleUpdate(expectedPid, nextName);
+      }
+      return;
+    }
     if (frame.type === "CUSTOM" && frame.name === "files.changed") {
       const changed: string[] = Array.isArray(frame.value?.changed) ? frame.value.changed : [];
       const snapshot: string[] | null = Array.isArray(frame.value?.files)
@@ -194,6 +214,12 @@ export function useProjectRun(pid: MaybeRefOrGetter<string>, options: UseProject
     clearFilesSyncTimer();
     const d = await getProject(expectedPid);
     if (isStale(expectedEpoch, expectedPid)) return;
+    const syncedTitle = projectTitles.titleOf(expectedPid);
+    if (d.project.auto_title && syncedTitle) {
+      d.project = { ...d.project, name: syncedTitle, auto_title: false };
+    } else if (!d.project.auto_title && d.project.name) {
+      projectTitles.applyTitleUpdate(expectedPid, d.project.name);
+    }
     detail.value = d;
     loadError.value = "";
     mode.value = options.fixedMode ?? ((d.project.mode as Mode) || "engineer");
@@ -318,6 +344,14 @@ export function useProjectRun(pid: MaybeRefOrGetter<string>, options: UseProject
     stopPolling();
     clearFilesSyncTimer();
     const body: ChatPayload = options.fixedMode ? { ...payload, mode: options.fixedMode } : payload;
+    if (detail.value?.project.auto_title && !body.bugfix && body.message.trim()) {
+      void projectTitles.startAutoTitle(expectedPid, {
+        message: body.message,
+        mode: body.mode,
+        model: body.model,
+        byok: body.byok,
+      });
+    }
     userEntries.value.push({
       key: --userSeq,
       text: body.message,
@@ -473,6 +507,19 @@ export function useProjectRun(pid: MaybeRefOrGetter<string>, options: UseProject
     },
   );
 
+  watch(
+    () => projectTitles.titleOf(currentPid()),
+    (nextTitle) => {
+      if (!nextTitle || !detail.value) return;
+      if (detail.value.project.name !== nextTitle || detail.value.project.auto_title) {
+        detail.value = {
+          ...detail.value,
+          project: { ...detail.value.project, name: nextTitle, auto_title: false },
+        };
+      }
+    },
+  );
+
   onMounted(async () => {
     byok.refresh();
     const modelsTask = listModels()
@@ -503,6 +550,7 @@ export function useProjectRun(pid: MaybeRefOrGetter<string>, options: UseProject
     detail,
     loading,
     stopping,
+    titleGenerating,
     userEntries,
     mode,
     model,

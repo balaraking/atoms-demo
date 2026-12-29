@@ -12,7 +12,7 @@ import zipfile
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import Response
 
-from . import db, runs, versions
+from . import db, runs, title_gen, versions
 from .config import get_settings
 from .db import get_conn
 from .files import list_workspace_files
@@ -20,6 +20,7 @@ from .schemas import (
     PreviewStorageUpdate,
     ProjectCreate,
     ProjectFavoriteUpdate,
+    ProjectTitleRequest,
     ProjectUpdate,
     WorkspaceCreate,
     WorkspaceUpdate,
@@ -49,6 +50,7 @@ def _project_dict(row) -> dict:
         "mode": row["mode"],
         "model": row["model"],
         "favorited": bool(row["favorited"]),
+        "auto_title": bool(row["auto_title"]) if "auto_title" in row.keys() else False,
         "has_preview": (ws / "index.html").is_file(),
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
@@ -197,14 +199,16 @@ def list_projects(workspace_id: str | None = None):
 def create_project(body: ProjectCreate):
     pid = db.new_project_id()
     now = db.now_iso()
-    name = (body.name or "").strip() or "未命名项目"
+    raw_name = (body.name or "").strip()[:80]
+    auto_title = bool(body.auto_title) and not raw_name
+    name = raw_name or (title_gen.DEFAULT_PROJECT_NAME if auto_title else "未命名项目")
     conn = get_conn()
     try:
         workspace_id = _ensure_workspace(conn, body.workspace_id or db.DEFAULT_WORKSPACE_ID)
         conn.execute(
-            "INSERT INTO projects(id, workspace_id, name, mode, model, created_at, updated_at)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (pid, workspace_id, name, body.mode, body.model, now, now),
+            "INSERT INTO projects(id, workspace_id, name, mode, model, auto_title, created_at, updated_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (pid, workspace_id, name, body.mode, body.model, 1 if auto_title else 0, now, now),
         )
         conn.commit()
     finally:
@@ -217,6 +221,7 @@ def create_project(body: ProjectCreate):
         "mode": body.mode,
         "model": body.model,
         "favorited": False,
+        "auto_title": auto_title,
         "created_at": now,
         "updated_at": now,
     }
@@ -228,10 +233,35 @@ def update_project(pid: str, body: ProjectUpdate):
     try:
         _project_row(conn, pid)
         conn.execute(
-            "UPDATE projects SET name = ?, updated_at = ? WHERE id = ?",
+            "UPDATE projects SET name = ?, auto_title = 0, updated_at = ? WHERE id = ?",
             (body.name, db.now_iso(), pid),
         )
         conn.commit()
+        row = _project_row(conn, pid)
+    finally:
+        conn.close()
+    return _project_dict(row)
+
+
+@router.post("/projects/{pid}/title")
+async def generate_project_title(pid: str, body: ProjectTitleRequest):
+    """异步调用 AI 根据用户首条需求提炼简洁项目标题，并与正在运行的事件流同步。"""
+    conn = get_conn()
+    try:
+        _project_row(conn, pid)
+    finally:
+        conn.close()
+
+    await title_gen.summarize_and_update_project(
+        pid,
+        message=body.message,
+        mode=body.mode,
+        model=body.model,
+        byok=body.byok,
+    )
+
+    conn = get_conn()
+    try:
         row = _project_row(conn, pid)
     finally:
         conn.close()

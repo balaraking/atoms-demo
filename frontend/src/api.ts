@@ -1,7 +1,9 @@
+import type { ByokConfig } from "./byok";
 import { clearLocalPreviewStorage, type PreviewStorageSnapshot } from "./previewStorage";
 import type {
   EnvGatewayConfig,
   GatewayStatus,
+  Mode,
   Project,
   ProjectDetail,
   VersionDetail,
@@ -83,6 +85,7 @@ export const createProject = (body: {
   mode: string;
   model?: string | null;
   workspace_id?: string | null;
+  auto_title?: boolean;
 }) => api<Project>("/api/projects", { method: "POST", body: JSON.stringify(body) });
 
 /** 克隆预置作品：新项目的工作区里直接是预置源码（v1 版本），不经过 agent。 */
@@ -102,6 +105,20 @@ export const renameProject = (pid: string, name: string) =>
   api<Project>(`/api/projects/${pid}`, {
     method: "PATCH",
     body: JSON.stringify({ name }),
+  });
+
+export const summarizeProjectTitle = (
+  pid: string,
+  body: {
+    message: string;
+    mode: Mode;
+    model?: string | null;
+    byok?: ByokConfig;
+  },
+) =>
+  api<Project>(`/api/projects/${encodeURIComponent(pid)}/title`, {
+    method: "POST",
+    body: JSON.stringify(body),
   });
 
 export const deleteProject = async (pid: string) => {

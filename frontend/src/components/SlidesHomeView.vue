@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 
 import { ApiError, createProject } from "../api";
+import { readByok } from "../byok";
 import { projectPath } from "../projectPath";
 import {
   SLIDES_HEADLINE,
@@ -20,6 +21,7 @@ import {
 } from "../slides/templates";
 import { useByokStore } from "../stores/byok";
 import { usePendingStore } from "../stores/pending";
+import { useProjectTitlesStore } from "../stores/projectTitles";
 import { useWorkspaceStore } from "../stores/workspace";
 
 const props = defineProps<{
@@ -34,6 +36,7 @@ const emit = defineEmits<{
 const router = useRouter();
 const pending = usePendingStore();
 const byok = useByokStore();
+const projectTitles = useProjectTitlesStore();
 const workspace = useWorkspaceStore();
 
 const prompt = ref("");
@@ -135,12 +138,23 @@ async function submit() {
   error.value = "";
   try {
     const selectedModel = byok.configured && byok.config?.model ? byok.config.model : model.value || null;
+    const customName = projectName.value.trim();
+    const shouldAutoTitle = !customName;
     const project = await createProject({
-      name: projectName.value.trim() || message.slice(0, 20),
+      name: customName || undefined,
+      auto_title: shouldAutoTitle,
       mode: "slides",
       model: selectedModel,
       workspace_id: workspace.activeId,
     });
+    if (shouldAutoTitle) {
+      void projectTitles.startAutoTitle(project.id, {
+        message,
+        mode: "slides",
+        model: selectedModel,
+        byok: readByok(),
+      });
+    }
     pending.set(project.id, buildSlidesFirstMessage(message, selectedStyle.value));
     emit("created");
     router.push(projectPath(project));

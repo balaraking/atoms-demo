@@ -1,15 +1,18 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 
 import { projectPath } from "../projectPath";
+import { computeMenuPosition, computePreviewPosition, type FloatingPosition } from "../sidebarPopover";
 import { useByokStore } from "../stores/byok";
+import { useProjectTitlesStore } from "../stores/projectTitles";
 import { useWorkspaceStore } from "../stores/workspace";
 import type { GatewayStatus, Project } from "../types";
+import ProjectThumbnail from "./ProjectThumbnail.vue";
 
 export type SidebarNavKey = "home" | "projects" | "templates" | "schedules";
 
-defineProps<{
+const props = defineProps<{
   activeNav: SidebarNavKey;
   projects: Project[];
   loading?: boolean;
@@ -23,21 +26,156 @@ const emit = defineEmits<{
   navigate: [key: SidebarNavKey];
   refresh: [];
   switchWorkspace: [workspaceId: string];
+  toggleFavorite: [projectId: string, favorited: boolean];
+  renameProject: [project: Project];
+  deleteProject: [project: Project];
 }>();
 
 const router = useRouter();
 const byok = useByokStore();
+const projectTitles = useProjectTitlesStore();
 const workspace = useWorkspaceStore();
 
+const asideEl = ref<HTMLElement | null>(null);
 const wsMenuOpen = ref(false);
 const wsMenuEl = ref<HTMLElement | null>(null);
 
+// 悬停预览浮层状态
+const hoveredProjectId = ref<string | null>(null);
+const previewPos = ref<FloatingPosition>({ left: 254, top: 200 });
+let hoverShowTimer: ReturnType<typeof setTimeout> | null = null;
+let hoverHideTimer: ReturnType<typeof setTimeout> | null = null;
+
+// 「···」操作菜单浮层状态
+const menuProjectId = ref<string | null>(null);
+const menuPos = ref<FloatingPosition>({ left: 204, top: 260 });
+const menuEl = ref<HTMLElement | null>(null);
+
+const hoveredProject = computed<Project | null>(() => {
+  if (!hoveredProjectId.value || menuProjectId.value || wsMenuOpen.value || props.mobileOpen) {
+    return null;
+  }
+  return props.projects.find((p) => p.id === hoveredProjectId.value) ?? null;
+});
+
+const menuProject = computed<Project | null>(() => {
+  if (!menuProjectId.value) return null;
+  return props.projects.find((p) => p.id === menuProjectId.value) ?? null;
+});
+
+function clearHoverTimers() {
+  if (hoverShowTimer) {
+    clearTimeout(hoverShowTimer);
+    hoverShowTimer = null;
+  }
+  if (hoverHideTimer) {
+    clearTimeout(hoverHideTimer);
+    hoverHideTimer = null;
+  }
+}
+
+function hideHoverPreview() {
+  clearHoverTimers();
+  hoveredProjectId.value = null;
+}
+
+function closeProjectMenu() {
+  menuProjectId.value = null;
+}
+
+function scheduleHideHoverPreview() {
+  if (hoverShowTimer) {
+    clearTimeout(hoverShowTimer);
+    hoverShowTimer = null;
+  }
+  if (hoverHideTimer) clearTimeout(hoverHideTimer);
+  hoverHideTimer = setTimeout(() => {
+    hoverHideTimer = null;
+    hoveredProjectId.value = null;
+  }, 140);
+}
+
+function onProjectMouseEnter(p: Project, ev: MouseEvent) {
+  if (props.mobileOpen || menuProjectId.value || wsMenuOpen.value) return;
+  if (typeof window !== "undefined" && window.innerWidth < 768) return;
+  if (hoverHideTimer) {
+    clearTimeout(hoverHideTimer);
+    hoverHideTimer = null;
+  }
+  const rowEl = ev.currentTarget as HTMLElement | null;
+  if (!rowEl) return;
+  const rowRect = rowEl.getBoundingClientRect();
+  const sidebarRight = asideEl.value?.getBoundingClientRect().right ?? 244;
+  const nextPos = computePreviewPosition(rowRect, sidebarRight, {
+    width: window.innerWidth,
+    height: window.innerHeight,
+  });
+
+  if (hoveredProjectId.value) {
+    // 已有预览展开时直接切换，零闪烁
+    previewPos.value = nextPos;
+    hoveredProjectId.value = p.id;
+    return;
+  }
+  if (hoverShowTimer) clearTimeout(hoverShowTimer);
+  hoverShowTimer = setTimeout(() => {
+    hoverShowTimer = null;
+    if (menuProjectId.value || wsMenuOpen.value) return;
+    previewPos.value = nextPos;
+    hoveredProjectId.value = p.id;
+  }, 150);
+}
+
+function onPreviewCardEnter() {
+  if (hoverHideTimer) {
+    clearTimeout(hoverHideTimer);
+    hoverHideTimer = null;
+  }
+}
+
+function toggleProjectMenu(p: Project, ev: MouseEvent) {
+  ev.stopPropagation();
+  hideHoverPreview();
+  wsMenuOpen.value = false;
+  if (menuProjectId.value === p.id) {
+    menuProjectId.value = null;
+    return;
+  }
+  const btn = ev.currentTarget as HTMLElement | null;
+  if (btn && typeof window !== "undefined") {
+    menuPos.value = computeMenuPosition(btn.getBoundingClientRect(), {
+      width: window.innerWidth,
+      height: window.innerHeight,
+    });
+  }
+  menuProjectId.value = p.id;
+}
+
+function onMenuToggleFavorite(p: Project) {
+  closeProjectMenu();
+  emit("toggleFavorite", p.id, !Boolean(p.favorited));
+}
+
+function onMenuRename(p: Project) {
+  closeProjectMenu();
+  emit("renameProject", p);
+}
+
+function onMenuDelete(p: Project) {
+  closeProjectMenu();
+  emit("deleteProject", p);
+}
+
 function openProject(p: Project) {
+  hideHoverPreview();
+  closeProjectMenu();
   emit("closeMobile");
   router.push(projectPath(p));
 }
 
 function onNavClick(key: SidebarNavKey) {
+  hideHoverPreview();
+  closeProjectMenu();
   emit("navigate", key);
   emit("closeMobile");
 }
@@ -61,21 +199,56 @@ function workspaceInitial(name: string): string {
 }
 
 function onDocClick(ev: MouseEvent) {
-  if (wsMenuOpen.value && wsMenuEl.value && !wsMenuEl.value.contains(ev.target as Node)) {
+  const target = ev.target as Node;
+  if (wsMenuOpen.value && wsMenuEl.value && !wsMenuEl.value.contains(target)) {
     wsMenuOpen.value = false;
+  }
+  if (menuProjectId.value && menuEl.value && !menuEl.value.contains(target)) {
+    menuProjectId.value = null;
   }
 }
 
+function onKeydown(ev: KeyboardEvent) {
+  if (ev.key === "Escape") {
+    if (menuProjectId.value) closeProjectMenu();
+    if (wsMenuOpen.value) wsMenuOpen.value = false;
+    if (hoveredProjectId.value) hideHoverPreview();
+  }
+}
+
+function onViewportChange() {
+  hideHoverPreview();
+  closeProjectMenu();
+}
+
+watch(
+  () => props.projects,
+  () => {
+    if (menuProjectId.value && !props.projects.some((p) => p.id === menuProjectId.value)) {
+      menuProjectId.value = null;
+    }
+    if (hoveredProjectId.value && !props.projects.some((p) => p.id === hoveredProjectId.value)) {
+      hoveredProjectId.value = null;
+    }
+  },
+);
+
 onMounted(() => {
   document.addEventListener("click", onDocClick);
+  document.addEventListener("keydown", onKeydown);
+  window.addEventListener("resize", onViewportChange);
 });
 onBeforeUnmount(() => {
+  clearHoverTimers();
   document.removeEventListener("click", onDocClick);
+  document.removeEventListener("keydown", onKeydown);
+  window.removeEventListener("resize", onViewportChange);
 });
 </script>
 
 <template>
   <aside
+    ref="asideEl"
     class="flex flex-col h-full w-[244px] shrink-0 bg-[#F7F7F7] border-r border-[#EBEBEF] select-none"
     aria-label="主导航侧边栏"
   >
@@ -194,7 +367,7 @@ onBeforeUnmount(() => {
     </div>
 
     <!-- Primary Nav + Recent -->
-    <div class="flex-1 overflow-y-auto px-3 space-y-6 pb-4">
+    <div class="flex-1 overflow-y-auto px-3 space-y-6 pb-4" @scroll="onViewportChange">
       <nav class="space-y-0.5" aria-label="工作区导航">
         <button
           type="button"
@@ -327,14 +500,61 @@ onBeforeUnmount(() => {
           class="space-y-0.5 transition-opacity duration-150"
           :class="loading ? 'opacity-65' : 'opacity-100'"
         >
-          <li v-for="p in projects.slice(0, 10)" :key="p.id">
+          <li
+            v-for="p in projects.slice(0, 10)"
+            :key="p.id"
+            class="group/item relative flex items-center rounded-xl transition"
+            :class="
+              menuProjectId === p.id || hoveredProjectId === p.id
+                ? 'bg-[#EAEAEF]'
+                : 'hover:bg-[#EAEAEF]'
+            "
+            @mouseenter="onProjectMouseEnter(p, $event)"
+            @mouseleave="scheduleHideHoverPreview"
+          >
             <button
               type="button"
-              class="w-full text-left px-2.5 py-1.5 rounded-xl text-[13px] text-[#27272A] hover:bg-[#EFEFF2] hover:text-[#171717] transition truncate block"
-              :title="p.name"
+              class="flex-1 min-w-0 text-left pl-2.5 pr-1 py-1.5 text-[13px] text-[#27272A] group-hover/item:text-[#171717] transition truncate flex items-center gap-1.5"
               @click="openProject(p)"
             >
-              {{ p.name }}
+              <span
+                v-if="p.auto_title || projectTitles.isGenerating(p.id)"
+                class="inline-flex items-center gap-1.5 min-w-0 text-[#71717A]"
+              >
+                <span class="w-1.5 h-1.5 rounded-full bg-[#6393F8] animate-pulse shrink-0" aria-hidden="true"></span>
+                <span class="truncate">AI 生成标题中…</span>
+              </span>
+              <span v-else class="truncate">{{ p.name }}</span>
+              <svg
+                v-if="p.favorited"
+                class="w-3 h-3 text-[#D97706] shrink-0"
+                viewBox="0 0 24 24"
+                fill="currentColor"
+                aria-label="已收藏"
+              >
+                <path d="M12 2.75l2.92 5.92 6.53.95-4.72 4.6 1.11 6.5L12 17.65l-5.84 3.07 1.11-6.5-4.72-4.6 6.53-.95L12 2.75z" />
+              </svg>
+            </button>
+
+            <button
+              type="button"
+              data-testid="sidebar-project-more"
+              :aria-label="`更多操作：${p.name}`"
+              aria-haspopup="menu"
+              :aria-expanded="menuProjectId === p.id"
+              class="mr-1 h-6 w-6 rounded-lg flex items-center justify-center shrink-0 transition cursor-pointer"
+              :class="
+                menuProjectId === p.id
+                  ? 'opacity-100 bg-[#DCDCE2] text-[#171717]'
+                  : 'opacity-0 group-hover/item:opacity-100 group-focus-within/item:opacity-100 focus:opacity-100 text-[#52525B] hover:text-[#171717] hover:bg-[#DCDCE2]'
+              "
+              @click="toggleProjectMenu(p, $event)"
+            >
+              <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <circle cx="5.5" cy="12" r="1.75" />
+                <circle cx="12" cy="12" r="1.75" />
+                <circle cx="18.5" cy="12" r="1.75" />
+              </svg>
             </button>
           </li>
           <li v-if="projects.length > 10">
@@ -450,5 +670,168 @@ onBeforeUnmount(() => {
         </div>
       </div>
     </div>
+    <!-- Hover Project Preview Popover (floats outside sidebar, never clipped) -->
+    <Teleport to="body">
+      <div
+        v-if="hoveredProject"
+        data-testid="sidebar-hover-preview"
+        role="button"
+        tabindex="-1"
+        class="fixed z-50 w-[336px] rounded-[18px] bg-white border border-[#E6E6EA] shadow-[0_14px_36px_rgba(0,0,0,0.12)] p-2.5 cursor-pointer transition-opacity duration-150"
+        :style="{ left: `${previewPos.left}px`, top: `${previewPos.top}px` }"
+        @mouseenter="onPreviewCardEnter"
+        @mouseleave="scheduleHideHoverPreview"
+        @click="openProject(hoveredProject)"
+      >
+        <div class="rounded-[12px] overflow-hidden border border-[#F1F1F4]">
+          <ProjectThumbnail :project="hoveredProject">
+            <span
+              v-if="hoveredProject.mode === 'slides'"
+              class="absolute top-2.5 left-2.5 z-10 px-2 py-0.5 rounded-md bg-white/88 backdrop-blur-xs text-[11px] font-medium text-[#52525B]"
+            >
+              幻灯片
+            </span>
+          </ProjectThumbnail>
+        </div>
+        <div class="px-1 pt-2.5 pb-1 flex items-center justify-between gap-2">
+          <div class="text-[14px] font-semibold text-[#171717] truncate">
+            {{ hoveredProject.name }}
+          </div>
+          <svg
+            v-if="hoveredProject.favorited"
+            class="w-3.5 h-3.5 text-[#D97706] shrink-0"
+            viewBox="0 0 24 24"
+            fill="currentColor"
+            aria-hidden="true"
+          >
+            <path d="M12 2.75l2.92 5.92 6.53.95-4.72 4.6 1.11 6.5L12 17.65l-5.84 3.07 1.11-6.5-4.72-4.6 6.53-.95L12 2.75z" />
+          </svg>
+        </div>
+      </div>
+
+      <!-- Three-Dots Project Context Menu -->
+      <div
+        v-if="menuProject"
+        ref="menuEl"
+        role="menu"
+        data-testid="sidebar-project-menu"
+        class="fixed z-50 w-[184px] rounded-2xl bg-white border border-[#E6E6EA] shadow-[0_14px_36px_rgba(0,0,0,0.12)] p-1.5"
+        :style="{ left: `${menuPos.left}px`, top: `${menuPos.top}px` }"
+        @click.stop
+      >
+        <button
+          type="button"
+          role="menuitem"
+          class="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-[13.5px] text-[#171717] hover:bg-[#F4F4F5] transition text-left cursor-pointer"
+          @click="onMenuToggleFavorite(menuProject)"
+        >
+          <svg
+            class="w-4 h-4 shrink-0"
+            :class="menuProject.favorited ? 'text-[#D97706]' : 'text-[#52525B]'"
+            viewBox="0 0 24 24"
+            :fill="menuProject.favorited ? 'currentColor' : 'none'"
+            stroke="currentColor"
+            stroke-width="1.8"
+            aria-hidden="true"
+          >
+            <path
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              d="M12 3.2l2.68 5.43 6 .87-4.34 4.23 1.02 5.97L12 16.88l-5.36 2.82 1.02-5.97L3.32 9.5l6-.87L12 3.2z"
+            />
+          </svg>
+          <span>{{ menuProject.favorited ? "取消收藏" : "收藏" }}</span>
+        </button>
+
+        <button
+          type="button"
+          role="menuitem"
+          class="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-[13.5px] text-[#171717] hover:bg-[#F4F4F5] transition text-left cursor-pointer"
+          @click="onMenuRename(menuProject)"
+        >
+          <svg
+            class="w-4 h-4 text-[#52525B] shrink-0"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.8"
+            aria-hidden="true"
+          >
+            <path
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              d="M16.86 3.49a2.1 2.1 0 112.97 2.97L8.2 18.1 4 19.5l1.4-4.2L16.86 3.49z"
+            />
+          </svg>
+          <span>重命名</span>
+        </button>
+
+        <div class="my-1 border-t border-[#F1F1F4]"></div>
+
+        <button
+          type="button"
+          role="menuitem"
+          class="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-[13.5px] text-[#171717] hover:bg-[#F4F4F5] transition text-left cursor-pointer"
+          @click="openProject(menuProject)"
+        >
+          <svg
+            class="w-4 h-4 text-[#52525B] shrink-0"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.8"
+            aria-hidden="true"
+          >
+            <path stroke-linecap="round" stroke-linejoin="round" d="M14 5h5v5M10 14L19 5M19 13v5a1.5 1.5 0 01-1.5 1.5h-11A1.5 1.5 0 015 18V7.5A1.5 1.5 0 016.5 6H11" />
+          </svg>
+          <span>打开项目</span>
+        </button>
+
+        <a
+          role="menuitem"
+          :href="`/api/projects/${menuProject.id}/export`"
+          download
+          class="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-[13.5px] text-[#171717] hover:bg-[#F4F4F5] transition text-left"
+          @click="closeProjectMenu"
+        >
+          <svg
+            class="w-4 h-4 text-[#52525B] shrink-0"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.8"
+            aria-hidden="true"
+          >
+            <path stroke-linecap="round" stroke-linejoin="round" d="M12 4v11m0 0l-4-4m4 4l4-4M4 18.5h16" />
+          </svg>
+          <span>导出 ZIP</span>
+        </a>
+
+        <div class="my-1 border-t border-[#F1F1F4]"></div>
+
+        <button
+          type="button"
+          role="menuitem"
+          class="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-[13.5px] text-[#DC2626] hover:bg-[#FEF2F2] transition text-left cursor-pointer"
+          @click="onMenuDelete(menuProject)"
+        >
+          <svg
+            class="w-4 h-4 shrink-0"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.8"
+            aria-hidden="true"
+          >
+            <path
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              d="M4 7h16M9.5 4h5M6.5 7l.9 12.2a1.5 1.5 0 001.5 1.3h6.2a1.5 1.5 0 001.5-1.3L17.5 7M10 11v5.5M14 11v5.5"
+            />
+          </svg>
+          <span>删除</span>
+        </button>
+      </div>
+    </Teleport>
   </aside>
 </template>

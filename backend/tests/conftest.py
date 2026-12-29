@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import pytest
 
+from app import title_gen
 from app.agent import runner
 
 
@@ -20,4 +21,5 @@ def _no_real_sdk_queries(monkeypatch):
         yield  # pragma: no cover — 让它成为异步生成器
 
     monkeypatch.setattr(runner, "QUERY_FN", tripwire)
+    monkeypatch.setattr(title_gen, "CALL_LLM_FN", lambda *args, **kwargs: (None, None))
     yield

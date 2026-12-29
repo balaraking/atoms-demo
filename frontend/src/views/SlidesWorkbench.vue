@@ -6,6 +6,7 @@ import { readByok } from "../byok";
 import ApiConfigModal from "../components/ApiConfigModal.vue";
 import ChatPanel from "../components/ChatPanel.vue";
 import HomeBrandButton from "../components/HomeBrandButton.vue";
+import ProjectTitle from "../components/ProjectTitle.vue";
 import SlideFrame from "../components/slides/SlideFrame.vue";
 import { usePreviewReload } from "../composables/usePreviewReload";
 import { useProjectRun } from "../composables/useProjectRun";
@@ -38,11 +39,23 @@ const agui = useAguiStore();
 const byok = useByokStore();
 const hasByok = computed(() => byok.configured);
 
-const { detail, loading, stopping, userEntries, mode, model, models, loadError, sendChat, stop } = useProjectRun(
-  () => props.pid,
-  { fixedMode: "slides" },
-);
+const {
+  detail,
+  loading,
+  stopping,
+  titleGenerating,
+  userEntries,
+  mode,
+  model,
+  models,
+  loadError,
+  sendChat,
+  stop,
+} = useProjectRun(() => props.pid, { fixedMode: "slides" });
 const isProjectLoading = computed(() => loading.value && !detail.value && !loadError.value);
+const projectTitle = computed(
+  () => detail.value?.project.name || (loadError.value ? `项目 ${props.pid}` : "加载中…"),
+);
 const { reloadTick } = usePreviewReload();
 
 const slideState = ref<SlidesState>({ current: 0, total: 0, titles: [] });
@@ -435,17 +448,11 @@ onBeforeUnmount(() => {
     <header class="relative z-30 h-12 px-3 flex items-center gap-3 shrink-0">
       <div class="flex items-center gap-2 w-full md:w-[30%] md:min-w-[330px] md:max-w-[400px] shrink-0">
         <HomeBrandButton />
-        <span v-if="isProjectLoading" class="inline-flex items-center gap-2 min-w-0">
-          <span
-            class="w-3.5 h-3.5 rounded-full border-[1.75px] border-[#D4D4D8] border-t-[#171717] animate-spin shrink-0"
-            aria-hidden="true"
-          ></span>
-          <span class="h-3.5 w-24 rounded-md atoms-shimmer" aria-hidden="true"></span>
-          <span class="sr-only">加载中…</span>
-        </span>
-        <h1 v-else class="text-[14px] font-semibold truncate">
-          {{ detail?.project.name || (loadError ? `项目 ${pid}` : "加载中…") }}
-        </h1>
+        <ProjectTitle
+          :title="projectTitle"
+          :loading="isProjectLoading"
+          :summarizing="titleGenerating"
+        />
       </div>
 
       <div class="flex-1 min-w-0 flex items-center justify-end gap-2">

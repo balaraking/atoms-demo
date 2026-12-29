@@ -22,6 +22,7 @@ export interface Project {
   mode: Mode;
   model: string | null;
   favorited?: boolean;
+  auto_title?: boolean;
   has_preview?: boolean;
   created_at: string;
   updated_at: string;

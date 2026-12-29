@@ -16,7 +16,7 @@ from uuid import uuid4
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import Response, StreamingResponse
 
-from . import db, gateway, runs
+from . import db, gateway, runs, title_gen
 from .agent.runner import EventBus, run_turn
 from .config import get_settings
 from .db import get_conn
@@ -142,6 +142,17 @@ async def chat(pid: str, req: ChatRequest):
         run_turn(pid, turn_id, req, bus, user_message_id=user_message_id, semaphore=semaphore)
     )
     runs.RUNS[pid] = runs.RunState(project_id=pid, turn_id=turn_id, task=task, bus=bus)
+
+    # ⑤ 若项目仍待 AI 命名，与主 Agent 并发异步提炼标题并推到本轮 SSE 流（同 pid 自动去重）
+    if not req.bugfix:
+        title_gen.schedule_auto_title(
+            pid,
+            message=req.message,
+            mode=req.mode,
+            model=req.model,
+            byok=req.byok,
+            bus=bus,
+        )
 
     return _sse_from_bus(bus)
 

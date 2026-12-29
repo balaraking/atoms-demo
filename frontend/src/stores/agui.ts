@@ -690,8 +690,12 @@ export const useAguiStore = defineStore("agui", {
                 detail: frame.value?.path || "",
                 tone: "error",
               });
-            } else if (frame.name === "usage.updated" || frame.name === "agent.result") {
-              // 细粒度用量（RUN_FINISHED 已汇总，这里不重复进终端）
+            } else if (
+              frame.name === "usage.updated" ||
+              frame.name === "agent.result" ||
+              frame.name === "project.title_updated"
+            ) {
+              // 细粒度用量与标题异步更新（已有专门 UI 处理，不重复进终端）
             }
           }
           break;

@@ -757,6 +757,290 @@ function workspaceToDto(ws) {
   };
 }
 
+const DEFAULT_AUTO_PROJECT_NAME = "新项目";
+const TITLE_SYSTEM_PROMPT = [
+  "你是一个项目标题生成器。请根据用户的需求描述，提炼一个简洁、准确、自然的项目标题。",
+  "规则：",
+  "1. 与用户输入语言保持一致（中文输入输出中文标题，英文输入输出英文标题）。",
+  "2. 中文标题控制在 4～16 个字，英文标题控制在 3～7 个词，提炼核心主题，不要机械截取原句。",
+  "3. 去掉客套词（如“请帮我”“我想做一个”“能不能”等）和结尾标点。",
+  "4. 只输出标题本身，不要加引号、书名号、前缀（如“标题：”）或任何解释。",
+].join("\n");
+
+const inflightTitles = new Map();
+
+function hasCjk(text) {
+  return /[\u3400-\u9fff\uf900-\ufaff]/.test(text);
+}
+
+function cleanGeneratedTitle(raw) {
+  if (typeof raw !== "string") return "";
+  const firstLine = raw
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .find(Boolean);
+  if (!firstLine) return "";
+  let text = firstLine
+    .replace(/^#+\s*/, "")
+    .replace(/\*\*|__|`/g, "")
+    .replace(
+      /^(?:项目标题|项目名称|项目名|标题|题目|主题|名称|Title|Project\s*Title|Project\s*Name|Name|Summary)\s*[:：\-—]\s*/i,
+      "",
+    )
+    .replace(/[\s。\.！!？\?，,；;：:、…~·\-—]+$/, "")
+    .trim();
+  const pairs = [
+    ['"', '"'],
+    ["'", "'"],
+    ["“", "”"],
+    ["‘", "’"],
+    ["「", "」"],
+    ["『", "』"],
+    ["《", "》"],
+    ["【", "】"],
+    ["(", ")"],
+    ["（", "）"],
+  ];
+  let changed = true;
+  while (changed && text.length >= 2) {
+    changed = false;
+    for (const [l, r] of pairs) {
+      if (text.startsWith(l) && text.endsWith(r)) {
+        const inner = text.slice(l.length, -r.length).trim();
+        if (inner) {
+          text = inner.replace(/[\s。\.！!？\?，,；;：:、…~·\-—]+$/, "").trim();
+          changed = true;
+          break;
+        }
+      }
+    }
+  }
+  text = text
+    .replace(
+      /^(?:项目标题|项目名称|项目名|标题|题目|主题|名称|Title|Project\s*Title|Project\s*Name|Name|Summary)\s*[:：\-—]\s*/i,
+      "",
+    )
+    .replace(/\s+/g, " ")
+    .replace(/[\s。\.！!？\?，,；;：:、…~·\-—]+$/, "")
+    .trim();
+  if (!text) return "";
+  const maxLen = hasCjk(text) ? 20 : 48;
+  if (text.length > maxLen) {
+    if (hasCjk(text)) {
+      text = text.slice(0, maxLen).replace(/[，,、；;：:的了和与及\s]+$/, "");
+    } else {
+      let cut = text.slice(0, maxLen);
+      const lastSpace = cut.lastIndexOf(" ");
+      if (lastSpace >= Math.floor(maxLen / 2)) cut = cut.slice(0, lastSpace);
+      text = cut.replace(/[\s,;:\-]+$/, "");
+    }
+  }
+  return text.replace(/[\s。\.！!？\?，,；;：:、…~·\-—]+$/, "").trim();
+}
+
+function fallbackSummarizeTitle(message, mode) {
+  const raw = String(message || "").trim();
+  if (!raw) return DEFAULT_AUTO_PROJECT_NAME;
+  const cleaned = raw
+    .split("\n\n视觉风格偏好：")[0]
+    .split("\n\n参考模板")[0]
+    .replace(/(?:^|\s)@[A-Za-z][A-Za-z0-9_-]{1,24}(?=\s|$)/g, " ");
+  const firstLine = cleaned
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .find(Boolean);
+  if (!firstLine) return DEFAULT_AUTO_PROJECT_NAME;
+  let sentence = firstLine.split(/[。！？!?;\n]+/)[0].trim() || firstLine;
+  if (hasCjk(sentence)) {
+    if (sentence.length > 22) {
+      const parts = sentence
+        .split(/[，,、]+/)
+        .map((p) => p.trim())
+        .filter(Boolean);
+      if (parts.length > 0) {
+        let acc = parts[0];
+        for (let i = 1; i < parts.length; i++) {
+          if (acc.length >= 10) break;
+          if (acc.length + parts[i].length <= 18) acc += parts[i];
+          else break;
+        }
+        sentence = acc;
+      }
+    }
+    const stripped = sentence
+      .replace(
+        /^(?:你好[，,\s]*|您好[，,\s]*|嗨[，,\s]*|哈喽[，,\s]*|麻烦(?:你|帮我)?|请(?:你)?(?:帮我|帮忙)?|帮我|帮忙|给我|替我|我想(?:要)?|我要|能(?:不能|否)(?:帮我)?|可以(?:帮我)?|请用[A-Za-z0-9\s\+\#\.\-]{1,24}(?:帮我)?|用[A-Za-z0-9\s\+\#\.\-]{1,24}(?:帮我)?|(?:做|建|写|生成|创建|开发|设计|制作)(?:一个|一款|一份|一套|个))+/,
+        "",
+      )
+      .trim();
+    if (stripped.length >= 3) sentence = stripped;
+    const strippedEnd = sentence
+      .replace(/(?:谢谢(?:大家|你)?|感谢|拜托了?|一下|吧|呀|呢|哦|哈|呗)+$/, "")
+      .trim();
+    if (strippedEnd.length >= 3) sentence = strippedEnd;
+    sentence = sentence.replace(/^(?:一个|一款|一份|一套|个)\s*/, "").trim() || sentence;
+    let title = cleanGeneratedTitle(sentence);
+    if (
+      mode === "slides" &&
+      title &&
+      title.length <= 14 &&
+      !/(演示|PPT|幻灯片|汇报|方案|规划|报告)/.test(title)
+    ) {
+      title = `${title}演示`;
+    }
+    return title || DEFAULT_AUTO_PROJECT_NAME;
+  }
+  const strippedEn = sentence
+    .replace(
+      /^(?:(?:hi|hello|hey)[,!\s]+|(?:please|pls)\s+|(?:can|could|would)\s+you\s+(?:please\s+)?|help\s+me\s+(?:to\s+)?|i\s+(?:want|would\s+like|need)\s+(?:you\s+)?to\s+|(?:build|create|make|generate|design|write)\s+(?:me\s+)?(?:a|an)\s+)+/i,
+      "",
+    )
+    .replace(/(?:,?\s*(?:please|thanks|thank\s+you))+$/i, "")
+    .trim();
+  if (strippedEn.length >= 3) sentence = strippedEn;
+  let title = cleanGeneratedTitle(sentence);
+  if (title && /^[a-z]/.test(title)) title = title[0].toUpperCase() + title.slice(1);
+  return title || DEFAULT_AUTO_PROJECT_NAME;
+}
+
+function extractTextFromLlmPayload(data) {
+  if (!data || typeof data !== "object") return "";
+  if (Array.isArray(data.content)) {
+    const joined = data.content
+      .filter((b) => b && b.type === "text" && typeof b.text === "string")
+      .map((b) => b.text)
+      .join("")
+      .trim();
+    if (joined) return joined;
+  } else if (typeof data.content === "string" && data.content.trim()) {
+    return data.content.trim();
+  }
+  if (Array.isArray(data.choices) && data.choices[0]) {
+    const first = data.choices[0];
+    if (typeof first?.message?.content === "string" && first.message.content.trim()) {
+      return first.message.content.trim();
+    }
+    if (typeof first?.text === "string" && first.text.trim()) {
+      return first.text.trim();
+    }
+  }
+  return "";
+}
+
+async function callLlmForTitle({ message, mode, model, byok }) {
+  const isByok = Boolean(byok && byok.base_url && byok.token);
+  const baseUrl = String(
+    isByok ? byok.base_url : process.env.ANTHROPIC_BASE_URL || "",
+  )
+    .trim()
+    .replace(/\/+$/, "");
+  const token = String(
+    isByok ? byok.token : process.env.ANTHROPIC_AUTH_TOKEN || "",
+  ).trim();
+  if (!baseUrl || !token) return "";
+
+  if (isByok) {
+    const gw = await probeGateway(baseUrl, { blockPrivate: true });
+    if (!gw.reachable) return "";
+  }
+
+  const resolvedModel =
+    String(model || (isByok ? byok.model : "") || MODELS[0] || "claude-haiku-4-5").trim();
+  const hint = mode === "slides" ? "（场景：演示文稿/幻灯片）\n" : "";
+  const userContent = `${hint}用户输入：\n${String(message || "").trim().slice(0, 800)}`;
+
+  const anthropicUrl = baseUrl.endsWith("/v1/messages")
+    ? baseUrl
+    : baseUrl.endsWith("/v1")
+      ? `${baseUrl}/messages`
+      : `${baseUrl}/v1/messages`;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 12_000);
+  try {
+    const res = await fetch(anthropicUrl, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "anthropic-version": "2023-06-01",
+        "x-api-key": token,
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        model: resolvedModel,
+        max_tokens: 48,
+        temperature: 0.2,
+        system: TITLE_SYSTEM_PROMPT,
+        messages: [{ role: "user", content: userContent }],
+      }),
+      signal: controller.signal,
+    });
+    if (res.ok) {
+      const data = await res.json().catch(() => null);
+      const text = extractTextFromLlmPayload(data);
+      if (text) return text;
+    } else if (res.status === 404 || res.status === 405) {
+      const openaiUrl = baseUrl.endsWith("/v1/chat/completions")
+        ? baseUrl
+        : baseUrl.endsWith("/v1")
+          ? `${baseUrl}/chat/completions`
+          : `${baseUrl}/v1/chat/completions`;
+      const res2 = await fetch(openaiUrl, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          model: resolvedModel,
+          max_tokens: 48,
+          temperature: 0.2,
+          messages: [
+            { role: "system", content: TITLE_SYSTEM_PROMPT },
+            { role: "user", content: userContent },
+          ],
+        }),
+        signal: controller.signal,
+      });
+      if (res2.ok) {
+        const data2 = await res2.json().catch(() => null);
+        return extractTextFromLlmPayload(data2);
+      }
+    }
+  } catch {
+    return "";
+  } finally {
+    clearTimeout(timer);
+  }
+  return "";
+}
+
+async function summarizeProjectTitle(project, payload) {
+  if (!project.auto_title) return project;
+  const existing = inflightTitles.get(project.id);
+  if (existing) {
+    await existing;
+    return project;
+  }
+  const job = (async () => {
+    try {
+      const raw = await callLlmForTitle(payload);
+      const title =
+        cleanGeneratedTitle(raw) || fallbackSummarizeTitle(payload.message, payload.mode);
+      if (project.auto_title) {
+        project.name = title.slice(0, 80);
+        project.auto_title = false;
+        project.updated_at = nowIso();
+      }
+    } finally {
+      inflightTitles.delete(project.id);
+    }
+  })();
+  inflightTitles.set(project.id, job);
+  await job;
+  return project;
+}
+
 function projectToDto(p) {
   return {
     id: p.id,
@@ -765,6 +1049,7 @@ function projectToDto(p) {
     mode: p.mode,
     model: p.model,
     favorited: Boolean(p.favorited),
+    auto_title: Boolean(p.auto_title),
     has_preview: p.files.has("index.html"),
     created_at: p.created_at,
     updated_at: p.updated_at,
@@ -1143,13 +1428,16 @@ async function handleRequest(req, res) {
         const mode = ["engineer", "team", "slides"].includes(body.mode)
           ? body.mode
           : "engineer";
+        const rawName = String(body.name || "").trim().slice(0, 80);
+        const autoTitle = Boolean(body.auto_title) && !rawName;
         const project = {
           id: pid,
           workspace_id: targetWs,
-          name: String(body.name || "").trim() || "未命名项目",
+          name: rawName || (autoTitle ? DEFAULT_AUTO_PROJECT_NAME : "未命名项目"),
           mode,
           model: body.model ?? null,
           favorited: false,
+          auto_title: autoTitle,
           created_at: now,
           updated_at: now,
           files: new Map(),
@@ -1186,7 +1474,20 @@ async function handleRequest(req, res) {
           const name = String(body.name || "").trim().slice(0, 80);
           if (!name) return sendError(res, 422, "项目名称不能为空");
           project.name = name;
+          project.auto_title = false;
           project.updated_at = nowIso();
+          sendJson(res, 200, projectToDto(project));
+          return;
+        }
+
+        if (sub === "/title" && method === "POST") {
+          const body = await readJsonBody(req);
+          await summarizeProjectTitle(project, {
+            message: String(body.message || ""),
+            mode: body.mode || project.mode,
+            model: body.model ?? project.model,
+            byok: body.byok ?? null,
+          });
           sendJson(res, 200, projectToDto(project));
           return;
         }

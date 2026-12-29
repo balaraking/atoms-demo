@@ -30,6 +30,7 @@ CREATE TABLE IF NOT EXISTS projects(
   mode TEXT NOT NULL DEFAULT 'engineer',
   model TEXT,
   favorited INTEGER NOT NULL DEFAULT 0,
+  auto_title INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
@@ -191,6 +192,8 @@ def init() -> None:
         cols = {row["name"] for row in conn.execute("PRAGMA table_info(projects)").fetchall()}
         if "favorited" not in cols:
             conn.execute("ALTER TABLE projects ADD COLUMN favorited INTEGER NOT NULL DEFAULT 0")
+        if "auto_title" not in cols:
+            conn.execute("ALTER TABLE projects ADD COLUMN auto_title INTEGER NOT NULL DEFAULT 0")
         if "workspace_id" not in cols:
             conn.execute(
                 "ALTER TABLE projects ADD COLUMN workspace_id TEXT NOT NULL DEFAULT 'default'"

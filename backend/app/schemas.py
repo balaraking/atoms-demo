@@ -38,6 +38,7 @@ class ProjectCreate(BaseModel):
     mode: Mode = "engineer"
     model: str | None = None
     workspace_id: str | None = None
+    auto_title: bool = False
 
 
 class ProjectUpdate(BaseModel):
@@ -90,6 +91,13 @@ class ChatRequest(BaseModel):
     model: str | None = None
     bugfix: bool = False
     error_context: dict[str, Any] | None = None
+    byok: ByokConfig | None = None
+
+
+class ProjectTitleRequest(BaseModel):
+    message: str
+    mode: Mode = "engineer"
+    model: str | None = None
     byok: ByokConfig | None = None
 
 

@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import { useRouter } from "vue-router";
 
 import { ApiError, createProject } from "../api";
+import { readByok } from "../byok";
 import {
   createBreakoutState,
   movePaddleTo,
@@ -22,6 +23,7 @@ import {
 import { projectPath } from "../projectPath";
 import { useByokStore } from "../stores/byok";
 import { usePendingStore } from "../stores/pending";
+import { useProjectTitlesStore } from "../stores/projectTitles";
 import { useWorkspaceStore } from "../stores/workspace";
 import ShimmerImage from "./ShimmerImage.vue";
 
@@ -461,14 +463,26 @@ async function submit() {
   submitting.value = true;
   error.value = "";
   try {
+    const projectTitles = useProjectTitlesStore();
     const selectedModel =
       byok.configured && byok.config?.model ? byok.config.model : model.value || null;
+    const customName = projectName.value.trim();
+    const shouldAutoTitle = !customName;
     const project = await createProject({
-      name: projectName.value.trim() || message.slice(0, 20),
+      name: customName || undefined,
+      auto_title: shouldAutoTitle,
       mode: "engineer",
       model: selectedModel,
       workspace_id: workspace.activeId,
     });
+    if (shouldAutoTitle) {
+      void projectTitles.startAutoTitle(project.id, {
+        message,
+        mode: "engineer",
+        model: selectedModel,
+        byok: readByok(),
+      });
+    }
     pending.set(project.id, message);
     emit("created");
     router.push(projectPath(project));

@@ -25,6 +25,7 @@ const {
   detail,
   loading,
   stopping,
+  titleGenerating,
   userEntries,
   mode,
   model,
@@ -84,7 +85,11 @@ function fmtDuration(ms: number | null): string {
         <div class="flex items-center gap-2 min-w-0">
           <HomeBrandButton />
 
-          <ProjectTitle :title="projectTitle" :loading="isProjectLoading" />
+          <ProjectTitle
+            :title="projectTitle"
+            :loading="isProjectLoading"
+            :summarizing="titleGenerating"
+          />
         </div>
 
         <div class="flex items-center gap-1 shrink-0">

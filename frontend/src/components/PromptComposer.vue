@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import { useRouter } from "vue-router";
 
 import { ApiError, createProject } from "../api";
+import { readByok } from "../byok";
 import type { AgentProfile } from "../data/agents";
 import {
   buildTemplateSubmissionMessage,
@@ -16,6 +17,7 @@ import { projectPath } from "../projectPath";
 import { VIDEO_NOTICE } from "../slides/home";
 import { useByokStore } from "../stores/byok";
 import { usePendingStore } from "../stores/pending";
+import { useProjectTitlesStore } from "../stores/projectTitles";
 import { useWorkspaceStore } from "../stores/workspace";
 import type { Mode } from "../types";
 import MentionPicker from "./MentionPicker.vue";
@@ -33,6 +35,7 @@ const emit = defineEmits<{
 const router = useRouter();
 const pending = usePendingStore();
 const byok = useByokStore();
+const projectTitles = useProjectTitlesStore();
 const workspace = useWorkspaceStore();
 
 const prompt = ref("");
@@ -266,12 +269,23 @@ async function submit() {
   try {
     const selectedModel = byok.configured && byok.config?.model ? byok.config.model : model.value || null;
     const finalMessage = buildTemplateSubmissionMessage(message, attachedTemplate.value);
+    const customName = projectName.value.trim();
+    const shouldAutoTitle = !customName;
     const project = await createProject({
-      name: projectName.value.trim() || attachedTemplate.value?.title || message.slice(0, 20),
+      name: customName || undefined,
+      auto_title: shouldAutoTitle,
       mode: mode.value,
       model: selectedModel,
       workspace_id: workspace.activeId,
     });
+    if (shouldAutoTitle) {
+      void projectTitles.startAutoTitle(project.id, {
+        message,
+        mode: mode.value,
+        model: selectedModel,
+        byok: readByok(),
+      });
+    }
     pending.set(project.id, finalMessage);
     emit("created");
     router.push(projectPath(project));
@@ -380,7 +394,7 @@ defineExpose({
             v-model="projectName"
             type="text"
             maxlength="40"
-            placeholder="可选，留空自动取首句"
+            placeholder="可选，留空由 AI 自动总结标题"
             aria-label="项目名称"
             class="flex-1 min-w-0 bg-transparent text-[13px] text-[#171717] placeholder:text-[#A1A1AA] focus:outline-none"
           />

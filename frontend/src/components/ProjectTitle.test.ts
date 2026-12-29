@@ -4,7 +4,7 @@ import { renderToString } from "vue/server-renderer";
 
 import ProjectTitle from "./ProjectTitle.vue";
 
-function renderTitle(props: { title: string; loading: boolean }): Promise<string> {
+function renderTitle(props: { title: string; loading: boolean; summarizing?: boolean }): Promise<string> {
   return renderToString(createSSRApp(ProjectTitle, props));
 }
 
@@ -21,5 +21,12 @@ describe("ProjectTitle", () => {
     // 是否出标题只看 loading：项目加载完成前，页面传入的只是“加载中…”这类兜底文案。
     const html = await renderTitle({ title: "加载中…", loading: true });
     expect(html).not.toContain("<h1");
+  });
+
+  it("AI 总结标题中展示轻量提示，不含可点击元素", async () => {
+    const html = await renderTitle({ title: "新项目", loading: false, summarizing: true });
+    expect(html).toContain("AI 生成标题中…");
+    expect(html).not.toContain("<h1");
+    expect(html).not.toMatch(/<(?:button|a)[\s>]/);
   });
 });

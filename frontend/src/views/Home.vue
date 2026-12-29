@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 
 import {
@@ -27,10 +27,12 @@ import WorkspaceCreateModal from "../components/WorkspaceCreateModal.vue";
 import { DISCOVER_ITEMS, findDiscoverItem, type DiscoverItem } from "../data/discover";
 import { SHOWCASE_TEMPLATES, type ShowcaseTemplate } from "../data/templates";
 import { useByokStore } from "../stores/byok";
+import { useProjectTitlesStore } from "../stores/projectTitles";
 import { useWorkspaceStore } from "../stores/workspace";
 import type { GatewayStatus, Project } from "../types";
 
 const byok = useByokStore();
+const projectTitles = useProjectTitlesStore();
 const workspace = useWorkspaceStore();
 
 const route = useRoute();
@@ -77,11 +79,58 @@ const visibleTemplates = computed(() =>
   showAll.value ? SHOWCASE_TEMPLATES : SHOWCASE_TEMPLATES.slice(0, 6),
 );
 
+let autoTitlePollTimer: ReturnType<typeof setTimeout> | null = null;
+let autoTitlePollAttempts = 0;
+
+function stopAutoTitlePoll() {
+  if (autoTitlePollTimer) {
+    clearTimeout(autoTitlePollTimer);
+    autoTitlePollTimer = null;
+  }
+}
+
+function mergeResolvedTitles(list: Project[]): Project[] {
+  return list.map((p) => {
+    const synced = projectTitles.titleOf(p.id);
+    if (p.auto_title && synced) {
+      return { ...p, name: synced, auto_title: false };
+    }
+    return p;
+  });
+}
+
+function scheduleAutoTitlePollIfNeeded() {
+  stopAutoTitlePoll();
+  const hasPending = projects.value.some((p) => p.auto_title || projectTitles.isGenerating(p.id));
+  if (!hasPending || autoTitlePollAttempts >= 8) {
+    autoTitlePollAttempts = 0;
+    return;
+  }
+  autoTitlePollTimer = setTimeout(async () => {
+    autoTitlePollTimer = null;
+    autoTitlePollAttempts += 1;
+    try {
+      const latest = await listProjects(workspace.activeId);
+      projects.value = mergeResolvedTitles(latest);
+      for (const p of projects.value) {
+        if (!p.auto_title && p.name) {
+          projectTitles.applyTitleUpdate(p.id, p.name);
+        }
+      }
+    } catch {
+      /* 静默跳过单次轮询失败 */
+    }
+    scheduleAutoTitlePollIfNeeded();
+  }, 1500);
+}
+
 async function refresh() {
   loading.value = true;
   error.value = "";
   try {
-    projects.value = await listProjects(workspace.activeId);
+    projects.value = mergeResolvedTitles(await listProjects(workspace.activeId));
+    autoTitlePollAttempts = 0;
+    scheduleAutoTitlePollIfNeeded();
   } catch (e) {
     // 前端独立预览未连后端时静默降级为空列表，保留清晰样式展示
     projects.value = [];
@@ -158,6 +207,7 @@ async function submitRenameProject() {
   try {
     const updated = await renameProject(target.id, nextName);
     projects.value = projects.value.map((p) => (p.id === target.id ? updated : p));
+    projectTitles.applyTitleUpdate(target.id, updated.name);
     renameModalProject.value = null;
   } catch (e) {
     renameError.value = e instanceof ApiError ? `重命名失败（${e.status}）` : "无法连接服务端";
@@ -275,10 +325,34 @@ watch(
   },
 );
 
+watch(
+  () => projectTitles.version,
+  () => {
+    if (projects.value.length === 0) return;
+    let changed = false;
+    const next = projects.value.map((p) => {
+      const synced = projectTitles.titleOf(p.id);
+      if (synced && (p.name !== synced || p.auto_title)) {
+        changed = true;
+        return { ...p, name: synced, auto_title: false };
+      }
+      return p;
+    });
+    if (changed) {
+      projects.value = next;
+      scheduleAutoTitlePollIfNeeded();
+    }
+  },
+);
+
 onMounted(() => {
   void refreshAll();
   void refreshGateway();
   void refreshModels();
+});
+
+onBeforeUnmount(() => {
+  stopAutoTitlePoll();
 });
 </script>
 
@@ -295,6 +369,9 @@ onMounted(() => {
         @navigate="handleNavigate"
         @refresh="refreshAll"
         @switch-workspace="() => {}"
+        @toggle-favorite="handleToggleFavorite"
+        @rename-project="openRenameModal"
+        @delete-project="openDeleteModal"
       />
     </div>
 
@@ -314,6 +391,9 @@ onMounted(() => {
         @navigate="handleNavigate"
         @refresh="refreshAll"
         @switch-workspace="() => {}"
+        @toggle-favorite="handleToggleFavorite"
+        @rename-project="openRenameModal"
+        @delete-project="openDeleteModal"
       />
     </div>
 
