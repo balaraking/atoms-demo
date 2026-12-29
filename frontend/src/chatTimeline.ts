@@ -14,6 +14,8 @@ export type StepIconKind = "write" | "edit" | "read" | "search" | "agent" | "ale
 export interface FormattedStep {
   key: number;
   action: string;
+  /** 工具正在执行时的进行态动词（如“正在读取”“正在写入”） */
+  activeAction: string;
   target: string;
   icon: StepIconKind;
   agent?: string;
@@ -61,8 +63,10 @@ export interface AgentSegment {
   handoffs: AgentHandoff[];
   /** 是否仅包含纯委派步骤（这类段默认折叠步骤，主体直接展示委派话术 + OK 徽章） */
   handoffOnlySteps: boolean;
-  /** 本段当前仍有运行中的步骤或流式思考/输出 */
+  /** 本段当前仍在活跃执行中（含运行中步骤、流式思考/输出、或子代理步骤间思考空档） */
   active: boolean;
+  /** 本段处于活跃态但当前处于步骤间等待/思考空档时的动态提示文案（有运行中工具/流式思考/流式正文时为 null） */
+  waitingHint: string | null;
 }
 
 export interface TurnTimeline {
@@ -115,9 +119,11 @@ export function formatToolStep(ev: TerminalEvent): FormattedStep {
       : "ok";
 
   if (ev.kind === "cage") {
+    const action = ev.label.replace(/^🚫\s*/, "");
     return {
       key: ev.key,
-      action: ev.label.replace(/^🚫\s*/, ""),
+      action,
+      activeAction: action,
       target: cleanTargetPath(ev.detail),
       icon: "alert",
       agent: ev.agent,
@@ -134,6 +140,7 @@ export function formatToolStep(ev: TerminalEvent): FormattedStep {
       return {
         key: ev.key,
         action: "委派成员",
+        activeAction: "正在指派",
         target: displayName,
         icon: "agent",
         agent: ev.handoffFrom || ev.agent,
@@ -147,6 +154,7 @@ export function formatToolStep(ev: TerminalEvent): FormattedStep {
     return {
       key: ev.key,
       action: clean,
+      activeAction: clean,
       target: cleanTargetPath(ev.detail),
       icon: "agent",
       agent: ev.agent,
@@ -159,6 +167,7 @@ export function formatToolStep(ev: TerminalEvent): FormattedStep {
 
   const meta = ev.toolName ? TOOL_LABELS[ev.toolName] : undefined;
   const action = meta?.action || ev.label.replace(/^[⚙▶■📝🚫]\s*/, "");
+  const activeAction = meta?.activeVerb || (action.startsWith("正在") ? action : `正在执行 ${action}`);
   let target = cleanTargetPath(ev.detail);
   if (ev.toolName === "Agent" || ev.toolName === "Task") {
     const rawTarget = ev.handoffTo || target;
@@ -169,6 +178,7 @@ export function formatToolStep(ev: TerminalEvent): FormattedStep {
   return {
     key: ev.key,
     action,
+    activeAction,
     target,
     icon: meta?.icon || "tool",
     agent: ev.agent,
@@ -223,6 +233,61 @@ function eventOwnerAgent(ev: TerminalEvent, leadAgent: string): string {
   return (ev.agent || leadAgent).toLowerCase();
 }
 
+function hasRunningNonHandoffStep(seg: AgentSegment): boolean {
+  return seg.processNodes.some(
+    (n) => n.kind === "tool_group" && n.steps.some((s) => s.status === "running" && s.icon !== "agent"),
+  );
+}
+
+function hasActiveReasoningNode(seg: AgentSegment, isTurnActive: boolean): boolean {
+  return isTurnActive && seg.processNodes.some((n) => n.kind === "reasoning" && !n.block.done);
+}
+
+function hasStreamingSegmentText(seg: AgentSegment, isTurnActive: boolean): boolean {
+  if (!isTurnActive) return false;
+  return (
+    seg.messages.some((m) => !m.done && m.text.trim().length > 0) ||
+    seg.processNodes.some((n) => n.kind === "narration" && n.streaming)
+  );
+}
+
+function isSegmentIntrinsicallyActive(seg: AgentSegment, isTurnActive: boolean): boolean {
+  if (!isTurnActive) return false;
+  const hasRunningStep = seg.processNodes.some(
+    (n) => n.kind === "tool_group" && n.steps.some((s) => s.status === "running"),
+  );
+  const hasRunningHandoff = seg.handoffs.some((h) => h.status === "running");
+  return (
+    hasRunningStep ||
+    hasActiveReasoningNode(seg, isTurnActive) ||
+    hasStreamingSegmentText(seg, isTurnActive) ||
+    hasRunningHandoff
+  );
+}
+
+function inferInterStepHint(seg: AgentSegment): string {
+  for (let i = seg.processNodes.length - 1; i >= 0; i--) {
+    const node = seg.processNodes[i];
+    if (node.kind === "tool_group" && node.steps.length > 0) {
+      const lastStep = node.steps[node.steps.length - 1];
+      if (lastStep.icon === "read") return "已读取文件，正在分析并准备下一步";
+      if (lastStep.icon === "search") return "已完成检索，正在整理并规划下一步";
+      if (lastStep.icon === "write") return "已写入文件，正在继续处理下一步";
+      if (lastStep.icon === "edit") return "已修改文件，正在检查并准备下一步";
+      break;
+    }
+  }
+  return "正在思考并准备下一步";
+}
+
+function hintFromCompletedTool(toolName: string | undefined): string {
+  if (toolName === "Read") return "已读取文件，正在分析并准备下一步";
+  if (toolName === "Glob" || toolName === "Grep") return "已完成检索，正在整理并规划下一步";
+  if (toolName === "Write") return "已写入文件，正在继续处理下一步";
+  if (toolName === "Edit" || toolName === "MultiEdit") return "已修改文件，正在检查并准备下一步";
+  return "正在思考并准备下一步";
+}
+
 type SegmentItem =
   | { kind: "reasoning"; key: string; block: ReasoningBlock; epochMs: number | null }
   | { kind: "text"; key: string; message: ChatMessage; epochMs: number | null }
@@ -238,7 +303,7 @@ function finalizeSegment(
   bucket: RawSegmentBucket,
   turn: number,
   index: number,
-  runActive: boolean,
+  isTurnActive: boolean,
 ): AgentSegment {
   // 对同一轮/同一段里重复表达同一委派的 Agent tool + SUBAGENT_STARTED 事件去重
   const seenHandoffToolIds = new Set<string>();
@@ -274,7 +339,7 @@ function finalizeSegment(
             } else if (status === "done" && existing.status === "running") {
               existing.status = "done";
             } else if (status === "running" && existing.status !== "error") {
-              // 若 Agent tool 仍 running 或 stage 仍 running，保持 running 直到双方收束
+              // 若 Agent tool 仍 running 或 stage 仍 running，保持 running 直到对方接手或双方收束
               existing.status = "running";
             }
           } else {
@@ -345,7 +410,7 @@ function finalizeSegment(
           kind: "narration",
           key: item.key,
           message: item.message,
-          streaming: !item.message.done && runActive,
+          streaming: !item.message.done && isTurnActive,
         });
       } else {
         messages.push(item.message);
@@ -367,14 +432,6 @@ function finalizeSegment(
     }
   }
 
-  const hasRunningStep = processNodes.some(
-    (n) =>
-      (n.kind === "tool_group" && n.steps.some((s) => s.status === "running")) ||
-      (n.kind === "reasoning" && !n.block.done && runActive),
-  );
-  const hasStreamingMsg = messages.some((m) => !m.done && runActive);
-  const hasRunningHandoff = handoffs.some((h) => h.status === "running");
-
   const handoffOnlySteps =
     handoffs.length > 0 &&
     stepCount > 0 &&
@@ -382,7 +439,7 @@ function finalizeSegment(
       (n) => n.kind === "tool_group" && n.steps.every((s) => s.icon === "agent"),
     );
 
-  return {
+  const segment: AgentSegment = {
     key: `t${turn}-s${index}-${bucket.agent}`,
     agent: bucket.agent,
     startedTime: formatShortTime(bucket.startedEpoch),
@@ -391,8 +448,11 @@ function finalizeSegment(
     messages,
     handoffs,
     handoffOnlySteps,
-    active: runActive && (hasRunningStep || hasStreamingMsg || hasRunningHandoff),
+    active: false,
+    waitingHint: null,
   };
+  segment.active = isSegmentIntrinsicallyActive(segment, isTurnActive);
+  return segment;
 }
 
 /**
@@ -409,6 +469,7 @@ export function buildTurnTimelines(input: {
   reasonings: ReasoningBlock[];
   runActive: boolean;
   defaultAgent: string;
+  activeTurn?: number;
   turnModes?: Record<number, Mode>;
   turnEscalations?: Record<number, TurnEscalation>;
 }): TurnTimeline[] {
@@ -420,6 +481,7 @@ export function buildTurnTimelines(input: {
     reasonings,
     runActive,
     defaultAgent,
+    activeTurn,
     turnModes,
     turnEscalations,
   } = input;
@@ -437,16 +499,19 @@ export function buildTurnTimelines(input: {
   const maxMsgTurn = messages.reduce((m, x) => Math.max(m, x.turn || 0), 0);
   const maxActTurn = activity.reduce((m, x) => Math.max(m, x.turn || 0), 0);
   const maxTurn = Math.max(maxUserTurn, maxMsgTurn, maxActTurn);
+  const targetActiveTurn = activeTurn && activeTurn > 0 ? activeTurn : maxTurn;
 
   const turns: TurnTimeline[] = [];
 
   for (let turn = 1; turn <= maxTurn; turn++) {
+    const isTurnActive = runActive && turn === targetActiveTurn;
     const user = userEntries.find((e, i) => (e.turn ?? i + 1) === turn);
     const turnActivity = activity.filter((a) => a.turn === turn);
     const turnMode = turnModes?.[turn];
     const escalation = turnEscalations?.[turn];
-    const leadAgent =
-      turnMode === "team" ? "mike" : turnMode === "engineer" || turnMode === "slides" ? "alex" : defaultAgent;
+    const leadAgent = (
+      turnMode === "team" ? "mike" : turnMode === "engineer" || turnMode === "slides" ? "alex" : defaultAgent
+    ).toLowerCase();
 
     // 兼容：若外部仅传入 messages 未走 activity，则按消息合成
     const effectiveItems: ActivityItem[] =
@@ -545,7 +610,90 @@ export function buildTurnTimelines(input: {
       }
     }
 
-    const segments = buckets.map((bucket, idx) => finalizeSegment(bucket, turn, idx, runActive));
+    const segments = buckets.map((bucket, idx) => finalizeSegment(bucket, turn, idx, isTurnActive));
+
+    // 后处理 1：任务指派一旦被目标成员接手（后续已出现该成员的发言/操作段），
+    // 指派徽章立即由“指派中”转圈收束为“OK”，不再让委派发起段一直转圈。
+    for (let i = 0; i < segments.length; i++) {
+      const seg = segments[i];
+      if (seg.handoffs.length === 0) continue;
+      let changed = false;
+      for (const h of seg.handoffs) {
+        if (h.status !== "running") continue;
+        const acceptedByLaterSegment = segments
+          .slice(i + 1)
+          .some((later) => later.agent === h.toAgent);
+        if (acceptedByLaterSegment || !isTurnActive) {
+          h.status = "done";
+          changed = true;
+        }
+      }
+      if (changed) {
+        for (const node of seg.processNodes) {
+          if (node.kind !== "tool_group") continue;
+          for (const step of node.steps) {
+            if (step.icon === "agent" && step.status === "running") {
+              const matched = seg.handoffs.find(
+                (h) =>
+                  h.status === "done" &&
+                  (getAgentDisplayName(h.toAgent) === step.target ||
+                    h.toAgent === step.target.toLowerCase()),
+              );
+              if (matched) {
+                step.status = "ok";
+              }
+            }
+          }
+        }
+        seg.active = isSegmentIntrinsicallyActive(seg, isTurnActive);
+      }
+    }
+
+    // 后处理 2：在活跃轮次的步骤间空档（例如子代理刚读完文件，正在思考或准备下一次大文件写入），
+    // 保持真正执行中的成员段为 active，并附上步骤间动态提示，避免界面像“卡死”一样毫无反馈。
+    if (isTurnActive && segments.length > 0) {
+      const anyActive = segments.some((s) => s.active);
+      if (!anyActive) {
+        const turnHandoffs = terminalEvents.filter((e) => e.turn === turn && isHandoffEvent(e));
+        const runningSubagentEv = [...turnHandoffs].reverse().find((e) => e.status === "running");
+        const runningSubagent = runningSubagentEv ? extractHandoffTarget(runningSubagentEv) : null;
+
+        let activeCandidate: AgentSegment | undefined;
+        if (runningSubagent) {
+          activeCandidate = [...segments].reverse().find((s) => s.agent === runningSubagent);
+        }
+        if (!activeCandidate) {
+          const lastSeg = segments[segments.length - 1];
+          // 若末段是子代理且该子代理的所有委派均已收束，说明子代理已交回给主控（Mike 即将发言），不再让子代理继续转圈
+          const lastIsFinishedSubagent =
+            lastSeg.agent !== leadAgent &&
+            turnHandoffs.some((e) => extractHandoffTarget(e) === lastSeg.agent) &&
+            !turnHandoffs.some(
+              (e) => extractHandoffTarget(e) === lastSeg.agent && e.status === "running",
+            );
+          if (!lastIsFinishedSubagent) {
+            activeCandidate = lastSeg;
+          }
+        }
+        if (activeCandidate) {
+          activeCandidate.active = true;
+        }
+      }
+
+      for (const seg of segments) {
+        if (
+          seg.active &&
+          !hasRunningNonHandoffStep(seg) &&
+          !hasActiveReasoningNode(seg, isTurnActive) &&
+          !hasStreamingSegmentText(seg, isTurnActive) &&
+          !seg.handoffs.some((h) => h.status === "running")
+        ) {
+          seg.waitingHint = inferInterStepHint(seg);
+        } else {
+          seg.waitingHint = null;
+        }
+      }
+    }
 
     // 若段数为 1，复用该段的时间线与最终消息，保持与单人模式 100% 一致；
     // 若为多段协作，汇总全轮统计供顶层进度条与兼容测试使用。
@@ -579,18 +727,29 @@ export function buildTurnTimelines(input: {
   return turns;
 }
 
-/** 根据当前实时状态生成精确的底部动态提示（团队协作时准确展示当前正在工作的成员） */
+/** 根据当前实时状态生成精确的顶部/底部动态提示（团队协作时准确展示当前正在工作的成员，杜绝“Alex 正在指派 Alex”） */
 export function describeLiveStatus(input: {
   agentLabel: string;
+  leadAgent?: string;
   turnCount: number;
   terminalEvents: TerminalEvent[];
   messages: ChatMessage[];
   reasoningActive: boolean;
+  segments?: AgentSegment[];
 }): string {
-  const { agentLabel, turnCount, terminalEvents, messages, reasoningActive } = input;
-  const runningTool = [...terminalEvents]
+  const { agentLabel, leadAgent, turnCount, terminalEvents, messages, reasoningActive, segments } = input;
+  const turnEvents = terminalEvents.filter((e) => e.turn === turnCount);
+
+  // 1. 优先展示正在执行的具体工具（排除 Agent/Task 委派外层工具，避免覆盖子成员真实动作）
+  const runningTool = [...turnEvents]
     .reverse()
-    .find((e) => e.turn === turnCount && e.kind === "tool" && e.status === "running");
+    .find(
+      (e) =>
+        e.kind === "tool" &&
+        e.status === "running" &&
+        e.toolName !== "Agent" &&
+        e.toolName !== "Task",
+    );
 
   if (runningTool) {
     const actor =
@@ -599,26 +758,16 @@ export function describeLiveStatus(input: {
         : agentLabel;
     const meta = runningTool.toolName ? TOOL_LABELS[runningTool.toolName] : undefined;
     const verb = meta?.activeVerb || "正在执行";
-    let target = cleanTargetPath(runningTool.detail);
-    if (runningTool.toolName === "Agent" || runningTool.toolName === "Task") {
-      const targetName = getAgentDisplayName(runningTool.handoffTo || target);
-      if (targetName) target = targetName;
-    }
+    const target = cleanTargetPath(runningTool.detail);
     return target ? `${actor} ${verb} ${target}` : `${actor} ${verb}…`;
   }
 
-  const runningStage = [...terminalEvents]
-    .reverse()
-    .find((e) => e.turn === turnCount && e.kind === "stage" && e.status === "running" && e.handoffTo);
-  if (runningStage?.handoffTo) {
-    const subLabel = getAgentDisplayName(runningStage.handoffTo) || runningStage.handoffTo;
-    return `${subLabel} 正在执行任务…`;
-  }
-
+  // 2. 流式思考中
   if (reasoningActive) {
     return `${agentLabel} 正在思考`;
   }
 
+  // 3. 流式文本输出中
   const streamingMsg = [...messages]
     .reverse()
     .find((m) => m.turn === turnCount && !m.done && m.text.trim().length > 0);
@@ -628,6 +777,63 @@ export function describeLiveStatus(input: {
         ? getAgentDisplayName(streamingMsg.agent)!
         : agentLabel;
     return `${actor} 正在输出`;
+  }
+
+  // 4. 活跃段处于步骤间思考/等待空档（例如刚读完文件，准备写下一个文件）
+  if (segments && segments.length > 0) {
+    const activeSeg = [...segments].reverse().find((s) => s.active);
+    if (activeSeg?.waitingHint) {
+      const actor = getAgentDisplayName(activeSeg.agent) || agentLabel;
+      return `${actor} ${activeSeg.waitingHint}`;
+    }
+  }
+
+  // 5. 委派工具 / 子代理阶段进行中：
+  //    - 若目标子成员已经产生实际动作/发言，说明已接手执行，展示该子成员的上下文状态（绝不展示“X 正在指派 X”）
+  //    - 若目标子成员尚未开始，由发起方（Mike）展示“Mike 正在指派 Alex”
+  const runningHandoff = [...turnEvents]
+    .reverse()
+    .find((e) => isHandoffEvent(e) && e.status === "running");
+
+  if (runningHandoff) {
+    const targetId = extractHandoffTarget(runningHandoff);
+    const targetName = targetId
+      ? getAgentDisplayName(targetId) || targetId
+      : cleanTargetPath(runningHandoff.detail);
+
+    const targetHasStarted = Boolean(
+      targetId &&
+        (segments?.some((s) => s.agent === targetId) ||
+          turnEvents.some((e) => !isHandoffEvent(e) && e.agent?.toLowerCase() === targetId) ||
+          messages.some(
+            (m) => m.turn === turnCount && m.agent.toLowerCase() === targetId && m.text.trim().length > 0,
+          )),
+    );
+
+    if (targetHasStarted && targetId) {
+      const lastTargetTool = [...turnEvents]
+        .reverse()
+        .find((e) => e.kind === "tool" && !isHandoffEvent(e) && e.agent?.toLowerCase() === targetId);
+      const hint = lastTargetTool ? hintFromCompletedTool(lastTargetTool.toolName) : "正在执行任务…";
+      return `${targetName} ${hint}`;
+    }
+
+    if (runningHandoff.kind === "stage" && targetName) {
+      return `${targetName} 正在执行任务…`;
+    }
+
+    const fromCandidates = [runningHandoff.handoffFrom, runningHandoff.agent, leadAgent];
+    const fromId = fromCandidates.find(
+      (id): id is string => Boolean(id && id.trim() && id.toLowerCase() !== targetId),
+    );
+    const fromName = fromId ? getAgentDisplayName(fromId) || fromId : null;
+
+    if (fromName && targetName && fromName !== targetName) {
+      return `${fromName} 正在指派 ${targetName}`;
+    }
+    if (targetName) {
+      return `${targetName} 正在执行任务…`;
+    }
   }
 
   return `${agentLabel} 正在处理`;

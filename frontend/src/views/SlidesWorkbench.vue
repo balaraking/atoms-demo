@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 
+import { readProjectFile } from "../api";
 import { readByok } from "../byok";
 import ApiConfigModal from "../components/ApiConfigModal.vue";
 import ChatPanel from "../components/ChatPanel.vue";
@@ -14,8 +15,9 @@ import {
   resolvePreviewPlaceholder,
   shouldShowPreviewFrame,
 } from "../previewState";
-import { exportProjectSlidesToPptx } from "../slides/exportPptx";
+import { exportProjectSlidesToPptx, type PptxExportMode } from "../slides/exportPptx";
 import { wantedPage, type SlidesState } from "../slides/messages";
+import { parseSpeechMarkdown } from "../slides/pptxLayout";
 import { useAguiStore } from "../stores/agui";
 import { useByokStore } from "../stores/byok";
 import type { ChatUpdatePayload } from "../types";
@@ -50,6 +52,9 @@ const userNavigated = ref(false);
 const probeOk = ref(false);
 const probing = ref(false);
 const exportingPptx = ref(false);
+const exportMode = ref<PptxExportMode>("hybrid");
+const exportMenuOpen = ref(false);
+const exportMenuRef = ref<HTMLElement | null>(null);
 const exportError = ref("");
 let exportErrorTimer: ReturnType<typeof setTimeout> | null = null;
 let probeController: AbortController | null = null;
@@ -120,6 +125,9 @@ const currentNote = computed({
 
 const hasSlides = computed(() => slideState.value.total > 0);
 const hasIndex = computed(() => hasIndexHtml(detail.value?.files));
+const hasSpeechMd = computed(() =>
+  (detail.value?.files ?? []).some((p) => p.replace(/^\.?\//, "").toLowerCase() === "speech.md"),
+);
 const indexExists = computed(() =>
   shouldShowPreviewFrame({ hasIndex: hasIndex.value, probeOk: probeOk.value }),
 );
@@ -136,8 +144,11 @@ const pageCountText = computed(() => {
   return agui.runActive ? "" : "1 / 1";
 });
 
-async function onExportPptx() {
+async function onExportPptx(modeOverride?: PptxExportMode) {
   if (!indexExists.value || agui.runActive || exportingPptx.value) return;
+  const targetMode = modeOverride ?? exportMode.value;
+  exportMode.value = targetMode;
+  exportMenuOpen.value = false;
   exportingPptx.value = true;
   exportError.value = "";
   if (exportErrorTimer) {
@@ -150,6 +161,7 @@ async function onExportPptx() {
       detail.value?.project.name,
       detail.value?.files ?? [],
       notesByPage.value,
+      targetMode,
     );
   } catch (err) {
     exportError.value = err instanceof Error ? err.message : "导出失败";
@@ -159,6 +171,14 @@ async function onExportPptx() {
     }, 5000);
   } finally {
     exportingPptx.value = false;
+  }
+}
+
+function onDocClick(e: MouseEvent) {
+  if (!exportMenuOpen.value) return;
+  const root = exportMenuRef.value;
+  if (root && e.target instanceof Node && !root.contains(e.target)) {
+    exportMenuOpen.value = false;
   }
 }
 
@@ -244,6 +264,37 @@ watch(
   { immediate: true },
 );
 
+async function syncSpeechNotesFromWorkspace(pid: string) {
+  if (!hasSpeechMd.value) return;
+  try {
+    const res = await readProjectFile(pid, "speech.md");
+    if (pid !== props.pid) return;
+    const parsed = parseSpeechMarkdown(res.content);
+    const entries = Object.entries(parsed);
+    if (entries.length === 0) return;
+    const merged = { ...notesByPage.value };
+    let changed = false;
+    for (const [k, text] of entries) {
+      const page = Number(k);
+      if (Number.isInteger(page) && page > 0 && !merged[page]?.trim() && text.trim()) {
+        merged[page] = text;
+        changed = true;
+      }
+    }
+    if (changed) notesByPage.value = merged;
+  } catch {
+    /* Optional speech.md unreadable: keep local notes */
+  }
+}
+
+watch(
+  [() => props.pid, hasSpeechMd, reloadTick],
+  ([pid, present]) => {
+    if (present) void syncSpeechNotesFromWorkspace(pid);
+  },
+  { immediate: true },
+);
+
 function onFrameState(state: SlidesState) {
   slideState.value = state;
   const wanted = wantedPage(userNavigated.value, current.value, state.total);
@@ -274,10 +325,16 @@ function onKey(e: KeyboardEvent) {
   if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)) {
     return;
   }
-  if (e.key === "Escape" && presenting.value) {
-    e.preventDefault();
-    closePresenter();
-    return;
+  if (e.key === "Escape") {
+    if (exportMenuOpen.value) {
+      exportMenuOpen.value = false;
+      return;
+    }
+    if (presenting.value) {
+      e.preventDefault();
+      closePresenter();
+      return;
+    }
   }
   if (e.key === "ArrowRight" || e.key === "PageDown" || (presenting.value && e.key === " ")) {
     e.preventDefault();
@@ -358,6 +415,7 @@ function thumbLoaded(page: number): boolean {
 onMounted(() => {
   window.addEventListener("keydown", onKey);
   window.addEventListener("resize", measurePresenter);
+  document.addEventListener("click", onDocClick);
   if (!mainWidth.value) mainWidth.value = FALLBACK_WIDTH;
   measurePresenter();
 });
@@ -366,6 +424,7 @@ onBeforeUnmount(() => {
   if (exportErrorTimer) clearTimeout(exportErrorTimer);
   window.removeEventListener("keydown", onKey);
   window.removeEventListener("resize", measurePresenter);
+  document.removeEventListener("click", onDocClick);
   resizeObserver?.disconnect();
   thumbObserver?.disconnect();
 });
@@ -446,17 +505,84 @@ onBeforeUnmount(() => {
           }}
         </button>
 
-        <button
-          type="button"
-          :disabled="!indexExists || agui.runActive || exportingPptx"
-          class="h-8 px-3.5 rounded-xl text-[12px] font-medium bg-[#6393F8] hover:bg-[#4F83F5] disabled:opacity-45 disabled:cursor-not-allowed text-white inline-flex items-center justify-center gap-1.5 transition whitespace-nowrap cursor-pointer"
-          @click="onExportPptx"
-        >
-          <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <path stroke-linecap="round" stroke-linejoin="round" d="M12 4v11m0 0l-4-4m4 4l4-4M4 17v2a1 1 0 001 1h14a1 1 0 001-1v-2" />
-          </svg>
-          <span>{{ exportingPptx ? "导出中…" : "导出 PPTX" }}</span>
-        </button>
+        <div ref="exportMenuRef" class="relative inline-flex items-stretch">
+          <button
+            type="button"
+            :disabled="!indexExists || agui.runActive || exportingPptx"
+            :title="exportMode === 'hybrid' ? '高保真可编辑：除文字外 100% 高清还原，文字可改' : '纯画面原样导出：整页 100% 原封不动'"
+            class="h-8 pl-3.5 pr-2.5 rounded-l-xl text-[12px] font-medium bg-[#6393F8] hover:bg-[#4F83F5] disabled:opacity-45 disabled:cursor-not-allowed text-white inline-flex items-center justify-center gap-1.5 transition whitespace-nowrap cursor-pointer"
+            @click="onExportPptx()"
+          >
+            <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M12 4v11m0 0l-4-4m4 4l4-4M4 17v2a1 1 0 001 1h14a1 1 0 001-1v-2" />
+            </svg>
+            <span>{{ exportingPptx ? "导出中…" : "导出 PPTX" }}</span>
+          </button>
+          <button
+            type="button"
+            :disabled="!indexExists || agui.runActive || exportingPptx"
+            aria-label="选择 PPTX 导出模式"
+            :aria-expanded="exportMenuOpen ? 'true' : 'false'"
+            class="h-8 px-2 rounded-r-xl border-l border-white/25 bg-[#6393F8] hover:bg-[#4F83F5] disabled:opacity-45 disabled:cursor-not-allowed text-white inline-flex items-center justify-center transition cursor-pointer"
+            @click="exportMenuOpen = !exportMenuOpen"
+          >
+            <svg class="w-3.5 h-3.5 transition-transform" :class="exportMenuOpen ? 'rotate-180' : ''" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+              <path fill-rule="evenodd" d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z" clip-rule="evenodd" />
+            </svg>
+          </button>
+
+          <div
+            v-if="exportMenuOpen"
+            role="menu"
+            aria-label="PPTX 导出模式"
+            class="absolute right-0 top-[calc(100%+6px)] z-50 w-[264px] rounded-xl bg-white border border-[#E6E6EA] shadow-lg py-1.5 text-left"
+          >
+            <button
+              type="button"
+              role="menuitemradio"
+              :aria-checked="exportMode === 'hybrid' ? 'true' : 'false'"
+              class="w-full px-3 py-2 text-left hover:bg-[#F5F7FF] transition flex items-start gap-2.5 cursor-pointer"
+              @click="onExportPptx('hybrid')"
+            >
+              <span
+                class="mt-0.5 w-4 h-4 rounded-full border flex items-center justify-center shrink-0"
+                :class="exportMode === 'hybrid' ? 'border-[#2563EB] bg-[#2563EB] text-white' : 'border-[#D4D4D8]'"
+              >
+                <svg v-if="exportMode === 'hybrid'" class="w-2.5 h-2.5" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M2.5 6.2L4.8 8.5L9.5 3.5" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+              </span>
+              <span class="min-w-0">
+                <span class="block text-[12px] font-semibold text-[#171717]">高保真可编辑（推荐）</span>
+                <span class="block text-[11px] text-[#71717A] leading-snug mt-0.5">
+                  除文字外 100% 高清还原底图，标题和正文可在 PPT/WPS 中直接修改
+                </span>
+              </span>
+            </button>
+            <button
+              type="button"
+              role="menuitemradio"
+              :aria-checked="exportMode === 'image' ? 'true' : 'false'"
+              class="w-full px-3 py-2 text-left hover:bg-[#F5F7FF] transition flex items-start gap-2.5 cursor-pointer"
+              @click="onExportPptx('image')"
+            >
+              <span
+                class="mt-0.5 w-4 h-4 rounded-full border flex items-center justify-center shrink-0"
+                :class="exportMode === 'image' ? 'border-[#2563EB] bg-[#2563EB] text-white' : 'border-[#D4D4D8]'"
+              >
+                <svg v-if="exportMode === 'image'" class="w-2.5 h-2.5" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M2.5 6.2L4.8 8.5L9.5 3.5" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+              </span>
+              <span class="min-w-0">
+                <span class="block text-[12px] font-semibold text-[#171717]">纯画面原样导出</span>
+                <span class="block text-[11px] text-[#71717A] leading-snug mt-0.5">
+                  连特殊渐变字体与排版 100% 原封不动，适合直接演讲（不可改字）
+                </span>
+              </span>
+            </button>
+          </div>
+        </div>
       </div>
     </header>
 

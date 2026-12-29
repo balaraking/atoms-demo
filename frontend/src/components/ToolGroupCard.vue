@@ -11,11 +11,11 @@ const expanded = ref(false);
 
 const hasMultiple = computed(() => props.steps.length > 1);
 
-/** 折叠态优先展示正在执行或报错的那一步，否则展示组内第一步 */
+/** 折叠态优先展示最新一条正在执行或报错的步骤，否则展示组内第一步 */
 const primaryStep = computed<FormattedStep>(() => {
-  const running = props.steps.find((s) => s.status === "running");
+  const running = [...props.steps].reverse().find((s) => s.status === "running");
   if (running) return running;
-  const errored = props.steps.find((s) => s.isError);
+  const errored = [...props.steps].reverse().find((s) => s.isError);
   if (errored) return errored;
   return props.steps[0];
 });
@@ -24,31 +24,50 @@ const visibleSteps = computed<FormattedStep[]>(() =>
   expanded.value ? props.steps : [primaryStep.value],
 );
 
+const hasRunning = computed(() => visibleSteps.value.some((s) => s.status === "running"));
+
 const extraCount = computed(() => Math.max(0, props.steps.length - 1));
 </script>
 
 <template>
   <div
-    class="rounded-xl border overflow-hidden transition-colors"
+    class="relative rounded-xl border overflow-hidden transition-colors"
     :class="
       visibleSteps.some((s) => s.isError)
         ? 'bg-[#FEF2F2]/90 border-[#FECACA]'
-        : 'bg-[#F3F3F5]/90 border-[#E6E6EA]'
+        : hasRunning
+          ? 'bg-[#EFF6FF]/75 border-[#BFDBFE] shadow-[0_1px_6px_rgba(37,99,235,0.08)]'
+          : 'bg-[#F3F3F5]/90 border-[#E6E6EA]'
     "
   >
+    <!-- Running top indeterminate progress line -->
+    <div
+      v-if="hasRunning"
+      class="absolute inset-x-0 top-0 h-[2px] bg-[#DBEAFE] overflow-hidden pointer-events-none"
+      aria-hidden="true"
+    >
+      <div class="h-full bg-[#3B82F6] rounded-full atoms-indeterminate"></div>
+    </div>
+
     <div class="divide-y divide-[#E6E6EA]/75">
       <div
         v-for="(step, idx) in visibleSteps"
         :key="step.key"
         class="px-3 py-2 text-[12px] flex flex-col gap-1"
-        :class="step.isError ? 'bg-[#FEF2F2] text-[#B91C1C]' : 'text-[#3F3F46]'"
+        :class="
+          step.isError
+            ? 'bg-[#FEF2F2] text-[#B91C1C]'
+            : step.status === 'running'
+              ? 'text-[#1E3A8A]'
+              : 'text-[#3F3F46]'
+        "
       >
         <div class="flex items-center justify-between gap-2 min-w-0">
           <div class="flex items-center gap-2 min-w-0">
             <!-- Running spinner or icon -->
             <span
               v-if="step.status === 'running'"
-              class="w-3.5 h-3.5 rounded-full border-[1.75px] border-[#3B82F6]/30 border-t-[#2563EB] animate-spin shrink-0"
+              class="w-3.5 h-3.5 rounded-full border-[1.75px] border-[#93C5FD] border-t-[#2563EB] animate-spin shrink-0"
               aria-hidden="true"
             ></span>
 
@@ -137,11 +156,22 @@ const extraCount = computed(() => Math.max(0, props.steps.length - 1));
               <polyline points="14 2 14 8 20 8" />
             </svg>
 
-            <span class="font-medium shrink-0">{{ step.action }}</span>
+            <span
+              class="font-medium shrink-0"
+              :class="step.status === 'running' ? 'text-[#1D4ED8]' : ''"
+            >
+              {{ step.status === "running" ? step.activeAction : step.action }}
+            </span>
             <span
               v-if="step.target"
               class="font-mono text-[11.5px] truncate"
-              :class="step.isError ? 'text-[#B91C1C]/85' : 'text-[#71717A]'"
+              :class="
+                step.isError
+                  ? 'text-[#B91C1C]/85'
+                  : step.status === 'running'
+                    ? 'text-[#2563EB]/85'
+                    : 'text-[#71717A]'
+              "
               :title="step.target"
             >
               {{ step.target }}
@@ -149,6 +179,16 @@ const extraCount = computed(() => Math.max(0, props.steps.length - 1));
           </div>
 
           <div class="flex items-center gap-2 shrink-0">
+            <span
+              v-if="step.status === 'running'"
+              class="atoms-pulse-dots inline-flex items-center gap-0.5 px-1"
+              aria-label="执行中"
+            >
+              <span></span>
+              <span></span>
+              <span></span>
+            </span>
+
             <span
               v-if="step.isError"
               class="text-[11px] font-medium px-1.5 py-0.5 rounded bg-[#FEE2E2] text-[#B91C1C]"

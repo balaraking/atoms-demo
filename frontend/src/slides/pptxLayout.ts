@@ -48,6 +48,55 @@ export function pxToPt(px: number): number {
   return Math.max(6, Math.round(px * 0.75 * 2) / 2);
 }
 
+/** Convert CSS border/stroke thickness in px to PowerPoint points without font-size 6pt floor. */
+export function borderPxToPt(px: number): number {
+  if (!Number.isFinite(px) || px <= 0) return 0.75;
+  return Math.max(0.5, Math.round(px * 0.75 * 4) / 4);
+}
+
+/** Compute editable PPTX text-box bounds with horizontal cushion so WPS/PowerPoint font metrics never wrap single-line labels. */
+export function computeEditableTextBox(opts: {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  padL: number;
+  padR: number;
+  padT: number;
+  padB: number;
+  align: "left" | "center" | "right" | "justify";
+  isSingleLine: boolean;
+}): { x: number; y: number; w: number; h: number } {
+  const baseX = opts.x + opts.padL;
+  const baseY = opts.y + opts.padT;
+  const baseW = Math.max(8, opts.w - opts.padL - opts.padR);
+  const baseH = Math.max(8, opts.h - opts.padT - opts.padB);
+
+  const extraW = opts.isSingleLine
+    ? Math.min(48, Math.max(10, Math.round(baseW * 0.12)))
+    : Math.min(16, Math.max(4, Math.round(baseW * 0.03)));
+
+  let x = baseX;
+  let w = baseW;
+  if (opts.align === "center") {
+    const half = extraW / 2;
+    x = Math.max(0, baseX - half);
+    w = Math.min(SLIDE_DESIGN_WIDTH - x, baseW + extraW);
+  } else if (opts.align === "right") {
+    x = Math.max(0, baseX - extraW);
+    w = Math.min(SLIDE_DESIGN_WIDTH - x, baseW + (baseX - x));
+  } else {
+    w = Math.min(SLIDE_DESIGN_WIDTH - baseX, baseW + extraW);
+  }
+
+  // Slight vertical cushion so taller CJK glyphs (SimSun/YaHei) are never clipped at the bottom edge
+  const extraH = opts.isSingleLine ? Math.max(4, Math.round(baseH * 0.12)) : 4;
+  const y = Math.max(0, baseY - Math.floor(extraH / 2));
+  const h = Math.min(SLIDE_DESIGN_HEIGHT - y, baseH + extraH);
+
+  return { x, y, w: Math.max(8, w), h: Math.max(8, h) };
+}
+
 export function alphaToTransparency(alpha: number): number {
   const clamped = Math.min(1, Math.max(0, alpha));
   return Math.round((1 - clamped) * 100);
@@ -457,10 +506,13 @@ export function isBackgroundClipText(style: {
 }
 
 /** Pick a readable solid PPTX color approximating a CSS gradient used for background-clip: text. */
-export function pickGradientTextColor(bgImage: string | null | undefined): ParsedColor | null {
+export function pickGradientTextColor(
+  bgImage: string | null | undefined,
+  colorResolver: (raw: string) => ParsedColor | null = parseCssColor,
+): ParsedColor | null {
   if (!bgImage || bgImage === "none") return null;
   for (const layer of splitCssTopLevel(bgImage)) {
-    const grad = parseLinearGradient(layer) ?? parseRadialGradient(layer);
+    const grad = parseLinearGradient(layer, colorResolver) ?? parseRadialGradient(layer, colorResolver);
     if (!grad) continue;
     const visible = grad.stops.filter((s) => s.alpha > 0.1);
     if (visible.length === 0) continue;
@@ -477,6 +529,29 @@ export function pickGradientTextColor(bgImage: string | null | undefined): Parse
     };
   }
   return null;
+}
+
+/** Strip external http(s) @import and url(...) references from CSS before SVG foreignObject rasterization. */
+export function stripExternalCssUrls(css: string): string {
+  return css
+    .replace(
+      /@import\s+(?:url\(\s*(?:"(?:https?:|\/\/)[^"]*"|'(?:https?:|\/\/)[^']*'|(?:https?:|\/\/)[^)]*)\s*\)|"(?:https?:|\/\/)[^"]*"|'(?:https?:|\/\/)[^']*')[^;]*;/gi,
+      "",
+    )
+    .replace(/url\(\s*(?:"(?:https?:|\/\/)[^"]*"|'(?:https?:|\/\/)[^']*'|(?:https?:|\/\/)[^)]*)\s*\)/gi, "none");
+}
+
+/** Wrap serialized XHTML document markup into a self-contained SVG foreignObject data URL for 2D canvas capture. */
+export function buildForeignObjectSvgDataUrl(
+  serializedXhtml: string,
+  width = SLIDE_DESIGN_WIDTH,
+  height = SLIDE_DESIGN_HEIGHT,
+): string {
+  const svg =
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">` +
+    `<foreignObject width="${width}" height="${height}" x="0" y="0">${serializedXhtml}</foreignObject>` +
+    `</svg>`;
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
 }
 
 /** Extract safe relative stylesheet paths from HTML <link rel="stylesheet" href="...">. */
@@ -622,3 +697,41 @@ export function shouldEncodeBackgroundAsJpeg(opts: {
   if (lin && lin.stops.every((s) => s.alpha >= 0.99)) return true;
   return false;
 }
+
+/**
+ * Parse Codex PPT speaker notes (`speech.md`) with headings like
+ * `## Slide 1: Cover`, `## Slide 2`, or `## 第 3 页：路线总览` into a 1-based page map.
+ */
+export function parseSpeechMarkdown(markdown: string): Record<number, string> {
+  const result: Record<number, string> = {};
+  if (!markdown || !markdown.trim()) return result;
+
+  const lines = markdown.replace(/\r\n?/g, "\n").split("\n");
+  let currentPage: number | null = null;
+  let buffer: string[] = [];
+
+  const flush = () => {
+    if (currentPage === null) return;
+    const text = buffer.join("\n").trim();
+    if (text) {
+      result[currentPage] = result[currentPage] ? `${result[currentPage]}\n\n${text}` : text;
+    }
+    buffer = [];
+  };
+
+  for (const line of lines) {
+    const headingMatch = line.match(/^\s*#{1,4}\s*(?:slide\s*(\d+)|第\s*(\d+)\s*页)(?:\s*[:：\-—|].*)?$/i);
+    if (headingMatch) {
+      flush();
+      const pageNum = Number(headingMatch[1] || headingMatch[2]);
+      currentPage = Number.isInteger(pageNum) && pageNum > 0 ? pageNum : null;
+      continue;
+    }
+    if (currentPage !== null) {
+      buffer.push(line);
+    }
+  }
+  flush();
+  return result;
+}
+

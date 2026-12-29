@@ -164,6 +164,7 @@ const turns = computed<TurnTimeline[]>(() =>
     reasonings: agui.reasonings,
     runActive: props.runActive,
     defaultAgent: defaultAgent.value,
+    activeTurn: agui.turnCount,
     turnModes: agui.turnModes,
     turnEscalations: agui.turnEscalations,
   }),
@@ -173,27 +174,38 @@ const activeTurn = computed(() => turns.value.find((t) => t.turn === agui.turnCo
 
 const activeTurnSteps = computed(() => activeTurn.value?.stepCount ?? 0);
 
+const activeTurnLeadAgent = computed(() => {
+  const m = activeTurn.value?.mode;
+  if (m === "team") return "mike";
+  if (m === "engineer" || m === "slides") return "alex";
+  return defaultAgent.value;
+});
+
 const activeAgentLabel = computed(() => {
+  const segs = activeTurn.value?.segments ?? [];
+  const activeSeg = [...segs].reverse().find((s) => s.active);
   const agent =
-    activeTurn.value?.segments.at(-1)?.agent || activeTurn.value?.agent || defaultAgent.value;
+    activeSeg?.agent || segs.at(-1)?.agent || activeTurn.value?.agent || activeTurnLeadAgent.value;
   return getAgentProfile(agent).name;
 });
 
 const liveStatusText = computed(() =>
   describeLiveStatus({
     agentLabel: activeAgentLabel.value,
+    leadAgent: activeTurnLeadAgent.value,
     turnCount: agui.turnCount,
     terminalEvents: agui.terminalEvents,
     messages: props.messages,
     reasoningActive: props.reasoningActive,
+    segments: activeTurn.value?.segments,
   }),
 );
 
 function isSegmentStepsExpanded(seg: AgentSegment): boolean {
   const explicit = segmentCollapsed.value[seg.key];
   if (explicit !== undefined) return !explicit;
-  // 纯任务指派步骤已由下方 OK | 角色 徽章直观展示，默认收起让团队对话更清爽
-  if (seg.handoffOnlySteps && !seg.active) return false;
+  // 纯任务指派步骤已由下方 指派中 / OK | 角色 徽章直观展示，默认收起避免重复转圈
+  if (seg.handoffOnlySteps) return false;
   return true;
 }
 
@@ -288,7 +300,7 @@ watch(
         </div>
         <div class="flex items-center gap-2.5 shrink-0">
           <div class="w-10 h-2 rounded-full bg-[#E4E4E7] overflow-hidden">
-            <div class="h-full w-2/3 rounded-full bg-[#3B82F6] animate-pulse"></div>
+            <div class="h-full rounded-full bg-[#3B82F6] atoms-indeterminate"></div>
           </div>
           <span v-if="activeTurnSteps > 0" class="text-[12px] text-[#52525B] tabular-nums">
             {{ activeTurnSteps }} 步
@@ -428,7 +440,13 @@ watch(
                       <circle cx="12" cy="12" r="9" />
                       <path stroke-linecap="round" stroke-linejoin="round" d="M8.5 12.5l2.2 2.2 4.8-5" />
                     </svg>
-                    <span class="tabular-nums">已处理 {{ seg.stepCount }} 步</span>
+                    <span
+                      v-if="isSegmentActive(turn.turn, seg)"
+                      class="tabular-nums text-[#2563EB]"
+                    >
+                      处理中 · {{ seg.stepCount }} 步
+                    </span>
+                    <span v-else class="tabular-nums">已处理 {{ seg.stepCount }} 步</span>
                     <svg
                       class="w-3.5 h-3.5 text-[#8E8E93] transition-transform"
                       :class="isSegmentStepsExpanded(seg) ? 'rotate-180' : ''"
@@ -492,6 +510,41 @@ watch(
                         <ToolGroupCard :steps="node.steps" />
                       </template>
                     </div>
+
+                    <!-- Live Inter-Step Waiting / Thinking Node inside active timeline rail -->
+                    <div
+                      v-if="isSegmentActive(turn.turn, seg) && seg.waitingHint && seg.messages.length === 0"
+                      role="status"
+                      aria-live="polite"
+                      data-testid="segment-live-waiting"
+                      class="relative"
+                    >
+                      <span
+                        class="absolute -left-[20.5px] top-[11px] flex h-2 w-2 items-center justify-center"
+                        aria-hidden="true"
+                      >
+                        <span
+                          class="absolute inline-flex h-full w-full rounded-full bg-[#60A5FA] opacity-75 animate-ping"
+                        ></span>
+                        <span
+                          class="relative inline-flex h-2 w-2 rounded-full bg-[#2563EB] ring-2 ring-[#F7F7F8]"
+                        ></span>
+                      </span>
+                      <div
+                        class="inline-flex max-w-full items-center gap-2 rounded-xl bg-[#EFF6FF]/80 border border-[#DBEAFE] px-3 py-1.5 text-[12px] text-[#1D4ED8]"
+                      >
+                        <span
+                          class="w-3 h-3 rounded-full border-[1.75px] border-[#93C5FD] border-t-[#2563EB] animate-spin shrink-0"
+                          aria-hidden="true"
+                        ></span>
+                        <span class="font-medium truncate">{{ seg.waitingHint }}</span>
+                        <span class="atoms-pulse-dots inline-flex items-center gap-0.5 shrink-0" aria-hidden="true">
+                          <span></span>
+                          <span></span>
+                          <span></span>
+                        </span>
+                      </div>
+                    </div>
                   </div>
                 </template>
 
@@ -511,6 +564,40 @@ watch(
                           :active="!node.block.done && runActive"
                         />
                       </template>
+                    </div>
+
+                    <div
+                      v-if="isSegmentActive(turn.turn, seg) && seg.waitingHint && seg.messages.length === 0"
+                      role="status"
+                      aria-live="polite"
+                      data-testid="segment-live-waiting"
+                      class="relative"
+                    >
+                      <span
+                        class="absolute -left-[20.5px] top-[11px] flex h-2 w-2 items-center justify-center"
+                        aria-hidden="true"
+                      >
+                        <span
+                          class="absolute inline-flex h-full w-full rounded-full bg-[#60A5FA] opacity-75 animate-ping"
+                        ></span>
+                        <span
+                          class="relative inline-flex h-2 w-2 rounded-full bg-[#2563EB] ring-2 ring-[#F7F7F8]"
+                        ></span>
+                      </span>
+                      <div
+                        class="inline-flex max-w-full items-center gap-2 rounded-xl bg-[#EFF6FF]/80 border border-[#DBEAFE] px-3 py-1.5 text-[12px] text-[#1D4ED8]"
+                      >
+                        <span
+                          class="w-3 h-3 rounded-full border-[1.75px] border-[#93C5FD] border-t-[#2563EB] animate-spin shrink-0"
+                          aria-hidden="true"
+                        ></span>
+                        <span class="font-medium truncate">{{ seg.waitingHint }}</span>
+                        <span class="atoms-pulse-dots inline-flex items-center gap-0.5 shrink-0" aria-hidden="true">
+                          <span></span>
+                          <span></span>
+                          <span></span>
+                        </span>
+                      </div>
                     </div>
                   </div>
                 </template>
@@ -623,6 +710,34 @@ watch(
                       />
                     </span>
                     <span>{{ getAgentProfile(handoff.toAgent).name }}</span>
+                  </span>
+                </div>
+              </div>
+
+              <!-- Live Inter-Step Waiting Pill below segment prose when the latest node was text (or before first tool) -->
+              <div
+                v-if="
+                  isSegmentActive(turn.turn, seg) &&
+                  seg.waitingHint &&
+                  (seg.messages.length > 0 || seg.processNodes.length === 0)
+                "
+                role="status"
+                aria-live="polite"
+                data-testid="segment-live-waiting"
+                class="pl-9"
+              >
+                <div
+                  class="inline-flex max-w-full items-center gap-2 rounded-xl bg-[#EFF6FF]/80 border border-[#DBEAFE] px-3 py-1.5 text-[12px] text-[#1D4ED8]"
+                >
+                  <span
+                    class="w-3 h-3 rounded-full border-[1.75px] border-[#93C5FD] border-t-[#2563EB] animate-spin shrink-0"
+                    aria-hidden="true"
+                  ></span>
+                  <span class="font-medium truncate">{{ seg.waitingHint }}</span>
+                  <span class="atoms-pulse-dots inline-flex items-center gap-0.5 shrink-0" aria-hidden="true">
+                    <span></span>
+                    <span></span>
+                    <span></span>
                   </span>
                 </div>
               </div>

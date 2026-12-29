@@ -99,7 +99,7 @@ _COMPLEXITY_KEYWORDS: tuple[str, ...] = (
 # 结构化多条需求清单（至少 3 条编号/项目符号条目）
 _LIST_ITEM_RE = re.compile(r"(?m)^\s*(?:\d+[.、)）]|[-*•])\s+\S")
 
-# 游戏专项技能自动识别关键词（命中后自动加载 GameDesignOS + GameCraft，非游戏项目零额外开销）
+# 游戏专项技能自动识别关键词（命中后自动加载 GameDesignOS + GameCraft + Pixel Asset Master，非游戏项目零额外开销）
 _GAME_ZH_KEYWORDS: tuple[str, ...] = (
     "游戏",
     "小游戏",
@@ -140,18 +140,29 @@ _GAME_ZH_KEYWORDS: tuple[str, ...] = (
     "玩家动词",
     "核心循环",
     "精灵图",
+    "精灵表",
+    "图集",
+    "帧动画",
     "像素画",
+    "像素画风",
+    "像素素材",
+    "游戏素材",
+    "像素角色",
+    "像素人物",
+    "瓦片",
+    "瓷砖贴图",
     "武器升级",
     "棋盘",
 )
 
 _GAME_EN_RE = re.compile(
     r"\b(?:"
-    r"game|games|gameplay|minigame|gamedesignos|"
+    r"game|games|gameplay|minigame|gamedesignos|pixel-asset-master|"
     r"contra|mario|tetris|snake|pong|breakout|pacman|flappy|2048|"
     r"roguelike|roguelite|rpg|platformer|shooter|arcade|metroidvania|"
-    r"boss|sprite|sprites|spritesheet|tilemap|hitstop|hitbox|"
-    r"tower\s*defense|bullet\s*hell|side\s*scroller|pixel\s*art"
+    r"boss|sprite|sprites|spritesheet|sprite\s*sheet|tilemap|tileset|autotile|hitstop|hitbox|"
+    r"tower\s*defense|bullet\s*hell|side\s*scroller|pixel\s*art|pixel\s*asset|"
+    r"pico-?8|db32|endesga|resurrect\s*64|sweetie\s*16"
     r")\b",
     re.IGNORECASE,
 )
@@ -161,6 +172,10 @@ _GAME_FILE_NAMES: frozenset[str] = frozenset(
         "sprites.js",
         "sprite.js",
         "sprites.ts",
+        "tiles.js",
+        "tiles.ts",
+        "tileset.js",
+        "tileset.ts",
         "level.js",
         "levels.js",
         "level.ts",
@@ -356,3 +371,163 @@ def resolve_effective_mode(
         return "team", True, "任务描述较复杂，已自动切换为团队模式"
 
     return requested_mode, False, ""
+
+
+# Codex PPT 12 套内置视觉风格自动匹配（显式点名优先，其次按演示场景推理，默认清爽专业风）
+DEFAULT_SLIDES_STYLE = "清爽专业风"
+
+_SLIDES_EXPLICIT_STYLE_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("麦肯锡风格", ("麦肯锡风格", "麦肯锡风", "麦肯锡", "mckinsey", "bcg风格", "咨询风")),
+    ("党政红风格", ("党政红风格", "党政红", "党建风", "政务红")),
+    ("数据仪表盘风", ("数据仪表盘风", "数据仪表盘", "仪表盘风", "看板风")),
+    ("科研答辩风", ("科研答辩风", "科研答辩", "学术答辩风")),
+    ("电子墨水杂志风", ("电子墨水杂志风", "电子墨水", "墨水屏风", "e-ink", "eink")),
+    ("创意杂志风", ("创意杂志风", "创意杂志", "杂志风", "editorial")),
+    ("手绘技术解释风", ("手绘技术解释风", "手绘技术风", "手绘技术", "技术解释风")),
+    ("手绘白板风", ("手绘白板风", "手绘白板", "白板风")),
+    ("教学课件风", ("教学课件风", "教学课件", "课件风")),
+    ("复古扁平插画风", ("复古扁平插画风", "复古扁平", "扁平插画风")),
+    ("温暖手工风", ("温暖手工风", "温暖手工", "手工风")),
+    ("清爽专业风", ("清爽专业风", "清爽专业")),
+)
+
+_SLIDES_SCENARIO_STYLE_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    (
+        "党政红风格",
+        ("党政", "党建", "政务", "政府工作", "国企", "央企", "事业单位", "政策宣讲", "支部", "廉政", "红色教育"),
+    ),
+    (
+        "科研答辩风",
+        ("科研", "论文答辩", "基金答辩", "开题报告", "课题", "中期检查", "结题验收", "实验结果", "学术汇报", "实验室汇报"),
+    ),
+    (
+        "数据仪表盘风",
+        ("数据分析", "kpi", "业绩汇报", "业绩展示", "运营看板", "商业智能", "指标复盘", "经营数据", "bi看板", "转化漏斗"),
+    ),
+    (
+        "麦肯锡风格",
+        ("商业策略", "战略规划", "咨询报告", "商业模式", "组织转型", "增长战略", "行业洞察", "五力模型", "商业计划书", "融资路演", "高管汇报"),
+    ),
+    (
+        "教学课件风",
+        ("教学", "课件", "课程", "讲义", "课堂", "专题讲座", "培训课程", "知识点", "教材"),
+    ),
+    (
+        "手绘技术解释风",
+        ("原理图解", "架构拆解", "系统原理", "底层原理", "算法讲解", "技术科普", "知识卡片", "源码解析"),
+    ),
+    (
+        "手绘白板风",
+        ("头脑风暴", "工作坊", "思路拆解", "共创", "白板推演"),
+    ),
+    (
+        "电子墨水杂志风",
+        ("线下演讲", "观点分享", "深度评论", "非虚构", "极简黑白", "思想分享"),
+    ),
+    (
+        "创意杂志风",
+        ("品牌发布", "新品发布", "创意提案", "设计作品集", "艺术展", "时尚发布", "品牌展示", "创意工作室"),
+    ),
+    (
+        "复古扁平插画风",
+        ("旅游", "旅行", "深度游", "攻略", "城市漫游", "文化活动", "品牌故事", "城市介绍", "非遗"),
+    ),
+    (
+        "温暖手工风",
+        ("公益", "支教", "社区活动", "亲子", "成长记录", "生活方式", "手作", "咖啡馆", "烘焙"),
+    ),
+)
+
+
+def resolve_slides_style(message: str, *, project_name: str = "") -> str:
+    """根据用户消息与项目名匹配最适合的 Codex PPT 内置视觉风格名称。"""
+    msg_lower = (message or "").strip().lower()
+    proj_lower = (project_name or "").strip().lower()
+
+    # 1. 显式点名风格：优先尊重本轮用户消息（允许中途切换风格），再看项目名
+    for text in (msg_lower, proj_lower):
+        if not text:
+            continue
+        for style_name, aliases in _SLIDES_EXPLICIT_STYLE_RULES:
+            if any(alias in text for alias in aliases):
+                return style_name
+
+    # 2. 按演示主题与受众场景自动推理
+    combined = f"{msg_lower}\n{proj_lower}".strip()
+    if combined:
+        for style_name, keywords in _SLIDES_SCENARIO_STYLE_RULES:
+            if any(kw in combined for kw in keywords):
+                return style_name
+
+    return DEFAULT_SLIDES_STYLE
+
+
+# Pixel Asset Master 8 套内置像素调色板自动匹配（显式点名优先，其次按题材画风推理，默认 DB32）
+DEFAULT_PIXEL_PALETTE = "DB32"
+
+_PIXEL_EXPLICIT_PALETTE_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("PICO-8", ("pico-8", "pico8", "pico 8")),
+    ("DB32", ("db32", "dawnbringer 32", "dawnbringer32", "dawnbringer")),
+    ("Endesga 32", ("endesga 32", "endesga32", "endesga")),
+    ("Resurrect 64", ("resurrect 64", "resurrect64", "resurrect")),
+    ("Sweetie 16", ("sweetie 16", "sweetie16", "sweetie")),
+    ("Ink 5", ("ink 5", "ink5")),
+    ("Nuclear Blaze 8", ("nuclear blaze 8", "nuclear blaze")),
+    ("Mushi 8", ("mushi 8", "mushi8", "mushi")),
+)
+
+_PIXEL_SCENARIO_PALETTE_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    (
+        "Ink 5",
+        ("水墨", "黑白像素", "极简黑白", "单色像素", "monochrome", "ink-wash"),
+    ),
+    (
+        "Sweetie 16",
+        ("可爱", "萌系", "q版", "糖果", "治愈", "马卡龙", "pastel", "chibi", "cute"),
+    ),
+    (
+        "Mushi 8",
+        ("森林", "田园", "农场", "草木", "牧场", "星露谷", "自然风", "forest", "organic"),
+    ),
+    (
+        "Nuclear Blaze 8",
+        ("废土", "工业", "暗黑", "地牢", "末日", "熔岩", "机甲", "industrial", "dark"),
+    ),
+    (
+        "PICO-8",
+        ("8-bit", "8bit", "红白机", "fc风", "nes风", "gamejam", "game jam", "极简街机", "复古小游戏"),
+    ),
+    (
+        "Endesga 32",
+        ("鲜艳", "高饱和", "童话", "奇幻冒险", "马里奥", "彩色世界", "vibrant", "colorful"),
+    ),
+    (
+        "Resurrect 64",
+        ("高精像素", "复杂场景", "精细像素", "rpg大世界", "写实像素", "64色", "rich", "detailed"),
+    ),
+)
+
+
+def resolve_pixel_palette(message: str, *, project_name: str = "") -> str:
+    """根据用户消息与项目名匹配最适合的 Pixel Asset Master 内置像素调色板名称。"""
+    msg_lower = (message or "").strip().lower()
+    proj_lower = (project_name or "").strip().lower()
+
+    # 1. 显式点名调色板：优先尊重本轮用户消息（允许中途切换色盘），再看项目名
+    for text in (msg_lower, proj_lower):
+        if not text:
+            continue
+        for palette_name, aliases in _PIXEL_EXPLICIT_PALETTE_RULES:
+            if any(alias in text for alias in aliases):
+                return palette_name
+
+    # 2. 按题材与画风场景自动推理
+    combined = f"{msg_lower}\n{proj_lower}".strip()
+    if combined:
+        for palette_name, keywords in _PIXEL_SCENARIO_PALETTE_RULES:
+            if any(kw in combined for kw in keywords):
+                return palette_name
+
+    return DEFAULT_PIXEL_PALETTE
+
+

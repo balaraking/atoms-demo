@@ -2,6 +2,9 @@ import { describe, expect, it } from "vitest";
 
 import {
   alphaToTransparency,
+  borderPxToPt,
+  buildForeignObjectSvgDataUrl,
+  computeEditableTextBox,
   extractCssImportPaths,
   extractStylesheetPaths,
   isBackgroundClipText,
@@ -12,6 +15,7 @@ import {
   parseCssColor,
   parseLinearGradient,
   parseRadialGradient,
+  parseSpeechMarkdown,
   pickGradientTextColor,
   pxToInX,
   pxToInY,
@@ -20,6 +24,7 @@ import {
   sanitizePptxFilename,
   shouldEncodeBackgroundAsJpeg,
   splitCssTopLevel,
+  stripExternalCssUrls,
 } from "./pptxLayout";
 
 describe("pptxLayout", () => {
@@ -260,6 +265,72 @@ describe("pptxLayout", () => {
       offsetY: 10,
       blur: 24,
       color: { hex: "081426", alpha: 1 },
+    });
+  });
+
+  it("converts thin CSS borders accurately without 6pt font-size floor", () => {
+    expect(borderPxToPt(1)).toBe(0.75);
+    expect(borderPxToPt(1.5)).toBe(1.25);
+    expect(borderPxToPt(2)).toBe(1.5);
+    expect(borderPxToPt(0.5)).toBe(0.5);
+  });
+
+  it("adds safe alignment-aware cushions for editable PPTX text boxes", () => {
+    const centered = computeEditableTextBox({
+      x: 500,
+      y: 420,
+      w: 120,
+      h: 36,
+      padL: 16,
+      padR: 16,
+      padT: 6,
+      padB: 6,
+      align: "center",
+      isSingleLine: true,
+    });
+    // Keeps horizontal center identical while expanding width to prevent CJK pill wrap
+    expect(centered.x + centered.w / 2).toBeCloseTo(560, 5);
+    expect(centered.w).toBeGreaterThan(88);
+    expect(centered.h).toBeGreaterThan(24);
+  });
+
+  it("strips external http(s) URLs from CSS and builds safe foreignObject SVG data URLs", () => {
+    const css = `
+      @import url("https://fonts.googleapis.com/css2?family=Noto+Serif+SC");
+      .hero { background: url(https://cdn.example.com/bg.png), linear-gradient(#071225, #0d1f3c); }
+      .ok { background: url("data:image/png;base64,AAA"); }
+    `;
+    const cleaned = stripExternalCssUrls(css);
+    expect(cleaned).not.toContain("fonts.googleapis.com");
+    expect(cleaned).not.toContain("cdn.example.com");
+    expect(cleaned).toContain("linear-gradient(#071225, #0d1f3c)");
+    expect(cleaned).toContain("data:image/png;base64,AAA");
+
+    const url = buildForeignObjectSvgDataUrl('<html xmlns="http://www.w3.org/1999/xhtml"><body>#123</body></html>');
+    expect(url.startsWith("data:image/svg+xml;charset=utf-8,")).toBe(true);
+    expect(url).not.toContain("#");
+    expect(decodeURIComponent(url)).toContain('<foreignObject width="1280" height="720"');
+  });
+
+  it("parses Codex PPT speech.md headings into 1-based speaker notes", () => {
+    const md = `
+# 冬季阿勒泰讲稿（会被忽略）
+
+## Slide 1: 封面
+大家好，今天我们用 7 天路线带大家看阿勒泰的冬天。
+
+接下来先从整体环线讲起。
+
+## Slide 2
+我们先看左边这张北疆雪环线示意图。
+
+### 第 3 页：装备清单
+极寒天气下，分层穿衣比单纯堆厚度更有效。
+    `;
+    expect(parseSpeechMarkdown(md)).toEqual({
+      1: "大家好，今天我们用 7 天路线带大家看阿勒泰的冬天。\n\n接下来先从整体环线讲起。",
+      2: "我们先看左边这张北疆雪环线示意图。",
+      3: "极寒天气下，分层穿衣比单纯堆厚度更有效。",
     });
   });
 });

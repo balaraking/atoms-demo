@@ -442,4 +442,188 @@ describe("multi-agent team dialogue segments & handoffs", () => {
       }),
     ).toBe("Emma 正在执行任务…");
   });
+
+  it("Mike 指派 Alex：在 Alex 尚未接手前显示“指派中”，Alex 开始执行后指派徽章立即收束为 OK 且 Alex 保持活跃转圈", () => {
+    const baseUser = [{ key: 1, text: "重做游戏精灵图集", turn: 1 }];
+    const handoffEvents: TerminalEvent[] = [
+      ev({
+        key: 10,
+        kind: "tool",
+        label: "⚙ Agent",
+        toolName: "Agent",
+        toolCallId: "tu-alex",
+        detail: "alex",
+        handoffTo: "alex",
+        handoffTask: "重做精灵图集与场景表现",
+        status: "running",
+        epochMs: T0 + 500,
+      }),
+      ev({
+        key: 11,
+        kind: "stage",
+        agent: "alex",
+        label: "▶ alex 开始",
+        toolCallId: "tu-alex",
+        handoffTo: "alex",
+        handoffFrom: "mike",
+        handoffTask: "重做精灵图集与场景表现",
+        status: "running",
+        epochMs: T0 + 600,
+      }),
+    ];
+
+    // 阶段 1：Alex 尚未产出任何内容，Mike 委派徽章保持 running，状态提示“Mike 正在指派 Alex”
+    const beforeAlexTurns = buildTurnTimelines({
+      userEntries: baseUser,
+      messages: [{ id: "m1", agent: "", text: "交给你来重做精灵图集 @Alex", done: true, turn: 1 }],
+      terminalEvents: handoffEvents,
+      activity: [
+        { key: 1, turn: 1, kind: "text", messageId: "m1", epochMs: T0 + 200 },
+        { key: 2, turn: 1, kind: "steps", eventKeys: [10, 11], epochMs: T0 + 500 },
+      ],
+      reasonings: [],
+      runActive: true,
+      defaultAgent: "mike",
+      activeTurn: 1,
+      turnModes: { 1: "team" },
+    });
+
+    expect(beforeAlexTurns[0].segments).toHaveLength(1);
+    expect(beforeAlexTurns[0].segments[0].agent).toBe("mike");
+    expect(beforeAlexTurns[0].segments[0].handoffs[0].status).toBe("running");
+    expect(beforeAlexTurns[0].segments[0].active).toBe(true);
+    expect(
+      describeLiveStatus({
+        agentLabel: "Mike",
+        leadAgent: "mike",
+        turnCount: 1,
+        terminalEvents: [handoffEvents[0]],
+        messages: [{ id: "m1", agent: "", text: "交给你 @Alex", done: true, turn: 1 }],
+        reasoningActive: false,
+        segments: beforeAlexTurns[0].segments,
+      }),
+    ).toBe("Mike 正在指派 Alex");
+
+    // 阶段 2：Alex 已开始发言并读完 src/main.js，此时 Agent 外层工具依然 running，
+    // 但 Alex 已处于读完文件后的思考空档（复现截图 1 场景）
+    const alexReadEv = ev({
+      key: 20,
+      kind: "tool",
+      agent: "alex",
+      label: "⚙ Read",
+      toolName: "Read",
+      detail: "./src/main.js",
+      status: "ok",
+      epochMs: T0 + 2000,
+    });
+    const afterReadEvents = [...handoffEvents, alexReadEv];
+    const afterReadMessages: ChatMessage[] = [
+      { id: "m1", agent: "", text: "交给你来重做精灵图集 @Alex", done: true, turn: 1 },
+      { id: "m2", agent: "alex", text: "收到，先读取现有代码确认结构。", done: true, turn: 1 },
+    ];
+    const afterReadTurns = buildTurnTimelines({
+      userEntries: baseUser,
+      messages: afterReadMessages,
+      terminalEvents: afterReadEvents,
+      activity: [
+        { key: 1, turn: 1, kind: "text", messageId: "m1", epochMs: T0 + 200 },
+        { key: 2, turn: 1, kind: "steps", eventKeys: [10, 11], epochMs: T0 + 500 },
+        { key: 3, turn: 1, kind: "text", messageId: "m2", epochMs: T0 + 1500 },
+        { key: 4, turn: 1, kind: "steps", eventKeys: [20], epochMs: T0 + 2000 },
+      ],
+      reasonings: [],
+      runActive: true,
+      defaultAgent: "mike",
+      activeTurn: 1,
+      turnModes: { 1: "team" },
+    });
+
+    expect(afterReadTurns[0].segments).toHaveLength(2);
+    const [mikeSeg, alexSeg] = afterReadTurns[0].segments;
+    // Mike 的指派徽章必须已变为 done（OK | Alex），且 Mike 段不再 active
+    expect(mikeSeg.handoffs[0].status).toBe("done");
+    expect(mikeSeg.active).toBe(false);
+    // Alex 段必须保持 active，并给出读完文件后的动态等待提示
+    expect(alexSeg.agent).toBe("alex");
+    expect(alexSeg.active).toBe(true);
+    expect(alexSeg.waitingHint).toBe("已读取文件，正在分析并准备下一步");
+
+    // 底部与顶部状态提示绝不能出现“Alex 正在指派 Alex”
+    const liveStatus = describeLiveStatus({
+      agentLabel: "Alex",
+      leadAgent: "mike",
+      turnCount: 1,
+      terminalEvents: afterReadEvents,
+      messages: afterReadMessages,
+      reasoningActive: false,
+      segments: afterReadTurns[0].segments,
+    });
+    expect(liveStatus).not.toContain("指派");
+    expect(liveStatus).toBe("Alex 已读取文件，正在分析并准备下一步");
+
+    // 阶段 3：Alex 正在执行耗时写入（Write running）——卡片使用进行态动词“正在写入”，不再重复显示 waitingHint
+    const alexWriteRunning = ev({
+      key: 21,
+      kind: "tool",
+      agent: "alex",
+      label: "⚙ Write",
+      toolName: "Write",
+      detail: "./src/game/sprites_enemies.js",
+      status: "running",
+      epochMs: T0 + 3000,
+    });
+    expect(formatToolStep(alexWriteRunning)).toMatchObject({
+      action: "写入文件",
+      activeAction: "正在写入",
+      status: "running",
+    });
+    const writingTurns = buildTurnTimelines({
+      userEntries: baseUser,
+      messages: afterReadMessages,
+      terminalEvents: [...afterReadEvents, alexWriteRunning],
+      activity: [
+        { key: 1, turn: 1, kind: "text", messageId: "m1", epochMs: T0 + 200 },
+        { key: 2, turn: 1, kind: "steps", eventKeys: [10, 11], epochMs: T0 + 500 },
+        { key: 3, turn: 1, kind: "text", messageId: "m2", epochMs: T0 + 1500 },
+        { key: 4, turn: 1, kind: "steps", eventKeys: [20, 21], epochMs: T0 + 2000 },
+      ],
+      reasonings: [],
+      runActive: true,
+      defaultAgent: "mike",
+      activeTurn: 1,
+      turnModes: { 1: "team" },
+    });
+    expect(writingTurns[0].segments[1].active).toBe(true);
+    expect(writingTurns[0].segments[1].waitingHint).toBeNull();
+    expect(
+      describeLiveStatus({
+        agentLabel: "Alex",
+        leadAgent: "mike",
+        turnCount: 1,
+        terminalEvents: [...afterReadEvents, alexWriteRunning],
+        messages: afterReadMessages,
+        reasoningActive: false,
+        segments: writingTurns[0].segments,
+      }),
+    ).toBe("Alex 正在写入 src/game/sprites_enemies.js");
+
+    // 阶段 4：RUN_FINISHED 后所有段均收束为非活跃，无残留 waitingHint
+    const finishedTurns = buildTurnTimelines({
+      userEntries: baseUser,
+      messages: afterReadMessages,
+      terminalEvents: afterReadEvents.map((e) => ({ ...e, status: "ok" as const })),
+      activity: [
+        { key: 1, turn: 1, kind: "text", messageId: "m1", epochMs: T0 + 200 },
+        { key: 2, turn: 1, kind: "steps", eventKeys: [10, 11], epochMs: T0 + 500 },
+        { key: 3, turn: 1, kind: "text", messageId: "m2", epochMs: T0 + 1500 },
+        { key: 4, turn: 1, kind: "steps", eventKeys: [20], epochMs: T0 + 2000 },
+      ],
+      reasonings: [],
+      runActive: false,
+      defaultAgent: "mike",
+      activeTurn: 1,
+      turnModes: { 1: "team" },
+    });
+    expect(finishedTurns[0].segments.every((s) => !s.active && s.waitingHint === null)).toBe(true);
+  });
 });

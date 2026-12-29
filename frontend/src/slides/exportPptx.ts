@@ -8,6 +8,9 @@ import {
   SLIDE_DESIGN_HEIGHT,
   SLIDE_DESIGN_WIDTH,
   alphaToTransparency,
+  borderPxToPt,
+  buildForeignObjectSvgDataUrl,
+  computeEditableTextBox,
   extractCssImportPaths,
   extractStylesheetPaths,
   isBackgroundClipText,
@@ -18,6 +21,7 @@ import {
   parseCssColor,
   parseLinearGradient,
   parseRadialGradient,
+  parseSpeechMarkdown,
   pickGradientTextColor,
   pxToInX,
   pxToInY,
@@ -26,13 +30,17 @@ import {
   sanitizePptxFilename,
   shouldEncodeBackgroundAsJpeg,
   splitCssTopLevel,
+  stripExternalCssUrls,
   type GradientStop,
   type ParsedColor,
 } from "./pptxLayout";
 
+export type PptxExportMode = "hybrid" | "image";
+
 export interface ExportPptxResult {
   slideCount: number;
   fileName: string;
+  mode: PptxExportMode;
 }
 
 export interface DeckSource {
@@ -41,6 +49,9 @@ export interface DeckSource {
   fileName: string;
   /** Optional 1-indexed speaker notes keyed by slide number */
   speakerNotes?: Record<number, string>;
+  /** "hybrid" (default): 2x high-fidelity backdrop (all visuals except HTML text) + native editable PPTX textboxes.
+   *  "image": 2x pixel-exact full-slide raster (including gradient fonts/webfonts, non-editable). */
+  mode?: PptxExportMode;
 }
 
 function rgbaCss(hex: string, alpha: number): string {
@@ -364,11 +375,12 @@ function isFullBleedBgPseudo(pst: CSSStyleDeclaration | null, cw: number, ch: nu
 function sampleCanvasFallbackHex(ctx: CanvasRenderingContext2D, cw: number, ch: number): string {
   try {
     const pts: Array<[number, number]> = [
-      [Math.round(cw * 0.5), Math.round(ch * 0.5)],
       [8, 8],
       [Math.max(0, cw - 9), 8],
       [8, Math.max(0, ch - 9)],
       [Math.max(0, cw - 9), Math.max(0, ch - 9)],
+      [Math.round(cw * 0.5), 8],
+      [Math.round(cw * 0.5), Math.max(0, ch - 9)],
     ];
     let r = 0;
     let g = 0;
@@ -550,7 +562,14 @@ function normalizePptxFont(rawFontFamily: string): string {
   if (lowered.includes("jetbrains") || lowered.includes("monospace") || lowered.includes("courier")) {
     return "Consolas";
   }
-  if (lowered.includes("song") || lowered.includes("serif") || lowered.includes("ming")) {
+  const withoutSansSerif = lowered.replace(/sans-serif/g, "");
+  if (
+    withoutSansSerif.includes("song") ||
+    withoutSansSerif.includes("serif") ||
+    withoutSansSerif.includes("ming") ||
+    withoutSansSerif.includes("georgia") ||
+    withoutSansSerif.includes("times")
+  ) {
     return "SimSun";
   }
   return "Microsoft YaHei";
@@ -634,7 +653,7 @@ function resolveTextColor(el: Element, slideRoot: Element, win: Window): ParsedC
   while (cur && cur !== slideRoot.parentElement) {
     const cst = win.getComputedStyle(cur);
     if (isBackgroundClipText(cst) && cst.backgroundImage && cst.backgroundImage !== "none") {
-      const gradColor = pickGradientTextColor(cst.backgroundImage);
+      const gradColor = pickGradientTextColor(cst.backgroundImage, resolveCssColor);
       if (gradColor) return gradColor;
     }
     cur = cur.parentElement;
@@ -841,21 +860,466 @@ function renderPseudoElement(
   }
 }
 
-async function renderSlideToPptx(
+interface EditableTextBlock {
+  runs: TextRunInput[];
+  box: { x: number; y: number; w: number; h: number };
+  align: "left" | "center" | "right" | "justify";
+  valign: "top" | "middle" | "bottom";
+  lineSpacingMultiple?: number;
+}
+
+interface CapturedSlideImage {
+  imageDataUrl: string;
+  fallbackColor: string;
+}
+
+const RASTER_SCALE = 2;
+const FOREIGN_OBJECT_TIMEOUT_MS = 6000;
+const MAX_PNG_DATAURL_CHARS = 1_800_000;
+
+/** Snapshot computed text blocks + mark exact elements/bare text nodes for selective hiding during backdrop capture. */
+function collectEditableTextBlocks(
+  slideEl: HTMLElement,
+  win: Window,
+  doc: Document,
+): {
+  blocks: EditableTextBlock[];
+  textElements: HTMLElement[];
+  clipTextElements: HTMLElement[];
+  bareTextNodes: Text[];
+} {
+  const slideRect = slideEl.getBoundingClientRect();
+  const blocks: EditableTextBlock[] = [];
+  const textElements: HTMLElement[] = [];
+  const clipTextElements: HTMLElement[] = [];
+  const bareTextNodes: Text[] = [];
+  const seenTextEls = new Set<HTMLElement>();
+  const seenClipEls = new Set<HTMLElement>();
+  const handledParents = new WeakSet<Node>();
+
+  const markTreeForHiding = (el: Element) => {
+    if (el.tagName.toLowerCase() === "svg") return;
+    if ("style" in el) {
+      const htmlEl = el as HTMLElement;
+      if (!seenTextEls.has(htmlEl)) {
+        seenTextEls.add(htmlEl);
+        textElements.push(htmlEl);
+      }
+      const cst = win.getComputedStyle(htmlEl);
+      if (isBackgroundClipText(cst) && !seenClipEls.has(htmlEl)) {
+        seenClipEls.add(htmlEl);
+        clipTextElements.push(htmlEl);
+      }
+    }
+    for (const child of Array.from(el.children)) {
+      markTreeForHiding(child);
+    }
+  };
+
+  const walk = (el: Element) => {
+    if (el !== slideEl && isHidden(el, win)) return;
+    const tag = el.tagName.toLowerCase();
+    if (tag === "svg" || tag === "style" || tag === "script" || tag === "noscript") return;
+
+    const rect = el.getBoundingClientRect();
+    const box = clampRect(rect, slideRect);
+    const st = win.getComputedStyle(el);
+
+    if (el !== slideEl) {
+      const rawText = (el.textContent || "").trim();
+      if (rawText && !hasBlockChild(el, win) && isInsideSlide(box)) {
+        const runs: TextRunInput[] = [];
+        for (const child of Array.from(el.childNodes)) {
+          collectInlineRuns(child, slideEl, win, runs);
+        }
+        const trimmed = trimRuns(runs);
+        if (trimmed.length > 0) {
+          const padL = parseFloat(st.paddingLeft) || 0;
+          const padR = parseFloat(st.paddingRight) || 0;
+          const padT = parseFloat(st.paddingTop) || 0;
+          const padB = parseFloat(st.paddingBottom) || 0;
+          const fontSize = parseFloat(st.fontSize) || 16;
+          const lineHeight = parseFloat(st.lineHeight);
+          const effectiveLineH = Number.isFinite(lineHeight) && lineHeight > 0 ? lineHeight : fontSize * 1.3;
+          const contentH = Math.max(8, box.h - padT - padB);
+          const hasExplicitBreak = trimmed.some((r) => r.options.breakLine);
+          const isSingleLine = !hasExplicitBreak && contentH <= effectiveLineH * 1.65;
+          const align = mapTextAlign(st.textAlign);
+          const lineSpacingMultiple =
+            Number.isFinite(lineHeight) && fontSize > 0
+              ? Math.min(2.2, Math.max(1.0, lineHeight / fontSize))
+              : undefined;
+          const isCenteredVertically =
+            isSingleLine ||
+            (st.display.includes("flex") && st.alignItems === "center") ||
+            (st.display.includes("grid") && (st.alignItems === "center" || st.placeItems === "center"));
+
+          blocks.push({
+            runs: trimmed,
+            box: computeEditableTextBox({
+              x: box.x,
+              y: box.y,
+              w: box.w,
+              h: box.h,
+              padL,
+              padR,
+              padT,
+              padB,
+              align,
+              isSingleLine,
+            }),
+            align,
+            valign: isCenteredVertically ? "middle" : "top",
+            lineSpacingMultiple,
+          });
+          markTreeForHiding(el);
+          handledParents.add(el);
+          return;
+        }
+      }
+    }
+
+    for (const child of Array.from(el.childNodes)) {
+      if (child.nodeType === Node.TEXT_NODE && !handledParents.has(el)) {
+        const text = (child.textContent || "").replace(/\s+/g, " ").trim();
+        if (!text) continue;
+        const range = doc.createRange();
+        range.selectNodeContents(child);
+        const tr = range.getBoundingClientRect();
+        const tBox = clampRect(tr, slideRect);
+        if (!isInsideSlide(tBox)) continue;
+        const color = resolveTextColor(el, slideEl, win);
+        const op = effectiveOpacity(el, slideEl, win);
+        const alpha = color.alpha * op;
+        const fontSize = parseFloat(st.fontSize) || 16;
+        const align = mapTextAlign(st.textAlign);
+        blocks.push({
+          runs: [
+            {
+              text,
+              options: {
+                fontSize: pxToPt(fontSize),
+                fontFace: normalizePptxFont(st.fontFamily),
+                bold: isBoldFontWeight(st.fontWeight),
+                italic: st.fontStyle === "italic",
+                color: color.hex,
+                transparency: alpha < 0.99 ? alphaToTransparency(alpha) : undefined,
+                underline: st.textDecorationLine.includes("underline") ? { style: "sng" } : undefined,
+                strike: st.textDecorationLine.includes("line-through") ? "sngStrike" : undefined,
+              },
+            },
+          ],
+          box: computeEditableTextBox({
+            x: tBox.x,
+            y: tBox.y,
+            w: tBox.w,
+            h: tBox.h,
+            padL: 0,
+            padR: 0,
+            padT: 0,
+            padB: 0,
+            align,
+            isSingleLine: tBox.h <= fontSize * 1.9,
+          }),
+          align,
+          valign: "middle",
+        });
+        bareTextNodes.push(child as Text);
+      } else if (child.nodeType === Node.ELEMENT_NODE) {
+        walk(child as Element);
+      }
+    }
+  };
+
+  walk(slideEl);
+  return { blocks, textElements, clipTextElements, bareTextNodes };
+}
+
+/** Temporarily hide editable HTML text while preserving all boxes, 1px borders, shadows, decorative pseudos, and SVGs. */
+function applySelectiveTextHiding(
+  slideEl: HTMLElement,
+  win: Window,
+  doc: Document,
+  targets: {
+    textElements: HTMLElement[];
+    clipTextElements: HTMLElement[];
+    bareTextNodes: Text[];
+  },
+): () => void {
+  const cleanups: Array<() => void> = [];
+
+  // 1) Preserve SVG currentColor so hiding ancestor text never fades SVG strokes/fills
+  for (const svg of Array.from(slideEl.querySelectorAll("svg"))) {
+    const prevColor = svg.style.getPropertyValue("color");
+    const prevPriority = svg.style.getPropertyPriority("color");
+    const computedColor = win.getComputedStyle(svg).color;
+    if (computedColor) {
+      svg.style.setProperty("color", computedColor);
+      cleanups.push(() => {
+        if (prevColor) svg.style.setProperty("color", prevColor, prevPriority);
+        else svg.style.removeProperty("color");
+      });
+    }
+  }
+
+  // 2) Mark editable text elements while locking border/outline/pseudo/marker colors so currentColor visuals stay intact
+  for (const el of targets.textElements) {
+    const st = win.getComputedStyle(el);
+    const borderProps = [
+      ["border-top-color", st.borderTopWidth, st.borderTopColor],
+      ["border-right-color", st.borderRightWidth, st.borderRightColor],
+      ["border-bottom-color", st.borderBottomWidth, st.borderBottomColor],
+      ["border-left-color", st.borderLeftWidth, st.borderLeftColor],
+    ] as const;
+    for (const [prop, widthRaw, colorVal] of borderProps) {
+      if ((parseFloat(widthRaw) || 0) > 0 && colorVal) {
+        const prev = el.style.getPropertyValue(prop);
+        const prevPrio = el.style.getPropertyPriority(prop);
+        el.style.setProperty(prop, colorVal, "important");
+        cleanups.push(() => {
+          if (prev) el.style.setProperty(prop, prev, prevPrio);
+          else el.style.removeProperty(prop);
+        });
+      }
+    }
+
+    for (const [pseudo, attr, varName] of [
+      ["::before", "data-atoms-has-before", "--atoms-before-color"],
+      ["::after", "data-atoms-has-after", "--atoms-after-color"],
+    ] as const) {
+      const pst = win.getComputedStyle(el, pseudo);
+      if (pst && pst.content && pst.content !== "none" && pst.content !== "normal" && pst.display !== "none") {
+        const prevVar = el.style.getPropertyValue(varName);
+        el.setAttribute(attr, "1");
+        el.style.setProperty(varName, pst.color || "inherit");
+        cleanups.push(() => {
+          el.removeAttribute(attr);
+          if (prevVar) el.style.setProperty(varName, prevVar);
+          else el.style.removeProperty(varName);
+        });
+      }
+    }
+
+    if (el.tagName.toLowerCase() === "li" && st.listStyleType && st.listStyleType !== "none") {
+      const prevVar = el.style.getPropertyValue("--atoms-marker-color");
+      const markerColor = win.getComputedStyle(el, "::marker").color || st.color || "inherit";
+      el.setAttribute("data-atoms-has-marker", "1");
+      el.style.setProperty("--atoms-marker-color", markerColor);
+      cleanups.push(() => {
+        el.removeAttribute("data-atoms-has-marker");
+        if (prevVar) el.style.setProperty("--atoms-marker-color", prevVar);
+        else el.style.removeProperty("--atoms-marker-color");
+      });
+    }
+
+    el.setAttribute("data-atoms-text-hidden", "1");
+    cleanups.push(() => el.removeAttribute("data-atoms-text-hidden"));
+  }
+
+  // 3) Neutralize background-clip:text gradients so no ghost fill or solid bar remains in the backdrop
+  for (const el of targets.clipTextElements) {
+    el.setAttribute("data-atoms-clip-text", "1");
+    cleanups.push(() => el.removeAttribute("data-atoms-clip-text"));
+  }
+
+  // 4) Temporarily wrap bare text nodes alongside block children so sibling elements stay unaffected
+  for (const node of targets.bareTextNodes) {
+    const parent = node.parentNode;
+    if (!parent) continue;
+    const span = doc.createElement("span");
+    span.setAttribute("data-atoms-text-hidden", "1");
+    span.style.display = "inline";
+    parent.insertBefore(span, node);
+    span.appendChild(node);
+    cleanups.push(() => {
+      if (span.parentNode) {
+        span.parentNode.insertBefore(node, span);
+        span.remove();
+      }
+    });
+  }
+
+  const hideStyle = doc.createElement("style");
+  hideStyle.setAttribute("data-atoms-hide-text", "1");
+  hideStyle.textContent = `
+    [data-atoms-text-hidden="1"] {
+      color: transparent !important;
+      text-shadow: none !important;
+      text-decoration-color: transparent !important;
+      caret-color: transparent !important;
+    }
+    [data-atoms-text-hidden="1"]:not([data-atoms-has-marker="1"]),
+    [data-atoms-clip-text="1"] {
+      -webkit-text-fill-color: transparent !important;
+    }
+    [data-atoms-clip-text="1"] {
+      background-image: none !important;
+      background-color: transparent !important;
+    }
+    [data-atoms-has-before="1"]::before {
+      color: var(--atoms-before-color) !important;
+      -webkit-text-fill-color: var(--atoms-before-color) !important;
+    }
+    [data-atoms-has-after="1"]::after {
+      color: var(--atoms-after-color) !important;
+      -webkit-text-fill-color: var(--atoms-after-color) !important;
+    }
+    [data-atoms-has-marker="1"]::marker {
+      color: var(--atoms-marker-color) !important;
+    }
+  `;
+  doc.head.appendChild(hideStyle);
+  cleanups.push(() => hideStyle.remove());
+
+  return () => {
+    for (let i = cleanups.length - 1; i >= 0; i--) {
+      try {
+        cleanups[i]();
+      } catch {
+        /* ignore cleanup errors */
+      }
+    }
+  };
+}
+
+/** Inline loaded HTML <img> elements in a cloned subtree so SVG foreignObject never drops local bitmaps. */
+function inlineLoadedImages(liveRoot: Element, clonedRoot: Element) {
+  const liveImgs = Array.from(liveRoot.querySelectorAll("img"));
+  const clonedImgs = Array.from(clonedRoot.querySelectorAll("img"));
+  const len = Math.min(liveImgs.length, clonedImgs.length);
+  for (let i = 0; i < len; i++) {
+    const live = liveImgs[i];
+    const cloned = clonedImgs[i];
+    const src = cloned.getAttribute("src") || "";
+    if (!src || src.startsWith("data:")) continue;
+    if (!live.complete || live.naturalWidth <= 0 || live.naturalHeight <= 0) {
+      cloned.removeAttribute("src");
+      continue;
+    }
+    try {
+      const c = document.createElement("canvas");
+      c.width = live.naturalWidth;
+      c.height = live.naturalHeight;
+      const ctx = c.getContext("2d");
+      if (ctx) {
+        ctx.drawImage(live, 0, 0);
+        cloned.setAttribute("src", c.toDataURL("image/png"));
+      }
+    } catch {
+      cloned.removeAttribute("src");
+    }
+  }
+}
+
+/**
+ * Render the active 1280x720 slide using the browser's real CSS/SVG engine via SVG <foreignObject>
+ * onto a 2x Retina (2560x1440) canvas. Preserves dark gradients, aurora glows, glassmorphism,
+ * crisp 1px borders, shadows, decorative pseudos, and inline SVGs with 100% fidelity.
+ */
+async function captureSlideViaForeignObject(
+  slideEl: HTMLElement,
+  doc: Document,
+  win: Window,
+): Promise<CapturedSlideImage | null> {
+  try {
+    const rootClone = doc.documentElement.cloneNode(true) as HTMLElement;
+    inlineLoadedImages(doc.documentElement, rootClone);
+
+    // Strip external http(s) URLs from <style> blocks so foreignObject never stalls or taints canvas
+    for (const styleEl of Array.from(rootClone.querySelectorAll("style"))) {
+      if (styleEl.textContent) {
+        styleEl.textContent = stripExternalCssUrls(styleEl.textContent);
+      }
+    }
+    // Remove any scripts/links just in case
+    for (const el of Array.from(rootClone.querySelectorAll("script, link"))) {
+      el.remove();
+    }
+
+    // Freeze CSS animations/transitions so nothing is captured mid-fade
+    const freezeStyle = doc.createElement("style");
+    freezeStyle.textContent = `*,*::before,*::after{animation:none!important;transition:none!important;}`;
+    const head = rootClone.querySelector("head");
+    if (head) head.appendChild(freezeStyle);
+    else rootClone.insertBefore(freezeStyle, rootClone.firstChild);
+
+    const xhtml = new XMLSerializer().serializeToString(rootClone);
+    const svgDataUrl = buildForeignObjectSvgDataUrl(xhtml, SLIDE_DESIGN_WIDTH, SLIDE_DESIGN_HEIGHT);
+
+    const img = await new Promise<HTMLImageElement | null>((resolve) => {
+      const el = new Image();
+      let settled = false;
+      const done = (val: HTMLImageElement | null) => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(timer);
+        resolve(val);
+      };
+      const timer = window.setTimeout(() => done(null), FOREIGN_OBJECT_TIMEOUT_MS);
+      el.onload = () => done(el);
+      el.onerror = () => done(null);
+      el.src = svgDataUrl;
+    });
+    if (!img) return null;
+
+    const cw = SLIDE_DESIGN_WIDTH * RASTER_SCALE;
+    const ch = SLIDE_DESIGN_HEIGHT * RASTER_SCALE;
+    const canvas = document.createElement("canvas");
+    canvas.width = cw;
+    canvas.height = ch;
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    if (!ctx) return null;
+
+    // Seed with base opaque background color if available, otherwise white; real slide paints over it
+    const baseBg =
+      resolveCssColor(win.getComputedStyle(slideEl).backgroundColor) ??
+      resolveCssColor(win.getComputedStyle(doc.body).backgroundColor) ??
+      resolveCssColor(win.getComputedStyle(doc.documentElement).backgroundColor);
+    ctx.fillStyle = baseBg && baseBg.alpha >= 0.99 ? rgbaCss(baseBg.hex, 1) : "#FFFFFF";
+    ctx.fillRect(0, 0, cw, ch);
+    ctx.drawImage(img, 0, 0, cw, ch);
+
+    // Readback also verifies canvas is untainted and extracts true rendered background fallback hex
+    const fallbackColor = sampleCanvasFallbackHex(ctx, cw, ch);
+    let imageDataUrl = canvas.toDataURL("image/png");
+    if (imageDataUrl.length > MAX_PNG_DATAURL_CHARS) {
+      imageDataUrl = canvas.toDataURL("image/jpeg", 0.94);
+    }
+    return { imageDataUrl, fallbackColor };
+  } catch {
+    return null;
+  }
+}
+
+function emitEditableTextBlocks(slide: PptxGenJS.Slide, blocks: EditableTextBlock[]) {
+  for (const block of blocks) {
+    slide.addText(
+      block.runs.map((r) => ({ text: r.text, options: r.options })),
+      {
+        x: pxToInX(block.box.x),
+        y: pxToInY(block.box.y),
+        w: pxToInX(block.box.w),
+        h: pxToInY(block.box.h),
+        align: block.align,
+        valign: block.valign,
+        margin: 0,
+        wrap: true,
+        lineSpacingMultiple: block.lineSpacingMultiple,
+      },
+    );
+  }
+}
+
+/** Legacy DOM-to-shape fallback used only if browser foreignObject capture is unavailable. */
+async function renderSlideDomFallback(
     pptx: PptxGenJS,
+    slide: PptxGenJS.Slide,
     slideEl: HTMLElement,
     win: Window,
     doc: Document,
-    note?: string,
 ) {
-  const slide = pptx.addSlide();
-  if (note && note.trim()) {
-    slide.addNotes(note.trim());
-  }
   const slideRect = slideEl.getBoundingClientRect();
 
-  // 1) Composite slide background with solid <p:bg> fallback + full-bleed bottom PNG <p:pic>
-  // (avoids <a:lum/> blipFill quirks in WPS/Keynote/QuickLook viewers).
   const { fallbackColor, imageDataUrl, consumedSlidePseudos } = resolveSlideBackground(slideEl, doc, win);
   slide.background = { color: fallbackColor };
   if (imageDataUrl) {
@@ -874,7 +1338,6 @@ async function renderSlideToPptx(
 
   const handledTextParents = new WeakSet<Node>();
 
-  // 2) Walk DOM tree in paint order
   async function walk(el: Element) {
     if (el !== slideEl && isHidden(el, win)) return;
 
@@ -943,7 +1406,7 @@ async function renderSlideToPptx(
                 borderColor && borders.top.width > 0
                     ? {
                       color: borderColor.hex,
-                      width: pxToPt(borders.top.width),
+                      width: borderPxToPt(borders.top.width),
                       transparency:
                           borderColor.alpha * opacity < 0.99
                               ? alphaToTransparency(borderColor.alpha * opacity)
@@ -965,14 +1428,13 @@ async function renderSlideToPptx(
             fill: { type: "none" },
             line: {
               color: bc.hex,
-              width: pxToPt(borders.top.width),
+              width: borderPxToPt(borders.top.width),
               transparency:
                   bc.alpha * opacity < 0.99 ? alphaToTransparency(bc.alpha * opacity) : undefined,
             },
           });
         }
 
-        // Non-uniform side borders (e.g. colored top accent bar or dashed footer divider)
         if (!hasUniformBorder) {
           if (borders.top.width > 0 && borders.top.color) {
             slide.addShape(pptx.ShapeType.rect, {
@@ -1029,10 +1491,8 @@ async function renderSlideToPptx(
         }
       }
 
-      // Decorative ::before pseudo-element (e.g. colored string lights, accent dots)
       renderPseudoElement(pptx, slide, el, "::before", box, slideEl, win);
 
-      // Leaf text block: emit one editable rich-text box preserving inline spans!
       const rawText = (el.textContent || "").trim();
       if (rawText && !hasBlockChild(el, win) && isInsideSlide(box)) {
         const runs: TextRunInput[] = [];
@@ -1045,12 +1505,23 @@ async function renderSlideToPptx(
           const padR = parseFloat(st.paddingRight) || 0;
           const padT = parseFloat(st.paddingTop) || 0;
           const padB = parseFloat(st.paddingBottom) || 0;
-          const tx = box.x + padL;
-          const ty = box.y + padT;
-          const tw = Math.max(8, box.w - padL - padR);
-          const th = Math.max(8, box.h - padT - padB);
           const fontSize = parseFloat(st.fontSize) || 16;
           const lineHeight = parseFloat(st.lineHeight);
+          const effectiveLineH = Number.isFinite(lineHeight) && lineHeight > 0 ? lineHeight : fontSize * 1.3;
+          const isSingleLine = !trimmed.some((r) => r.options.breakLine) && Math.max(8, box.h - padT - padB) <= effectiveLineH * 1.65;
+          const align = mapTextAlign(st.textAlign);
+          const textBox = computeEditableTextBox({
+            x: box.x,
+            y: box.y,
+            w: box.w,
+            h: box.h,
+            padL,
+            padR,
+            padT,
+            padB,
+            align,
+            isSingleLine,
+          });
           const lineSpacingMultiple =
               Number.isFinite(lineHeight) && fontSize > 0
                   ? Math.min(2.2, Math.max(1.0, lineHeight / fontSize))
@@ -1059,12 +1530,12 @@ async function renderSlideToPptx(
           slide.addText(
               trimmed.map((r) => ({ text: r.text, options: r.options })),
               {
-                x: pxToInX(tx),
-                y: pxToInY(ty),
-                w: pxToInX(tw),
-                h: pxToInY(th),
-                align: mapTextAlign(st.textAlign),
-                valign: st.display.includes("flex") && st.alignItems === "center" ? "middle" : "top",
+                x: pxToInX(textBox.x),
+                y: pxToInY(textBox.y),
+                w: pxToInX(textBox.w),
+                h: pxToInY(textBox.h),
+                align,
+                valign: isSingleLine || (st.display.includes("flex") && st.alignItems === "center") ? "middle" : "top",
                 margin: 0,
                 wrap: true,
                 lineSpacingMultiple,
@@ -1076,7 +1547,6 @@ async function renderSlideToPptx(
       }
     }
 
-    // Handle direct text nodes sitting alongside block children
     for (const child of Array.from(el.childNodes)) {
       if (child.nodeType === Node.TEXT_NODE && !handledTextParents.has(el)) {
         const text = (child.textContent || "").replace(/\s+/g, " ").trim();
@@ -1091,8 +1561,8 @@ async function renderSlideToPptx(
         slide.addText(text, {
           x: pxToInX(tBox.x),
           y: pxToInY(tBox.y),
-          w: pxToInX(Math.max(12, tBox.w + 4)),
-          h: pxToInY(Math.max(12, tBox.h + 2)),
+          w: pxToInX(Math.max(12, tBox.w + 8)),
+          h: pxToInY(Math.max(12, tBox.h + 4)),
           fontSize: pxToPt(parseFloat(st.fontSize) || 16),
           fontFace: normalizePptxFont(st.fontFamily),
           bold: isBoldFontWeight(st.fontWeight),
@@ -1119,8 +1589,70 @@ async function renderSlideToPptx(
   }
 }
 
+async function renderSlideToPptx(
+    pptx: PptxGenJS,
+    slideEl: HTMLElement,
+    win: Window,
+    doc: Document,
+    mode: PptxExportMode,
+    note?: string,
+) {
+  const slide = pptx.addSlide();
+  if (note && note.trim()) {
+    slide.addNotes(note.trim());
+  }
+
+  if (mode === "image") {
+    const captured = await captureSlideViaForeignObject(slideEl, doc, win);
+    if (captured) {
+      slide.background = { color: captured.fallbackColor };
+      slide.addImage({
+        data: captured.imageDataUrl,
+        x: 0,
+        y: 0,
+        w: PPTX_WIDTH_IN,
+        h: PPTX_HEIGHT_IN,
+      });
+      return;
+    }
+    await renderSlideDomFallback(pptx, slide, slideEl, win, doc);
+    return;
+  }
+
+  // Hybrid high-fidelity editable mode (default):
+  // 1) Measure exact editable HTML text blocks from the live DOM before hiding anything
+  const collected = collectEditableTextBlocks(slideEl, win, doc);
+
+  // 2) Temporarily hide only editable HTML text and capture everything else at 2x Retina via browser CSS engine
+  const restore = applySelectiveTextHiding(slideEl, win, doc, collected);
+  let backdrop: CapturedSlideImage | null = null;
+  try {
+    backdrop = await captureSlideViaForeignObject(slideEl, doc, win);
+  } finally {
+    restore();
+  }
+
+  if (backdrop) {
+    slide.background = { color: backdrop.fallbackColor };
+    slide.addImage({
+      data: backdrop.imageDataUrl,
+      x: 0,
+      y: 0,
+      w: PPTX_WIDTH_IN,
+      h: PPTX_HEIGHT_IN,
+    });
+    // 3) Overlay native editable PPTX textboxes at exact measured positions
+    emitEditableTextBlocks(slide, collected.blocks);
+    return;
+  }
+
+  // Fallback if foreignObject rasterization is blocked
+  await renderSlideDomFallback(pptx, slide, slideEl, win, doc);
+}
+
 /** Build a .pptx file from a sanitized HTML/CSS deck inside a no-script sandboxed iframe. */
 export async function exportDeckToPptx(source: DeckSource): Promise<ExportPptxResult> {
+  const mode: PptxExportMode = source.mode ?? "hybrid";
   const safeHtml = sanitizeDeckHtml(source.html, source.css);
   const iframe = document.createElement("iframe");
   // Strictly NO allow-scripts: untrusted slide HTML can never execute JavaScript during export.
@@ -1132,7 +1664,7 @@ export async function exportDeckToPptx(source: DeckSource): Promise<ExportPptxRe
   iframe.style.width = `${SLIDE_DESIGN_WIDTH}px`;
   iframe.style.height = `${SLIDE_DESIGN_HEIGHT}px`;
   iframe.style.border = "0";
-  iframe.style.visibility = "hidden";
+  iframe.style.opacity = "0";
   iframe.style.pointerEvents = "none";
 
   try {
@@ -1184,11 +1716,11 @@ export async function exportDeckToPptx(source: DeckSource): Promise<ExportPptxRe
       }
       // Force layout before measuring rects
       void el.getBoundingClientRect();
-      await renderSlideToPptx(pptx, el, win, doc, source.speakerNotes?.[idx + 1]);
+      await renderSlideToPptx(pptx, el, win, doc, mode, source.speakerNotes?.[idx + 1]);
     }
 
     await pptx.writeFile({ fileName: source.fileName });
-    return { slideCount: targets.length, fileName: source.fileName };
+    return { slideCount: targets.length, fileName: source.fileName, mode };
   } finally {
     iframe.remove();
   }
@@ -1202,6 +1734,7 @@ export async function exportProjectSlidesToPptx(
     projectName: string | undefined,
     files: readonly string[],
     speakerNotes?: Record<number, string>,
+    mode: PptxExportMode = "hybrid",
 ): Promise<ExportPptxResult> {
   const indexRes = await readProjectFile(pid, "index.html");
   const html = indexRes.content;
@@ -1237,10 +1770,32 @@ export async function exportProjectSlidesToPptx(
     await loadCssRecursive(cssPath);
   }
 
+  let mergedNotes: Record<number, string> | undefined = speakerNotes;
+  if (availableSet.has("speech.md")) {
+    try {
+      const speechRes = await readProjectFile(pid, "speech.md");
+      const parsed = parseSpeechMarkdown(speechRes.content);
+      if (Object.keys(parsed).length > 0) {
+        mergedNotes = { ...parsed };
+        if (speakerNotes) {
+          for (const [k, v] of Object.entries(speakerNotes)) {
+            const page = Number(k);
+            if (Number.isInteger(page) && page > 0 && v.trim()) {
+              mergedNotes[page] = v;
+            }
+          }
+        }
+      }
+    } catch {
+      /* Missing optional speech.md: skip gracefully */
+    }
+  }
+
   return exportDeckToPptx({
     html,
     css: cssChunks.join("\n"),
     fileName: sanitizePptxFilename(projectName, pid),
-    speakerNotes,
+    speakerNotes: mergedNotes,
+    mode,
   });
 }

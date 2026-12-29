@@ -380,5 +380,111 @@ def test_mounted_web_design_skill_files_exist():
         assert (WEB_DESIGN_SKILLS_DIR / rel).is_file(), f"缺少网页设计技能文件：{rel}"
 
 
+def test_codex_ppt_skills_injected_dynamically_for_slides_only(ws):
+    slides = build_options("slides", None, None, ws, slides_skills=True, slides_style="麦肯锡风格")
+    assert slides.system_prompt.startswith(SLIDES_PROMPT)
+    assert "Codex PPT Skill" in slides.system_prompt
+    assert "当前自动匹配的 Codex PPT 视觉风格：麦肯锡风格" in slides.system_prompt
+    assert "McKinsey" in slides.system_prompt
+    assert "speech.md" in slides.system_prompt
+    assert "严禁" in slides.system_prompt and "scripts/image_gen.py" in slides.system_prompt
+
+    # 未知风格名时安全回退到清爽专业风
+    fallback = build_options("slides", None, None, ws, slides_skills=True, slides_style="不存在的风")
+    assert "当前自动匹配的 Codex PPT 视觉风格：清爽专业风" in fallback.system_prompt
+
+    # engineer 与 team 模式不受 slides_skills 影响
+    assert build_options("engineer", None, None, ws, slides_skills=True).system_prompt == ALEX_PROMPT
+    assert build_options("team", None, None, ws, slides_skills=True).system_prompt == MIKE_PROMPT
+
+
+def test_mounted_codex_ppt_skill_files_exist():
+    from app.agent.personas import CODEX_PPT_DIR, SLIDES_SKILLS_DIR, list_codex_ppt_styles
+
+    for rel in (
+        "codex_ppt_design.md",
+        "README.md",
+        "codex_ppt/SKILL.md",
+        "codex_ppt/LICENSE",
+        "codex_ppt/docs/outline-style-and-sample.md",
+        "codex_ppt/docs/project-assembly-and-reporting.md",
+        "codex_ppt/docs/style-library.md",
+    ):
+        assert (SLIDES_SKILLS_DIR / rel).is_file(), f"缺少 Codex PPT 技能文件：{rel}"
+
+    styles = list_codex_ppt_styles()
+    assert len(styles) == 12
+    for style in ("麦肯锡风格", "清爽专业风", "数据仪表盘风", "科研答辩风", "党政红风格", "创意杂志风"):
+        assert style in styles
+        assert (CODEX_PPT_DIR / "references" / f"{style}.md").is_file()
+
+
+def test_pixel_asset_master_injected_with_palette_for_game_runs(ws):
+    eng = build_options("engineer", None, None, ws, game_skills=True, pixel_palette="PICO-8")
+    assert eng.system_prompt.startswith(ALEX_PROMPT)
+    assert "Pixel Asset Master" in eng.system_prompt
+    assert "当前自动匹配的 Pixel Asset Master 锁定调色板：PICO-8" in eng.system_prompt
+    assert "#FF004D" in eng.system_prompt
+    assert "project_manager.py" in eng.system_prompt and "finalize_assets.py" in eng.system_prompt
+    assert "manifest.json" in eng.system_prompt
+
+    # 未知调色板名安全回退到 DB32
+    fallback = build_options("engineer", None, None, ws, game_skills=True, pixel_palette="UnknownPalette")
+    assert "当前自动匹配的 Pixel Asset Master 锁定调色板：DB32" in fallback.system_prompt
+    assert "#222034" in fallback.system_prompt
+
+    # Team 模式下 Mike / Bob / Alex 收到像素素材规范与同一锁定调色板
+    team = build_options("team", None, None, ws, game_skills=True, pixel_palette="Sweetie 16")
+    assert "Pixel Asset Master" in team.system_prompt
+    assert team.agents is not None
+    assert "Pixel Asset Master" in team.agents["bob"].prompt
+    assert "Sweetie 16" in team.agents["bob"].prompt and "#ffcd75" in team.agents["bob"].prompt
+    assert "Pixel Asset Master" in team.agents["alex"].prompt
+    assert "Sweetie 16" in team.agents["alex"].prompt and "#ffcd75" in team.agents["alex"].prompt
+    assert "Write" not in set(team.agents["bob"].tools)
+
+    # 非游戏运行或 slides 模式不受影响
+    assert "Pixel Asset Master" not in build_options("engineer", None, None, ws, game_skills=False).system_prompt
+    assert build_options("slides", None, None, ws, game_skills=True, pixel_palette="PICO-8").system_prompt == SLIDES_PROMPT
+
+
+def test_mounted_pixel_asset_master_skill_files_exist():
+    from app.agent.personas import GAME_SKILLS_DIR, list_pixel_palettes
+
+    for rel in (
+        "pixel_asset_master.md",
+        "pixel_asset_master/LICENSE",
+        "pixel_asset_master/SKILL.md",
+        "pixel_asset_master/references/shared-standards.md",
+        "pixel_asset_master/references/strategist.md",
+        "pixel_asset_master/references/executor-pixel.md",
+        "pixel_asset_master/scripts/README.md",
+        "pixel_asset_master/templates/design_spec_reference.md",
+        "pixel_asset_master/templates/spec_lock_reference.md",
+        "pixel_asset_master/templates/palettes/palettes_index.json",
+        "pixel_asset_master/templates/sizes/sizes_index.json",
+        "pixel_asset_master/templates/sprites/sprites_index.json",
+        "pixel_asset_master/workflows/batch-animate.md",
+        "pixel_asset_master/workflows/create-palette.md",
+    ):
+        assert (GAME_SKILLS_DIR / rel).is_file(), f"缺少 Pixel Asset Master 技能文件：{rel}"
+
+    palettes = list_pixel_palettes()
+    names = {p["name"] for p in palettes}
+    assert len(palettes) == 8
+    assert names == {
+        "PICO-8",
+        "DB32",
+        "Endesga 32",
+        "Resurrect 64",
+        "Sweetie 16",
+        "Ink 5",
+        "Nuclear Blaze 8",
+        "Mushi 8",
+    }
+
+
+
+
 
 

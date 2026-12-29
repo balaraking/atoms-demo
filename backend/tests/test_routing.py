@@ -6,7 +6,13 @@ import pytest
 
 from app.agent.agui import AguiEncoder
 from app.agent.personas import MIKE_PROMPT, TEAM_AGENTS
-from app.agent.routing import is_game_request, is_web_design_request, resolve_effective_mode
+from app.agent.routing import (
+    is_game_request,
+    is_web_design_request,
+    resolve_effective_mode,
+    resolve_pixel_palette,
+    resolve_slides_style,
+)
 
 
 @pytest.mark.parametrize(
@@ -48,12 +54,38 @@ def test_is_game_request_detects_prompts_projects_and_files():
     assert is_game_request("设计个魂斗罗第一关游戏") is True
     assert is_game_request("做一个像素风横版闯关射击游戏") is True
     assert is_game_request("Build a retro pixel art platformer with boss fight") is True
+    assert is_game_request("用 pixel-asset-master 生成一套 32x32 RPG 像素素材和精灵表") is True
+    assert is_game_request("帮我做一套无缝地形瓦片和帧动画图集") is True
+    assert is_game_request("Create a PICO-8 tileset and sprite sheet") is True
     # 后续微调未提“游戏”，但项目名或工作区文件属于游戏项目
     assert is_game_request("把跳跃改灵敏一点，加上粒子特效", project_name="魂斗罗第一关") is True
     assert is_game_request("优化画面细节", files=["index.html", "src/sprites.js", "src/app.js"]) is True
+    assert is_game_request("调一下无缝拼接", files=["index.html", "src/tiles.js"]) is True
     # 非游戏普通 Web 应用不触发，避免白耗 token
     assert is_game_request("做一个番茄钟和待办清单", project_name="日常待办", files=["index.html", "src/app.js"]) is False
     assert is_game_request("设计一个企业 SaaS 官网首页", project_name="企业官网") is False
+
+
+def test_resolve_pixel_palette_matches_explicit_scenario_and_default():
+    # 显式指定优先于项目名，支持中途切换色盘
+    assert resolve_pixel_palette("帮我切换成 PICO-8 色盘重新绘制", project_name="水墨像素剑客") == "PICO-8"
+    assert resolve_pixel_palette("用 Sweetie 16 生成一套 32x32 精灵") == "Sweetie 16"
+    assert resolve_pixel_palette("使用 Endesga 32 调色板做瓦片集") == "Endesga 32"
+    assert resolve_pixel_palette("用 Resurrect 64 做高精细地形") == "Resurrect 64"
+    assert resolve_pixel_palette("按 Ink 5 风格画黑白像素") == "Ink 5"
+    assert resolve_pixel_palette("用 Nuclear Blaze 8 配色") == "Nuclear Blaze 8"
+    assert resolve_pixel_palette("用 Mushi 8 画自然生态瓦片") == "Mushi 8"
+    assert resolve_pixel_palette("按 DB32 调色板重画") == "DB32"
+    # 按题材画风自动推理
+    assert resolve_pixel_palette("做一套水墨风像素武侠角色动画") == "Ink 5"
+    assert resolve_pixel_palette("画一个可爱萌系 Q版 像素史莱姆") == "Sweetie 16"
+    assert resolve_pixel_palette("生成星露谷风格森林农场瓦片集") == "Mushi 8"
+    assert resolve_pixel_palette("做暗黑工业地牢熔岩关卡像素素材") == "Nuclear Blaze 8"
+    assert resolve_pixel_palette("做个 8-bit 红白机复古小游戏") == "PICO-8"
+    assert resolve_pixel_palette("做一个鲜艳的马里奥风格童话平台跳跃游戏") == "Endesga 32"
+    assert resolve_pixel_palette("做一个高精像素复杂场景 RPG大世界") == "Resurrect 64"
+    # 通用需求安全回退 DB32
+    assert resolve_pixel_palette("做一个经典横版射击像素游戏") == "DB32"
 
 
 def test_is_web_design_request_detects_web_ui_and_skips_games_or_pure_analysis():
@@ -75,6 +107,22 @@ def test_slides_team_and_bugfix_never_auto_escalate():
         "engineer",
         False,
     )
+
+
+def test_resolve_slides_style_matches_explicit_and_scenario_styles():
+    # 显式指定优先于项目名，支持中途切换风格
+    assert resolve_slides_style("帮我改成麦肯锡风格重新排版", project_name="党政年度总结") == "麦肯锡风格"
+    assert resolve_slides_style("用电子墨水杂志风做一份科技演讲") == "电子墨水杂志风"
+    assert resolve_slides_style("请用党政红风格做一份党建汇报") == "党政红风格"
+    # 按演示场景自动推理
+    assert resolve_slides_style("做一份 Q3 经营数据与 KPI 业绩汇报") == "数据仪表盘风"
+    assert resolve_slides_style("准备一份硕士论文答辩和实验结果展示") == "科研答辩风"
+    assert resolve_slides_style("做一份冬季阿勒泰 7 天深度游攻略演示") == "复古扁平插画风"
+    assert resolve_slides_style("设计一份企业数字化转型战略规划与商业模式汇报") == "麦肯锡风格"
+    assert resolve_slides_style("准备一份数据库索引底层原理与架构拆解分享") == "手绘技术解释风"
+    assert resolve_slides_style("帮我做一份 Python 课程教学课件") == "教学课件风"
+    # 模糊需求回退到清爽专业风
+    assert resolve_slides_style("帮我做一份个人年度工作复盘") == "清爽专业风"
 
 
 def test_agui_encoder_preserves_reasoning_agent_and_distinct_handoff_runs():

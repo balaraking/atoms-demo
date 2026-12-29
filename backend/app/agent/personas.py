@@ -15,14 +15,20 @@ AgentDefinition.prompt，零额外工具轮次、不污染项目工作区、严�
 from __future__ import annotations
 
 from functools import lru_cache
+import json
 from pathlib import Path
-from typing import TypedDict
+from typing import Any, TypedDict
 
 from claude_agent_sdk import AgentDefinition
 
 SKILLS_DIR = Path(__file__).resolve().parent / "skills"
 GAME_SKILLS_DIR = SKILLS_DIR / "game"
+PIXEL_ASSET_MASTER_DIR = GAME_SKILLS_DIR / "pixel_asset_master"
+PIXEL_PALETTES_INDEX_PATH = PIXEL_ASSET_MASTER_DIR / "templates" / "palettes" / "palettes_index.json"
 WEB_DESIGN_SKILLS_DIR = SKILLS_DIR / "web_design"
+SLIDES_SKILLS_DIR = SKILLS_DIR / "slides"
+CODEX_PPT_DIR = SLIDES_SKILLS_DIR / "codex_ppt"
+CODEX_PPT_REFERENCES_DIR = CODEX_PPT_DIR / "references"
 _SHARED_CONTRACT_PLACEHOLDER = "{{SHARED_CONTRACT}}"
 
 
@@ -63,6 +69,98 @@ def load_web_design_skill(skill_name: str) -> str:
     """读取 `skills/web_design/` 下的网页设计专项 Skill Markdown（UI Design Skill）。"""
     path = WEB_DESIGN_SKILLS_DIR / f"{skill_name}.md"
     return path.read_text(encoding="utf-8").strip()
+
+
+@lru_cache(maxsize=None)
+def load_slides_skill(skill_name: str) -> str:
+    """读取 `skills/slides/` 下的幻灯片专项 Skill Markdown（Codex PPT Skill）。"""
+    path = SLIDES_SKILLS_DIR / f"{skill_name}.md"
+    return path.read_text(encoding="utf-8").strip()
+
+
+@lru_cache(maxsize=None)
+def list_codex_ppt_styles() -> tuple[str, ...]:
+    """列出 `skills/slides/codex_ppt/references/` 下所有内置风格名称。"""
+    if not CODEX_PPT_REFERENCES_DIR.is_dir():
+        return ()
+    return tuple(sorted(p.stem for p in CODEX_PPT_REFERENCES_DIR.glob("*.md")))
+
+
+@lru_cache(maxsize=None)
+def load_codex_ppt_style_brief(style_name: str) -> str:
+    """按风格名读取对应的 Codex PPT 风格参考文档（找不到时回退到清爽专业风）。"""
+    target = CODEX_PPT_REFERENCES_DIR / f"{style_name}.md"
+    if not target.is_file():
+        target = CODEX_PPT_REFERENCES_DIR / "清爽专业风.md"
+    return target.read_text(encoding="utf-8").strip()
+
+
+def format_codex_ppt_style_prompt(style_name: str | None) -> str:
+    """组装当前轮次命中的 Codex PPT 风格简报与 12 套可选风格目录索引。"""
+    chosen = (style_name or "").strip() or "清爽专业风"
+    available = list_codex_ppt_styles()
+    if chosen not in available and "清爽专业风" in available:
+        chosen = "清爽专业风"
+    brief = load_codex_ppt_style_brief(chosen)
+    catalog_line = "、".join(available)
+    return (
+        f"## 当前自动匹配的 Codex PPT 视觉风格：{chosen}\n"
+        f"- 全部内置风格库（12 套，如用户指定切换请按新风格执行）：{catalog_line}\n"
+        f"- 请将以下风格简报中的色彩、字体层级、版式模式与视觉守则转译为当前幻灯片的 CSS 令牌与内联 SVG 构图"
+        f"（若用户在本轮明确要求了特定底色或视觉主题，优先满足用户明确要求并延续本简报的版式纪律）：\n\n"
+        f"{brief}"
+    )
+
+
+@lru_cache(maxsize=None)
+def list_pixel_palettes() -> tuple[dict[str, Any], ...]:
+    """读取 Pixel Asset Master 内置的 8 套像素调色板索引。"""
+    if not PIXEL_PALETTES_INDEX_PATH.is_file():
+        return ()
+    data = json.loads(PIXEL_PALETTES_INDEX_PATH.read_text(encoding="utf-8"))
+    return tuple(entry for entry in data if isinstance(entry, dict) and entry.get("name"))
+
+
+def load_pixel_palette(palette_name: str | None) -> dict[str, Any]:
+    """按名称读取对应像素调色板（找不到时安全回退到 DB32）。"""
+    palettes = list_pixel_palettes()
+    if not palettes:
+        return {
+            "name": "DB32",
+            "colors": 32,
+            "tags": ["versatile", "indie", "general"],
+            "hex": [],
+            "description": "DawnBringer 32-color palette.",
+        }
+    target = (palette_name or "").strip().lower()
+    if target:
+        for item in palettes:
+            if str(item.get("name", "")).lower() == target:
+                return item
+    for item in palettes:
+        if str(item.get("name", "")).lower() == "db32":
+            return item
+    return palettes[0]
+
+
+def format_pixel_palette_prompt(palette_name: str | None) -> str:
+    """组装当前轮次命中的 Pixel Asset Master 锁定调色板 HEX 色表与目录索引。"""
+    palettes = list_pixel_palettes()
+    chosen = load_pixel_palette(palette_name)
+    name = str(chosen.get("name") or "DB32")
+    colors = chosen.get("colors") or len(chosen.get("hex") or [])
+    tags = "、".join(str(t) for t in (chosen.get("tags") or []))
+    desc = str(chosen.get("description") or "").strip()
+    hex_codes = ", ".join(f"`{code}`" for code in (chosen.get("hex") or []))
+    catalog_line = "、".join(str(p.get("name")) for p in palettes)
+    return (
+        f"## 当前自动匹配的 Pixel Asset Master 锁定调色板：{name}\n"
+        f"- 全部内置像素调色板（{len(palettes)} 套，若用户明确要求切换请按新调色板执行）：{catalog_line}\n"
+        f"- 调色板说明：{desc}（标称 {colors} 色系；标签：{tags}）\n"
+        f"- 核心锁定 HEX 色表（请直接定义为 `PALETTE` 常量并在所有精灵/瓦片像素中严格取色；"
+        f"若用户本轮指定了其他主色调，优先满足用户明确需求并维持整套素材同盘统一）：\n"
+        f"  {hex_codes}"
+    )
 
 
 # 8 位官方角色清单（含主控 Mike 与 7 位 Team 子代理）
@@ -139,10 +237,13 @@ SLIDES_PROMPT = load_skill_prompt("slides")
 
 GAME_DESIGN_OS_PROMPT = load_game_skill("game_design_os")
 GAME_CRAFT_PROMPT = load_game_skill("game_craft")
+PIXEL_ASSET_MASTER_PROMPT = load_game_skill("pixel_asset_master")
 MIKE_GAME_PROMPT = load_game_skill("mike_game")
 
 UI_DESIGN_PROMPT = load_web_design_skill("ui_design")
 MIKE_WEB_DESIGN_PROMPT = load_web_design_skill("mike_web_design")
+
+CODEX_PPT_DESIGN_PROMPT = load_slides_skill("codex_ppt_design")
 
 _IRIS_GAME_LENS = """\
 ## GameDesignOS 竞品拆解视角（游戏专项）
@@ -203,8 +304,8 @@ TEAM_AGENTS: dict[str, AgentDefinition] = {
 
 _GAME_TEAM_ADDONS: dict[str, tuple[str, ...]] = {
     "emma": (GAME_DESIGN_OS_PROMPT,),
-    "bob": (GAME_CRAFT_PROMPT,),
-    "alex": (GAME_DESIGN_OS_PROMPT, GAME_CRAFT_PROMPT),
+    "bob": (GAME_CRAFT_PROMPT, PIXEL_ASSET_MASTER_PROMPT),
+    "alex": (GAME_DESIGN_OS_PROMPT, GAME_CRAFT_PROMPT, PIXEL_ASSET_MASTER_PROMPT),
     "iris": (_IRIS_GAME_LENS,),
     "david": (_DAVID_GAME_LENS,),
 }
@@ -220,11 +321,22 @@ def get_system_prompt(
     mode: str,
     *,
     game_skills: bool = False,
+    pixel_palette: str | None = None,
     web_design_skills: bool = False,
+    slides_skills: bool = False,
+    slides_style: str | None = None,
 ) -> str:
-    """按运行模式返回系统提示词；按需挂载 GameDesignOS/GameCraft 或 UI Design Skill。"""
+    """按运行模式返回系统提示词；按需挂载 GameDesignOS / Pixel Asset Master / UI Design / Codex PPT 专项 Skill。"""
     if mode == "slides":
-        return SLIDES_PROMPT
+        if not slides_skills:
+            return SLIDES_PROMPT
+        return "\n\n".join(
+            (
+                SLIDES_PROMPT,
+                CODEX_PPT_DESIGN_PROMPT,
+                format_codex_ppt_style_prompt(slides_style),
+            )
+        )
     if mode == "team":
         parts = [MIKE_PROMPT]
         if game_skills:
@@ -234,7 +346,14 @@ def get_system_prompt(
         return "\n\n".join(parts)
     parts = [ALEX_PROMPT]
     if game_skills:
-        parts.extend((GAME_DESIGN_OS_PROMPT, GAME_CRAFT_PROMPT))
+        parts.extend(
+            (
+                GAME_DESIGN_OS_PROMPT,
+                GAME_CRAFT_PROMPT,
+                PIXEL_ASSET_MASTER_PROMPT,
+                format_pixel_palette_prompt(pixel_palette),
+            )
+        )
     elif web_design_skills:
         parts.append(UI_DESIGN_PROMPT)
     return "\n\n".join(parts)
@@ -243,9 +362,10 @@ def get_system_prompt(
 def get_team_agents(
     *,
     game_skills: bool = False,
+    pixel_palette: str | None = None,
     web_design_skills: bool = False,
 ) -> dict[str, AgentDefinition]:
-    """返回 Team 模式子代理映射；按需为对应专家拼装游戏或网页设计专项 Skill。"""
+    """返回 Team 模式子代理映射；按需为对应专家拼装游戏、像素素材或网页设计专项 Skill。"""
     addon_map = (
         _GAME_TEAM_ADDONS
         if game_skills
@@ -253,15 +373,19 @@ def get_team_agents(
     )
     if not addon_map:
         return dict(TEAM_AGENTS)
+    palette_addon = format_pixel_palette_prompt(pixel_palette) if game_skills else None
     augmented: dict[str, AgentDefinition] = {}
     for agent_id, base in TEAM_AGENTS.items():
         addons = addon_map.get(agent_id)
         if not addons:
             augmented[agent_id] = base
             continue
+        extra_parts = list(addons)
+        if palette_addon and agent_id in ("bob", "alex"):
+            extra_parts.append(palette_addon)
         augmented[agent_id] = AgentDefinition(
             description=base.description,
-            prompt="\n\n".join((base.prompt, *addons)),
+            prompt="\n\n".join((base.prompt, *extra_parts)),
             tools=list(base.tools or []),
         )
     return augmented
