@@ -31,19 +31,43 @@ CALL_LLM_FN: Callable[..., tuple[str | None, dict | None]] | None = None
 DEFAULT_PROJECT_NAME = "新项目"
 TITLE_TIMEOUT_SECONDS = 12.0
 _MAX_INPUT_CHARS = 800
-_MAX_CJK_TITLE_CHARS = 20
+# 标题正文很短，但推理模型默认先输出思考，思考同样占用 max_tokens：
+# 额度太小时会被思考耗尽，正文为空。首选关闭思考；网关拒绝或忽略 thinking 参数时，
+# 放开思考并给足额度重试一次。
+_TITLE_MAX_TOKENS = 48
+_TITLE_MAX_TOKENS_WITH_THINKING = 2048
+# 标题字数上限（“字”的数法见 _title_units）：中文 10 个字，英文 5 个词
+_MAX_CJK_TITLE_CHARS = 10
+_MAX_LATIN_TITLE_WORDS = 5
 _MAX_LATIN_TITLE_CHARS = 48
+# 本地兜底只会截取原句、不会改写，压不到 10 个字以内，沿用较宽的上限
+_FALLBACK_MAX_CJK_TITLE_CHARS = 20
 
 TITLE_SYSTEM_PROMPT = (
-    "你是一个项目标题生成器。请根据用户的需求描述，提炼一个简洁、准确、自然的项目标题。\n"
+    "你是一个项目标题生成器。请根据用户的需求描述，起一个简洁、准确、自然的项目标题。\n"
     "规则：\n"
     "1. 与用户输入语言保持一致（中文输入输出中文标题，英文输入输出英文标题）。\n"
-    "2. 中文标题控制在 4～16 个字，英文标题控制在 3～7 个词，提炼核心主题，不要机械截取原句。\n"
-    "3. 去掉客套词（如“请帮我”“我想做一个”“能不能”等）和结尾标点。\n"
-    "4. 只输出标题本身，不要加引号、书名号、前缀（如“标题：”）或任何解释。"
+    "2. 标题要短：中文不超过 10 个字，英文不超过 5 个词。只保留最能识别这个项目的词，去掉修饰语和技术细节。\n"
+    "3. 输出前数一下字数：超过 10 个字就再删掉修饰语，直到不超过 10 个字。\n"
+    "4. 去掉客套词（如“请帮我”“我想做一个”“能不能”等）和结尾标点。\n"
+    "5. 只输出标题本身，不要加引号、书名号、前缀（如“标题：”）或任何解释。\n"
+    "示例：\n"
+    "需求：帮我做一个待办清单应用，支持拖拽排序、分类筛选和本地存储\n"
+    "标题：待办清单应用\n"
+    "需求：做一个经典的魂斗罗第一关像素射击游戏，要有雪地堡垒场景和Boss战\n"
+    "标题：魂斗罗射击游戏"
+)
+
+_SHORTEN_TITLE_SYSTEM_PROMPT = (
+    "用户觉得下面的项目标题太长。请换一个更短的标题，保留最能识别这个项目的信息。\n"
+    "规则：\n"
+    "1. 新标题不超过 10 个字，英文不超过 5 个词（连续的字母或数字算 1 个字）。\n"
+    "2. 与原标题语言一致，只输出新标题本身，不要加引号、前缀或任何解释。"
 )
 
 _CJK_RE = re.compile(r"[\u3400-\u9fff\uf900-\ufaff]")
+# “字”的数法：一个汉字（或其他单个字符）算 1 个字；连续的字母/数字串（如 “Vue3”“Q1”）整体算 1 个字
+_TITLE_UNIT_RE = re.compile(r"[A-Za-z0-9]+(?:[.+#][A-Za-z0-9]+)*|\s+|.")
 _MENTION_RE = re.compile(r"(?:^|\s)@[A-Za-z][A-Za-z0-9_-]{1,24}(?=\s|$)")
 _PREFIX_LABEL_RE = re.compile(
     r"^(?:项目标题|项目名称|项目名|标题|题目|主题|名称|Title|Project\s*Title|Project\s*Name|Name|Summary)\s*[:：\-—]\s*",
@@ -101,11 +125,27 @@ def _has_cjk(text: str) -> bool:
     return bool(_CJK_RE.search(text))
 
 
+def _title_units(text: str) -> list[str]:
+    return _TITLE_UNIT_RE.findall(text)
+
+
+def _title_length(text: str) -> int:
+    """标题的字数：含中文时按 _title_units 计，英文按词数计。"""
+    return len(_title_units(text)) if _has_cjk(text) else len(text.split())
+
+
+def _title_limit(text: str) -> int:
+    return _MAX_CJK_TITLE_CHARS if _has_cjk(text) else _MAX_LATIN_TITLE_WORDS
+
+
 def _trim_at_boundary(text: str, max_len: int) -> str:
+    if _has_cjk(text):
+        units = _title_units(text)
+        if len(units) > max_len:
+            text = "".join(units[:max_len]).rstrip("，,、；;：:的了和与及 ")
+        return text
     if len(text) <= max_len:
         return text
-    if _has_cjk(text):
-        return text[:max_len].rstrip("，,、；;：:的了和与及 ")
     cut = text[:max_len]
     last_space = cut.rfind(" ")
     if last_space >= max_len // 2:
@@ -113,8 +153,8 @@ def _trim_at_boundary(text: str, max_len: int) -> str:
     return cut.rstrip(" ,;:-")
 
 
-def clean_generated_title(raw: str | None) -> str:
-    """清洗模型输出的标题：去引号、去前缀、去换行和尾标点、控长度。"""
+def _normalize_generated_title(raw: str | None) -> str:
+    """整理模型输出的标题：去引号、前缀、Markdown 包裹、换行和尾标点，不限制长度。"""
     if not isinstance(raw, str):
         return ""
     lines = [ln.strip() for ln in raw.splitlines() if ln.strip()]
@@ -140,14 +180,17 @@ def clean_generated_title(raw: str | None) -> str:
 
     text = _PREFIX_LABEL_RE.sub("", text).strip()
     text = re.sub(r"\s+", " ", text).strip()
-    text = _TRAILING_PUNCT_RE.sub("", text).strip()
+    return _TRAILING_PUNCT_RE.sub("", text).strip()
+
+
+def clean_generated_title(raw: str | None, max_cjk_chars: int = _MAX_CJK_TITLE_CHARS) -> str:
+    """清洗模型输出的标题：整理格式，并限制在字数上限内（最后手段的截断，按“字”的边界）。"""
+    text = _normalize_generated_title(raw)
     if not text:
         return ""
-
-    limit = _MAX_CJK_TITLE_CHARS if _has_cjk(text) else _MAX_LATIN_TITLE_CHARS
+    limit = max_cjk_chars if _has_cjk(text) else _MAX_LATIN_TITLE_CHARS
     text = _trim_at_boundary(text, limit)
-    text = _TRAILING_PUNCT_RE.sub("", text).strip()
-    return text
+    return _TRAILING_PUNCT_RE.sub("", text).strip()
 
 
 def fallback_summarize_title(message: str | None, mode: str | None = None) -> str:
@@ -190,7 +233,10 @@ def fallback_summarize_title(message: str | None, mode: str | None = None) -> st
         if len(stripped_end) >= 3:
             sentence = stripped_end
         sentence = re.sub(r"^(?:一个|一款|一份|一套|个)\s*", "", sentence).strip() or sentence
-        title = clean_generated_title(sentence)
+        # 去掉客套词后仍超长，且没有可断句的标点：句中硬截会得到半截话，宁可退回默认名
+        if len(sentence) > _FALLBACK_MAX_CJK_TITLE_CHARS:
+            return DEFAULT_PROJECT_NAME
+        title = clean_generated_title(sentence, max_cjk_chars=_FALLBACK_MAX_CJK_TITLE_CHARS)
         if mode == "slides" and title and len(title) <= 14 and not any(
             k in title for k in ("演示", "PPT", "幻灯片", "汇报", "方案", "规划", "报告")
         ):
@@ -278,6 +324,95 @@ def _build_user_prompt(message: str, mode: str | None) -> str:
     return f"{hint}用户输入：\n{trimmed}"
 
 
+def _build_shorten_prompt(title: str, length: int, limit: int, message: str, mode: str | None) -> str:
+    unit = "个字" if _has_cjk(title) else "个词"
+    hint = "（场景：演示文稿/幻灯片）\n" if mode == "slides" else ""
+    return (
+        f"{hint}当前标题（共 {length} {unit}，上限 {limit} {unit}）：{title}\n\n"
+        f"用户原始需求：\n{(message or '').strip()[:_MAX_INPUT_CHARS]}"
+    )
+
+
+def _merge_usage(first: dict | None, second: dict | None) -> dict | None:
+    if not isinstance(first, dict):
+        return second if isinstance(second, dict) else None
+    if not isinstance(second, dict):
+        return first
+    merged = dict(first)
+    for key, value in second.items():
+        if isinstance(value, (int, float)) and isinstance(merged.get(key), (int, float)):
+            merged[key] = merged[key] + value
+        else:
+            merged.setdefault(key, value)
+    return merged
+
+
+def _request_title(
+    system_prompt: str, user_content: str, *, base_url: str, token: str, model: str
+) -> tuple[str | None, dict | None]:
+    """请求一次模型给出的标题；失败时返回 (None, None)。"""
+    anthropic_url = resolve_anthropic_messages_url(base_url)
+    anthropic_headers = {
+        "Content-Type": "application/json",
+        "anthropic-version": "2023-06-01",
+        "x-api-key": token,
+        "Authorization": f"Bearer {token}",
+    }
+    # 依次尝试：① 关闭思考（快且省）；② 放开思考并给足额度（见 _TITLE_MAX_TOKENS_WITH_THINKING）
+    common_payload = {
+        "model": model,
+        "temperature": 0.2,
+        "system": system_prompt,
+        "messages": [{"role": "user", "content": user_content}],
+    }
+    anthropic_payloads = [
+        {**common_payload, "max_tokens": _TITLE_MAX_TOKENS, "thinking": {"type": "disabled"}},
+        {**common_payload, "max_tokens": _TITLE_MAX_TOKENS_WITH_THINKING},
+    ]
+    openai_only = False
+    for payload in anthropic_payloads:
+        try:
+            resp = _http_post_json(anthropic_url, anthropic_headers, payload, TITLE_TIMEOUT_SECONDS)
+        except urllib.error.HTTPError as exc:
+            if exc.code in (400, 422):
+                continue  # 网关不接受该请求体（如不认识 thinking 参数）：换下一种
+            openai_only = exc.code in (404, 405)
+            break
+        except Exception:  # noqa: BLE001
+            break
+        text = extract_text_from_llm_payload(resp)
+        if text:
+            usage = resp.get("usage") if isinstance(resp.get("usage"), dict) else None
+            return text, usage
+        # 有响应但没有正文（如思考占满了输出额度）：换下一种请求体
+    if not openai_only:
+        return None, None
+
+    # 兼容只暴露 OpenAI /v1/chat/completions 的中转网关
+    try:
+        openai_url = resolve_openai_chat_url(base_url)
+        openai_headers = {
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {token}",
+        }
+        # chat/completions 没有通用的“关闭思考”参数，推理模型的思考同样计入 max_tokens，直接给足额度
+        openai_payload = {
+            "model": model,
+            "max_tokens": _TITLE_MAX_TOKENS_WITH_THINKING,
+            "temperature": 0.2,
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_content},
+            ],
+        }
+        resp = _http_post_json(openai_url, openai_headers, openai_payload, TITLE_TIMEOUT_SECONDS)
+        text = extract_text_from_llm_payload(resp)
+        usage = resp.get("usage") if isinstance(resp.get("usage"), dict) else None
+        return (text or None), usage
+    except Exception:  # noqa: BLE001
+        return None, None
+
+
 def _call_llm_sync(
     message: str,
     mode: str | None,
@@ -307,59 +442,24 @@ def _call_llm_sync(
         if db.daily_tokens(db.today()) >= settings.daily_token_budget:
             return None, None
 
-    user_content = _build_user_prompt(message, mode)
-    anthropic_url = resolve_anthropic_messages_url(base_url)
-    anthropic_headers = {
-        "Content-Type": "application/json",
-        "anthropic-version": "2023-06-01",
-        "x-api-key": token,
-        "Authorization": f"Bearer {token}",
-    }
-    anthropic_payload = {
-        "model": resolved_model,
-        "max_tokens": 48,
-        "temperature": 0.2,
-        "system": TITLE_SYSTEM_PROMPT,
-        "messages": [{"role": "user", "content": user_content}],
-    }
-    try:
-        resp = _http_post_json(
-            anthropic_url, anthropic_headers, anthropic_payload, TITLE_TIMEOUT_SECONDS
-        )
-        text = extract_text_from_llm_payload(resp)
-        usage = resp.get("usage") if isinstance(resp.get("usage"), dict) else None
-        if text:
-            return text, usage
-    except urllib.error.HTTPError as exc:
-        if exc.code not in (404, 405):
-            return None, None
-        # 兼容只暴露 OpenAI /v1/chat/completions 的中转网关
-        try:
-            openai_url = resolve_openai_chat_url(base_url)
-            openai_headers = {
-                "Content-Type": "application/json",
-                "Authorization": f"Bearer {token}",
-            }
-            openai_payload = {
-                "model": resolved_model,
-                "max_tokens": 48,
-                "temperature": 0.2,
-                "messages": [
-                    {"role": "system", "content": TITLE_SYSTEM_PROMPT},
-                    {"role": "user", "content": user_content},
-                ],
-            }
-            resp = _http_post_json(
-                openai_url, openai_headers, openai_payload, TITLE_TIMEOUT_SECONDS
-            )
-            text = extract_text_from_llm_payload(resp)
-            usage = resp.get("usage") if isinstance(resp.get("usage"), dict) else None
-            return (text or None), usage
-        except Exception:  # noqa: BLE001
-            return None, None
-    except Exception:  # noqa: BLE001
+    request = dict(base_url=base_url, token=token, model=resolved_model)
+    text, usage = _request_title(TITLE_SYSTEM_PROMPT, _build_user_prompt(message, mode), **request)
+    if not text:
         return None, None
-    return None, None
+
+    # 模型数不准字数：标题超长时把实际字数告诉它，请它再改短一次——硬截会得到半截话
+    title = _normalize_generated_title(text)
+    length, limit = _title_length(title), _title_limit(title)
+    if length <= limit:
+        return text, usage
+    shorter, extra_usage = _request_title(
+        _SHORTEN_TITLE_SYSTEM_PROMPT,
+        _build_shorten_prompt(title, length, limit, message, mode),
+        **request,
+    )
+    if not shorter:
+        return text, usage
+    return shorter, _merge_usage(usage, extra_usage)
 
 
 def _emit_title_updated(buses: list[Any], project_id: str, name: str) -> None:
@@ -453,7 +553,10 @@ async def _run_auto_title(
             except Exception:  # noqa: BLE001
                 pass
 
-        title = clean_generated_title(raw_title) or fallback_summarize_title(message, mode=mode)
+        ai_title = clean_generated_title(raw_title)
+        if not ai_title:
+            sys.stderr.write("[title_gen] AI 标题不可用，改用本地兜底标题\n")
+        title = ai_title or fallback_summarize_title(message, mode=mode)
         result = _persist_auto_title(project_id, title)
         if result is None:
             return None

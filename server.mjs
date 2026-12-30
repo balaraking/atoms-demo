@@ -759,13 +759,35 @@ function workspaceToDto(ws) {
 
 const DEFAULT_AUTO_PROJECT_NAME = "新项目";
 const TITLE_SYSTEM_PROMPT = [
-  "你是一个项目标题生成器。请根据用户的需求描述，提炼一个简洁、准确、自然的项目标题。",
+  "你是一个项目标题生成器。请根据用户的需求描述，起一个简洁、准确、自然的项目标题。",
   "规则：",
   "1. 与用户输入语言保持一致（中文输入输出中文标题，英文输入输出英文标题）。",
-  "2. 中文标题控制在 4～16 个字，英文标题控制在 3～7 个词，提炼核心主题，不要机械截取原句。",
-  "3. 去掉客套词（如“请帮我”“我想做一个”“能不能”等）和结尾标点。",
-  "4. 只输出标题本身，不要加引号、书名号、前缀（如“标题：”）或任何解释。",
+  "2. 标题要短：中文不超过 10 个字，英文不超过 5 个词。只保留最能识别这个项目的词，去掉修饰语和技术细节。",
+  "3. 输出前数一下字数：超过 10 个字就再删掉修饰语，直到不超过 10 个字。",
+  "4. 去掉客套词（如“请帮我”“我想做一个”“能不能”等）和结尾标点。",
+  "5. 只输出标题本身，不要加引号、书名号、前缀（如“标题：”）或任何解释。",
+  "示例：",
+  "需求：帮我做一个待办清单应用，支持拖拽排序、分类筛选和本地存储",
+  "标题：待办清单应用",
+  "需求：做一个经典的魂斗罗第一关像素射击游戏，要有雪地堡垒场景和Boss战",
+  "标题：魂斗罗射击游戏",
 ].join("\n");
+const SHORTEN_TITLE_SYSTEM_PROMPT = [
+  "用户觉得下面的项目标题太长。请换一个更短的标题，保留最能识别这个项目的信息。",
+  "规则：",
+  "1. 新标题不超过 10 个字，英文不超过 5 个词（连续的字母或数字算 1 个字）。",
+  "2. 与原标题语言一致，只输出新标题本身，不要加引号、前缀或任何解释。",
+].join("\n");
+// 标题正文很短，但推理模型默认先输出思考，思考同样占用 max_tokens：额度太小时会被
+// 思考耗尽、正文为空。首选关闭思考；网关拒绝或忽略 thinking 参数时，放开思考并给足额度重试一次。
+const TITLE_MAX_TOKENS = 48;
+const TITLE_MAX_TOKENS_WITH_THINKING = 2048;
+// 标题字数上限（“字”的数法见 titleUnits）
+const MAX_CJK_TITLE_CHARS = 10;
+const MAX_LATIN_TITLE_WORDS = 5;
+const MAX_LATIN_TITLE_CHARS = 48;
+// 本地兜底只会截取原句、不会改写，压不到 10 个字以内，沿用较宽的上限
+const FALLBACK_MAX_CJK_TITLE_CHARS = 20;
 
 const inflightTitles = new Map();
 
@@ -773,7 +795,21 @@ function hasCjk(text) {
   return /[\u3400-\u9fff\uf900-\ufaff]/.test(text);
 }
 
-function cleanGeneratedTitle(raw) {
+// “字”的数法：一个汉字（或其他单个字符）算 1 个字；连续的字母/数字串（如 “Vue3”“Q1”）整体算 1 个字
+function titleUnits(text) {
+  return text.match(/[A-Za-z0-9]+(?:[.+#][A-Za-z0-9]+)*|\s+|./g) || [];
+}
+
+function titleLength(text) {
+  return hasCjk(text) ? titleUnits(text).length : text.trim().split(/\s+/).filter(Boolean).length;
+}
+
+function titleLimit(text) {
+  return hasCjk(text) ? MAX_CJK_TITLE_CHARS : MAX_LATIN_TITLE_WORDS;
+}
+
+// 整理模型输出的标题：去引号、前缀、Markdown 包裹、换行和尾标点，不限制长度
+function normalizeGeneratedTitle(raw) {
   if (typeof raw !== "string") return "";
   const firstLine = raw
     .split(/\r?\n/)
@@ -815,7 +851,7 @@ function cleanGeneratedTitle(raw) {
       }
     }
   }
-  text = text
+  return text
     .replace(
       /^(?:项目标题|项目名称|项目名|标题|题目|主题|名称|Title|Project\s*Title|Project\s*Name|Name|Summary)\s*[:：\-—]\s*/i,
       "",
@@ -823,17 +859,22 @@ function cleanGeneratedTitle(raw) {
     .replace(/\s+/g, " ")
     .replace(/[\s。\.！!？\?，,；;：:、…~·\-—]+$/, "")
     .trim();
+}
+
+// 整理格式，并限制在字数上限内（最后手段的截断，按“字”的边界）
+function cleanGeneratedTitle(raw, maxCjkChars = MAX_CJK_TITLE_CHARS) {
+  let text = normalizeGeneratedTitle(raw);
   if (!text) return "";
-  const maxLen = hasCjk(text) ? 20 : 48;
-  if (text.length > maxLen) {
-    if (hasCjk(text)) {
-      text = text.slice(0, maxLen).replace(/[，,、；;：:的了和与及\s]+$/, "");
-    } else {
-      let cut = text.slice(0, maxLen);
-      const lastSpace = cut.lastIndexOf(" ");
-      if (lastSpace >= Math.floor(maxLen / 2)) cut = cut.slice(0, lastSpace);
-      text = cut.replace(/[\s,;:\-]+$/, "");
+  if (hasCjk(text)) {
+    const units = titleUnits(text);
+    if (units.length > maxCjkChars) {
+      text = units.slice(0, maxCjkChars).join("").replace(/[，,、；;：:的了和与及\s]+$/, "");
     }
+  } else if (text.length > MAX_LATIN_TITLE_CHARS) {
+    let cut = text.slice(0, MAX_LATIN_TITLE_CHARS);
+    const lastSpace = cut.lastIndexOf(" ");
+    if (lastSpace >= Math.floor(MAX_LATIN_TITLE_CHARS / 2)) cut = cut.slice(0, lastSpace);
+    text = cut.replace(/[\s,;:\-]+$/, "");
   }
   return text.replace(/[\s。\.！!？\?，,；;：:、…~·\-—]+$/, "").trim();
 }
@@ -879,7 +920,9 @@ function fallbackSummarizeTitle(message, mode) {
       .trim();
     if (strippedEnd.length >= 3) sentence = strippedEnd;
     sentence = sentence.replace(/^(?:一个|一款|一份|一套|个)\s*/, "").trim() || sentence;
-    let title = cleanGeneratedTitle(sentence);
+    // 去掉客套词后仍超长，且没有可断句的标点：句中硬截会得到半截话，宁可退回默认名
+    if (sentence.length > FALLBACK_MAX_CJK_TITLE_CHARS) return DEFAULT_AUTO_PROJECT_NAME;
+    let title = cleanGeneratedTitle(sentence, FALLBACK_MAX_CJK_TITLE_CHARS);
     if (
       mode === "slides" &&
       title &&
@@ -927,6 +970,80 @@ function extractTextFromLlmPayload(data) {
   return "";
 }
 
+// 请求一次模型给出的标题；失败时返回空串
+async function requestTitle({ systemPrompt, userContent, baseUrl, token, model }) {
+  const anthropicUrl = baseUrl.endsWith("/v1/messages")
+    ? baseUrl
+    : baseUrl.endsWith("/v1")
+      ? `${baseUrl}/messages`
+      : `${baseUrl}/v1/messages`;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 12_000);
+  try {
+    // 依次尝试：① 关闭思考（快且省）；② 放开思考并给足额度
+    const common = { model, temperature: 0.2, system: systemPrompt, messages: [{ role: "user", content: userContent }] };
+    for (const payload of [
+      { ...common, max_tokens: TITLE_MAX_TOKENS, thinking: { type: "disabled" } },
+      { ...common, max_tokens: TITLE_MAX_TOKENS_WITH_THINKING },
+    ]) {
+      const res = await fetch(anthropicUrl, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "anthropic-version": "2023-06-01",
+          "x-api-key": token,
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify(payload),
+        signal: controller.signal,
+      });
+      if (res.ok) {
+        const data = await res.json().catch(() => null);
+        const text = extractTextFromLlmPayload(data);
+        if (text) return text;
+        // 有响应但没有正文（如思考占满了输出额度）：换下一种请求体
+      } else if (res.status === 400 || res.status === 422) {
+        // 网关不接受该请求体（如不认识 thinking 参数）：换下一种
+      } else if (res.status === 404 || res.status === 405) {
+        // 兼容只暴露 OpenAI /v1/chat/completions 的中转网关
+        const openaiUrl = baseUrl.endsWith("/v1/chat/completions")
+          ? baseUrl
+          : baseUrl.endsWith("/v1")
+            ? `${baseUrl}/chat/completions`
+            : `${baseUrl}/v1/chat/completions`;
+        const res2 = await fetch(openaiUrl, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${token}`,
+          },
+          // chat/completions 没有通用的“关闭思考”参数，推理模型的思考同样计入 max_tokens，直接给足额度
+          body: JSON.stringify({
+            model,
+            max_tokens: TITLE_MAX_TOKENS_WITH_THINKING,
+            temperature: 0.2,
+            messages: [
+              { role: "system", content: systemPrompt },
+              { role: "user", content: userContent },
+            ],
+          }),
+          signal: controller.signal,
+        });
+        if (res2.ok) return extractTextFromLlmPayload(await res2.json().catch(() => null));
+        return "";
+      } else {
+        return "";
+      }
+    }
+  } catch {
+    return "";
+  } finally {
+    clearTimeout(timer);
+  }
+  return "";
+}
+
 async function callLlmForTitle({ message, mode, model, byok }) {
   const isByok = Boolean(byok && byok.base_url && byok.token);
   const baseUrl = String(
@@ -947,72 +1064,28 @@ async function callLlmForTitle({ message, mode, model, byok }) {
   const resolvedModel =
     String(model || (isByok ? byok.model : "") || MODELS[0] || "claude-haiku-4-5").trim();
   const hint = mode === "slides" ? "（场景：演示文稿/幻灯片）\n" : "";
-  const userContent = `${hint}用户输入：\n${String(message || "").trim().slice(0, 800)}`;
+  const originalRequest = String(message || "").trim().slice(0, 800);
+  const request = { baseUrl, token, model: resolvedModel };
 
-  const anthropicUrl = baseUrl.endsWith("/v1/messages")
-    ? baseUrl
-    : baseUrl.endsWith("/v1")
-      ? `${baseUrl}/messages`
-      : `${baseUrl}/v1/messages`;
+  const text = await requestTitle({
+    ...request,
+    systemPrompt: TITLE_SYSTEM_PROMPT,
+    userContent: `${hint}用户输入：\n${originalRequest}`,
+  });
+  if (!text) return "";
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 12_000);
-  try {
-    const res = await fetch(anthropicUrl, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "anthropic-version": "2023-06-01",
-        "x-api-key": token,
-        Authorization: `Bearer ${token}`,
-      },
-      body: JSON.stringify({
-        model: resolvedModel,
-        max_tokens: 48,
-        temperature: 0.2,
-        system: TITLE_SYSTEM_PROMPT,
-        messages: [{ role: "user", content: userContent }],
-      }),
-      signal: controller.signal,
-    });
-    if (res.ok) {
-      const data = await res.json().catch(() => null);
-      const text = extractTextFromLlmPayload(data);
-      if (text) return text;
-    } else if (res.status === 404 || res.status === 405) {
-      const openaiUrl = baseUrl.endsWith("/v1/chat/completions")
-        ? baseUrl
-        : baseUrl.endsWith("/v1")
-          ? `${baseUrl}/chat/completions`
-          : `${baseUrl}/v1/chat/completions`;
-      const res2 = await fetch(openaiUrl, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({
-          model: resolvedModel,
-          max_tokens: 48,
-          temperature: 0.2,
-          messages: [
-            { role: "system", content: TITLE_SYSTEM_PROMPT },
-            { role: "user", content: userContent },
-          ],
-        }),
-        signal: controller.signal,
-      });
-      if (res2.ok) {
-        const data2 = await res2.json().catch(() => null);
-        return extractTextFromLlmPayload(data2);
-      }
-    }
-  } catch {
-    return "";
-  } finally {
-    clearTimeout(timer);
-  }
-  return "";
+  // 模型数不准字数：标题超长时把实际字数告诉它，请它再改短一次——硬截会得到半截话
+  const title = normalizeGeneratedTitle(text);
+  const length = titleLength(title);
+  const limit = titleLimit(title);
+  if (length <= limit) return text;
+  const unit = hasCjk(title) ? "个字" : "个词";
+  const shorter = await requestTitle({
+    ...request,
+    systemPrompt: SHORTEN_TITLE_SYSTEM_PROMPT,
+    userContent: `${hint}当前标题（共 ${length} ${unit}，上限 ${limit} ${unit}）：${title}\n\n用户原始需求：\n${originalRequest}`,
+  });
+  return shorter || text;
 }
 
 async function summarizeProjectTitle(project, payload) {
