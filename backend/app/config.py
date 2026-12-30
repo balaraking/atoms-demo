@@ -36,6 +36,19 @@ class Settings:
     rate_limit_rpm: int = 120
     max_file_bytes: int = 512 * 1024
     max_snapshots_per_project: int = 30
+    # 独立执行沙箱（auto = 优先 Docker 兄弟容器，不可用时自动降级受限子进程）
+    sandbox_mode: str = "auto"
+    sandbox_docker_host: str = ""
+    sandbox_image: str = "node:22-alpine"
+    sandbox_network: str = ""
+    sandbox_data_volume: str = ""
+    sandbox_host_data_dir: str = ""
+    sandbox_idle_timeout_sec: int = 600
+    sandbox_exec_timeout_sec: int = 30
+    sandbox_memory_mb: int = 512
+    sandbox_cpus: float = 1.0
+    sandbox_pids_limit: int = 128
+    sandbox_agent_tool: bool = True
 
     @property
     def workspaces_dir(self) -> Path:
@@ -110,6 +123,19 @@ def get_settings() -> Settings:
         rate_limit_rpm=max(0, int(os.environ.get("ATOMS_RATE_LIMIT_RPM", "120"))),
         max_file_bytes=max(1024, int(os.environ.get("ATOMS_MAX_FILE_BYTES", str(512 * 1024)))),
         max_snapshots_per_project=max(1, int(os.environ.get("ATOMS_MAX_SNAPSHOTS", "30"))),
+        sandbox_mode=os.environ.get("ATOMS_SANDBOX_MODE", "auto").strip().lower() or "auto",
+        sandbox_docker_host=os.environ.get("ATOMS_SANDBOX_DOCKER_HOST", "").strip(),
+        sandbox_image=os.environ.get("ATOMS_SANDBOX_IMAGE", "node:22-alpine").strip() or "node:22-alpine",
+        sandbox_network=os.environ.get("ATOMS_SANDBOX_NETWORK", "").strip(),
+        sandbox_data_volume=os.environ.get("ATOMS_SANDBOX_DATA_VOLUME", "").strip(),
+        sandbox_host_data_dir=os.environ.get("ATOMS_SANDBOX_HOST_DATA_DIR", "").strip(),
+        sandbox_idle_timeout_sec=max(60, int(os.environ.get("ATOMS_SANDBOX_IDLE_TIMEOUT_SEC", "600"))),
+        sandbox_exec_timeout_sec=max(5, int(os.environ.get("ATOMS_SANDBOX_EXEC_TIMEOUT_SEC", "30"))),
+        sandbox_memory_mb=max(128, int(os.environ.get("ATOMS_SANDBOX_MEMORY_MB", "512"))),
+        sandbox_cpus=max(0.25, float(os.environ.get("ATOMS_SANDBOX_CPUS", "1.0"))),
+        sandbox_pids_limit=max(32, int(os.environ.get("ATOMS_SANDBOX_PIDS_LIMIT", "128"))),
+        sandbox_agent_tool=os.environ.get("ATOMS_SANDBOX_AGENT_TOOL", "1").strip().lower()
+        not in ("0", "false", "no", "off"),
     )
 
 

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 
 import { buildAutofixBody, readByok, type ByokConfig } from "../byok";
 import ApiConfigModal from "../components/ApiConfigModal.vue";
@@ -8,12 +8,21 @@ import EditorPane from "../components/EditorPane.vue";
 import HomeBrandButton from "../components/HomeBrandButton.vue";
 import PreviewPane from "../components/PreviewPane.vue";
 import ProjectTitle from "../components/ProjectTitle.vue";
+import SandboxControlBar from "../components/SandboxControlBar.vue";
 import TerminalPane from "../components/TerminalPane.vue";
 import VersionsPane from "../components/VersionsPane.vue";
 import { useProjectRun } from "../composables/useProjectRun";
+import { useSandbox } from "../composables/useSandbox";
+import {
+  buildPreviewBaseUrl,
+  isDynamicProjectFiles,
+  resolveEffectivePreviewMode,
+  resolveSandboxAutoAction,
+  type SandboxAutoTrigger,
+} from "../sandboxState";
 import { useAguiStore } from "../stores/agui";
 import { useByokStore } from "../stores/byok";
-import type { ChatUpdatePayload, Mode, PreviewError } from "../types";
+import type { ChatUpdatePayload, Mode, PreviewError, PreviewModePreference } from "../types";
 
 const props = defineProps<{ pid: string }>();
 const agui = useAguiStore();
@@ -42,6 +51,124 @@ const tab = ref<"preview" | "editor" | "terminal" | "versions">("preview");
 const chatCollapsed = ref(false);
 const previewMobile = ref(false);
 const previewReloadTick = ref(0);
+const previewPreference = ref<PreviewModePreference>("auto");
+const userManuallyStopped = ref(false);
+const pendingBuildAutoSync = ref(false);
+let autoSyncInFlight = false;
+
+const sandbox = useSandbox(() => props.pid);
+
+const isDynamicProject = computed(() => isDynamicProjectFiles(detail.value?.files ?? []));
+
+const activePreviewChannel = computed(() =>
+  resolveEffectivePreviewMode({
+    preference: previewPreference.value,
+    sandboxStatus: sandbox.status.value?.status,
+    sandboxPreviewReady: Boolean(sandbox.status.value?.preview_ready),
+    isDynamicProject: isDynamicProject.value,
+  }),
+);
+
+const externalPreviewUrl = computed(() =>
+  buildPreviewBaseUrl(
+    props.pid,
+    activePreviewChannel.value === "sandbox" ? "sandbox" : "static",
+  ),
+);
+
+async function onStartSandbox() {
+  userManuallyStopped.value = false;
+  const res = await sandbox.start();
+  if (res?.preview_ready) {
+    previewReloadTick.value++;
+  }
+}
+
+async function onRestartSandbox() {
+  userManuallyStopped.value = false;
+  const res = await sandbox.restart();
+  if (res?.preview_ready) {
+    previewReloadTick.value++;
+  }
+}
+
+async function onStopSandbox() {
+  userManuallyStopped.value = true;
+  await sandbox.stop();
+}
+
+async function onExecSandbox(command: string) {
+  await sandbox.exec(command);
+}
+
+async function syncDynamicSandbox(trigger: SandboxAutoTrigger) {
+  if (autoSyncInFlight) return;
+  const files = detail.value?.files ?? [];
+  const action = resolveSandboxAutoAction({
+    files,
+    sandboxStatus: sandbox.status.value?.status,
+    sandboxLoading: sandbox.loading.value,
+    previewPreference: previewPreference.value,
+    runActive: agui.runActive,
+    actionBusy: sandbox.actionBusy.value,
+    userManuallyStopped: userManuallyStopped.value,
+    trigger,
+  });
+  if (action === "none") return;
+  pendingBuildAutoSync.value = false;
+  autoSyncInFlight = true;
+  try {
+    const res = action === "restart" ? await sandbox.restart() : await sandbox.start();
+    if (res?.preview_ready) {
+      previewReloadTick.value++;
+    }
+  } finally {
+    autoSyncInFlight = false;
+  }
+}
+
+watch(
+  () => props.pid,
+  () => {
+    userManuallyStopped.value = false;
+    pendingBuildAutoSync.value = false;
+  },
+);
+
+watch(
+  () => agui.runActive,
+  (active, prevActive) => {
+    if (prevActive && !active) {
+      userManuallyStopped.value = false;
+      pendingBuildAutoSync.value = true;
+      void syncDynamicSandbox("build-finished");
+    }
+  },
+);
+
+watch(
+  () =>
+    [
+      detail.value?.files ?? [],
+      sandbox.status.value?.status ?? null,
+      sandbox.loading.value,
+      agui.runActive,
+      previewPreference.value,
+    ] as const,
+  ([files, , sbLoading, runActive]) => {
+    if (runActive || !detail.value || sbLoading) return;
+    if (pendingBuildAutoSync.value) {
+      if (isDynamicProjectFiles(files)) {
+        void syncDynamicSandbox("build-finished");
+      } else {
+        pendingBuildAutoSync.value = false;
+      }
+      return;
+    }
+    void syncDynamicSandbox("load");
+  },
+  { flush: "post" },
+);
 
 async function onSend(payload: {
   message: string;
@@ -62,7 +189,9 @@ async function onAutofix(errors: PreviewError[]) {
 }
 
 async function onWorkspaceChanged() {
+  userManuallyStopped.value = false;
   await loadDetail();
+  await syncDynamicSandbox("workspace-changed");
   agui.requestPreviewReload();
 }
 
@@ -253,11 +382,13 @@ function fmtDuration(ms: number | null): string {
             <svg class="w-3.5 h-3.5 text-[#71717A]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
               <path stroke-linecap="round" stroke-linejoin="round" d="M3 10.5L12 3l9 7.5V20a1 1 0 01-1 1h-5.5v-6.5h-5V21H4a1 1 0 01-1-1v-9.5z" />
             </svg>
-            <span class="min-w-[96px] text-center text-[#27272A] font-medium">首页</span>
+            <span class="min-w-[96px] text-center text-[#27272A] font-medium">
+              {{ activePreviewChannel === "sandbox" ? "沙箱反代" : "静态预览" }}
+            </span>
           </div>
 
           <a
-            :href="`/preview/${pid}/`"
+            :href="externalPreviewUrl"
             target="_blank"
             aria-label="在新窗口打开预览"
             title="新窗口打开（受 CSP sandbox 隔离）"
@@ -354,30 +485,62 @@ function fmtDuration(ms: number | null): string {
         "
         aria-label="项目工作区"
       >
-        <PreviewPane
-          v-show="tab === 'preview'"
-          :pid="pid"
-          :files="detail?.files ?? []"
-          :loading="isProjectLoading"
-          :mobile="previewMobile"
-          :reload-tick="previewReloadTick"
-          @autofix="onAutofix"
+        <SandboxControlBar
+          :status="sandbox.status.value"
+          :loading="sandbox.loading.value"
+          :action-busy="sandbox.actionBusy.value"
+          :action-error="sandbox.actionError.value"
+          :preview-preference="previewPreference"
+          :show-preview-switcher="tab === 'preview'"
+          :is-dynamic-project="isDynamicProject"
+          @start="onStartSandbox"
+          @restart="onRestartSandbox"
+          @stop="onStopSandbox"
+          @open-terminal="tab = 'terminal'"
+          @update:preview-preference="(p) => (previewPreference = p)"
         />
-        <EditorPane
-          v-show="tab === 'editor'"
-          :pid="pid"
-          :files="detail?.files ?? []"
-          :disabled="agui.runActive"
-          @saved="onWorkspaceChanged"
-        />
-        <TerminalPane v-show="tab === 'terminal'" />
-        <VersionsPane
-          v-show="tab === 'versions'"
-          :pid="pid"
-          :versions="detail?.versions ?? []"
-          :disabled="agui.runActive"
-          @restored="onWorkspaceChanged"
-        />
+        <div class="flex-1 min-h-0 flex flex-col">
+          <PreviewPane
+            v-show="tab === 'preview'"
+            :pid="pid"
+            :files="detail?.files ?? []"
+            :loading="isProjectLoading"
+            :mobile="previewMobile"
+            :reload-tick="previewReloadTick"
+            :sandbox-status="sandbox.status.value"
+            :preview-preference="previewPreference"
+            :sandbox-action-busy="sandbox.actionBusy.value"
+            @autofix="onAutofix"
+            @start-sandbox="onStartSandbox"
+            @switch-static="previewPreference = 'static'"
+          />
+          <EditorPane
+            v-show="tab === 'editor'"
+            :pid="pid"
+            :files="detail?.files ?? []"
+            :disabled="agui.runActive"
+            @saved="onWorkspaceChanged"
+          />
+          <TerminalPane
+            v-show="tab === 'terminal'"
+            :sandbox-status="sandbox.status.value"
+            :sandbox-logs="sandbox.logs.value"
+            :sandbox-action-busy="sandbox.actionBusy.value"
+            :sandbox-exec-busy="sandbox.execBusy.value"
+            :sandbox-last-exec="sandbox.lastExec.value"
+            :sandbox-error="sandbox.actionError.value"
+            @start-sandbox="onStartSandbox"
+            @exec-command="onExecSandbox"
+            @clear-sandbox-logs="sandbox.clearLogs()"
+          />
+          <VersionsPane
+            v-show="tab === 'versions'"
+            :pid="pid"
+            :versions="detail?.versions ?? []"
+            :disabled="agui.runActive"
+            @restored="onWorkspaceChanged"
+          />
+        </div>
       </section>
     </div>
 

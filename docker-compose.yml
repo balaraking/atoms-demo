@@ -1,4 +1,27 @@
 services:
+  # 最小权限 Docker Socket Proxy（可选：启动 `--profile sandbox` 时启用兄弟容器隔离；
+  # 不启用时主容器自动降级为受限子进程沙箱，无需修改任何代码）
+  docker-proxy:
+    image: tecnativa/docker-socket-proxy:0.3
+    profiles: ["sandbox"]
+    restart: unless-stopped
+    environment:
+      CONTAINERS: 1
+      EXEC: 1
+      POST: 1
+      DELETE: 1
+      NETWORKS: 1
+      INFO: 1
+      PING: 1
+      IMAGES: 0
+      VOLUMES: 0
+      SWARM: 0
+      SYSTEM: 0
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks:
+      - atoms-sandbox-net
+
   atoms-demo:
     build: .
     image: atoms-demo:local
@@ -8,10 +31,27 @@ services:
     # 复制 backend/.env.example 为 backend/.env 并填入网关凭证
     env_file:
       - backend/.env
+    environment:
+      # 启用 docker-proxy profile 时自动通过兄弟容器隔离运行沙箱；未启动时自动降级受限子进程
+      ATOMS_SANDBOX_MODE: auto
+      ATOMS_SANDBOX_DOCKER_HOST: http://docker-proxy:2375
+      ATOMS_SANDBOX_NETWORK: atoms-sandbox-net
+      ATOMS_SANDBOX_DATA_VOLUME: atoms-data
+      ATOMS_SANDBOX_IMAGE: node:22-alpine
+      ATOMS_SANDBOX_IDLE_TIMEOUT_SEC: "600"
     volumes:
       - atoms-data:/data
+    networks:
+      - atoms-sandbox-net
     # 本机即生产：Docker 重启或机器重启后自动拉起
     restart: unless-stopped
 
+networks:
+  atoms-sandbox-net:
+    name: atoms-sandbox-net
+    driver: bridge
+
 volumes:
   atoms-data:
+    name: atoms-data
+

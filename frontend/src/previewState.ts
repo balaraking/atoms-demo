@@ -35,10 +35,12 @@ export async function probePreviewReady(
   pid: string,
   signal?: AbortSignal,
   fetchImpl: typeof fetch = fetch,
+  baseUrl?: string,
 ): Promise<boolean> {
   if (!pid) return false;
+  const target = baseUrl || `/preview/${pid}/`;
   try {
-    const res = await fetchImpl(`/preview/${pid}/`, {
+    const res = await fetchImpl(target, {
       method: "HEAD",
       cache: "no-store",
       signal,

@@ -17,8 +17,13 @@ import {
   sanitizeStorageData,
   writeLocalPreviewStorage,
 } from "../previewStorage";
+import {
+  buildPreviewBaseUrl,
+  isDynamicProjectFiles,
+  resolveEffectivePreviewMode,
+} from "../sandboxState";
 import { useAguiStore } from "../stores/agui";
-import type { PreviewError } from "../types";
+import type { PreviewError, PreviewModePreference, SandboxStatus } from "../types";
 
 const props = withDefaults(
   defineProps<{
@@ -27,11 +32,26 @@ const props = withDefaults(
     loading?: boolean;
     mobile?: boolean;
     reloadTick?: number;
+    sandboxStatus?: SandboxStatus | null;
+    previewPreference?: PreviewModePreference;
+    sandboxActionBusy?: "start" | "restart" | "stop" | null;
   }>(),
-  { files: () => [], loading: false, mobile: false, reloadTick: 0 },
+  {
+    files: () => [],
+    loading: false,
+    mobile: false,
+    reloadTick: 0,
+    sandboxStatus: null,
+    previewPreference: "auto",
+    sandboxActionBusy: null,
+  },
 );
 
-const emit = defineEmits<{ autofix: [errors: PreviewError[]] }>();
+const emit = defineEmits<{
+  autofix: [errors: PreviewError[]];
+  startSandbox: [];
+  switchStatic: [];
+}>();
 
 const agui = useAguiStore();
 const { reloadTick } = usePreviewReload(toRef(props, "reloadTick"));
@@ -51,14 +71,56 @@ let storageDirty = false;
 let storageSaveTimer: ReturnType<typeof setTimeout> | null = null;
 
 const hasIndex = computed(() => hasIndexHtml(props.files));
+const isDynamic = computed(() => isDynamicProjectFiles(props.files));
+const effectiveChannel = computed(() =>
+  resolveEffectivePreviewMode({
+    preference: props.previewPreference,
+    sandboxStatus: props.sandboxStatus?.status,
+    sandboxPreviewReady: Boolean(props.sandboxStatus?.preview_ready),
+    isDynamicProject: isDynamic.value,
+  }),
+);
+const isSandboxBooting = computed(
+  () =>
+    effectiveChannel.value === "sandbox-stopped" &&
+    (props.sandboxActionBusy === "start" ||
+      props.sandboxActionBusy === "restart" ||
+      props.sandboxStatus?.status === "starting" ||
+      (isDynamic.value && props.sandboxStatus === null)),
+);
+const isSandboxStoppedState = computed(
+  () => effectiveChannel.value === "sandbox-stopped" && !isSandboxBooting.value,
+);
+const previewUrl = computed(() =>
+  buildPreviewBaseUrl(props.pid, effectiveChannel.value === "sandbox" ? "sandbox" : "static"),
+);
+const canProbeCurrentChannel = computed(() =>
+  effectiveChannel.value === "sandbox"
+    ? Boolean(props.sandboxStatus?.preview_ready)
+    : effectiveChannel.value === "static" && hasIndex.value,
+);
 const showFrame = computed(() =>
-  shouldShowPreviewFrame({ hasIndex: hasIndex.value, probeOk: probeOk.value }),
+  effectiveChannel.value === "sandbox"
+    ? probeOk.value
+    : effectiveChannel.value === "static" &&
+      shouldShowPreviewFrame({ hasIndex: hasIndex.value, probeOk: probeOk.value }),
 );
 const previewBusy = computed(
-  () => props.loading || probing.value || (showFrame.value && !iframeLoaded.value),
+  () =>
+    !isSandboxStoppedState.value &&
+    (isSandboxBooting.value ||
+      props.loading ||
+      probing.value ||
+      (showFrame.value && !iframeLoaded.value)),
 );
 const loadingLabel = computed(() =>
-  props.loading ? "正在加载项目…" : "正在加载预览页面…",
+  props.loading
+    ? "正在加载项目…"
+    : isSandboxBooting.value
+      ? "正在启动独立沙箱与后端服务…"
+      : effectiveChannel.value === "sandbox"
+        ? "正在连接独立沙箱预览…"
+        : "正在加载预览页面…",
 );
 const placeholder = computed(() =>
   resolvePreviewPlaceholder({
@@ -146,8 +208,10 @@ async function syncStorageBeforeLoad(targetPid: string) {
 
 async function verifyPreview(nextTick: number) {
   const targetPid = props.pid;
+  const targetChannel = effectiveChannel.value;
+  const targetUrl = previewUrl.value;
   abortProbe();
-  if (!hasIndex.value) {
+  if (!canProbeCurrentChannel.value) {
     probing.value = false;
     probeOk.value = false;
     iframeLoaded.value = false;
@@ -157,10 +221,17 @@ async function verifyPreview(nextTick: number) {
   probeController = controller;
   probing.value = true;
   const [ok] = await Promise.all([
-    probePreviewReady(targetPid, controller.signal),
+    probePreviewReady(targetPid, controller.signal, fetch, targetUrl),
     syncStorageBeforeLoad(targetPid),
   ]);
-  if (controller.signal.aborted || probeController !== controller || props.pid !== targetPid) return;
+  if (
+    controller.signal.aborted ||
+    probeController !== controller ||
+    props.pid !== targetPid ||
+    effectiveChannel.value !== targetChannel
+  ) {
+    return;
+  }
   probeController = null;
   probing.value = false;
   probeOk.value = ok;
@@ -189,9 +260,9 @@ watch(
 );
 
 watch(
-  [hasIndex, reloadTick],
-  ([indexPresent, tick]) => {
-    if (!indexPresent) {
+  [canProbeCurrentChannel, effectiveChannel, reloadTick],
+  ([readyToProbe, _channel, tick]) => {
+    if (!readyToProbe) {
       abortProbe();
       probing.value = false;
       probeOk.value = false;
@@ -295,8 +366,8 @@ const frameClasses = computed(() =>
       <iframe
         v-if="showFrame"
         ref="iframeEl"
-        :key="`${pid}:${frameKey}`"
-        :src="`/preview/${pid}/`"
+        :key="`${pid}:${effectiveChannel}:${frameKey}`"
+        :src="previewUrl"
         sandbox="allow-scripts allow-forms allow-pointer-lock"
         :class="[frameClasses, iframeLoaded ? 'opacity-100' : 'opacity-0']"
         class="h-full bg-white transition-opacity duration-300"
@@ -304,9 +375,43 @@ const frameClasses = computed(() =>
         @load="iframeLoaded = true"
       ></iframe>
 
+      <!-- Sandbox Stopped State when user explicitly chose sandbox preview -->
+      <div
+        v-if="isSandboxStoppedState"
+        class="flex-1 flex flex-col items-center justify-center bg-white px-6 text-center gap-3"
+      >
+        <p class="text-[14px] font-medium text-[#171717]">独立执行沙箱尚未启动</p>
+        <p class="text-[13px] text-[#71717A] max-w-[380px] leading-relaxed">
+          点击下方按钮将按需启动项目独立运行时，并通过安全反向代理加载实时预览；空闲超时后自动休眠并保留全部工作区文件。
+        </p>
+        <div class="flex items-center gap-2 pt-1">
+          <button
+            type="button"
+            :disabled="sandboxActionBusy !== null"
+            class="px-4 py-2 rounded-lg bg-[#171717] text-white text-[12.5px] font-medium hover:bg-[#27272A] disabled:opacity-50 transition inline-flex items-center gap-1.5"
+            @click="emit('startSandbox')"
+          >
+            <span
+              v-if="sandboxActionBusy === 'start' || sandboxStatus?.status === 'starting'"
+              class="w-3.5 h-3.5 rounded-full border-2 border-white/40 border-t-white animate-spin"
+              aria-hidden="true"
+            ></span>
+            <span>{{ sandboxActionBusy === "start" ? "正在启动沙箱…" : "启动独立沙箱并预览" }}</span>
+          </button>
+          <button
+            v-if="hasIndex"
+            type="button"
+            class="px-3.5 py-2 rounded-lg border border-[#E4E4E7] bg-white text-[#27272A] text-[12.5px] hover:bg-[#F4F4F5] transition"
+            @click="emit('switchStatic')"
+          >
+            切回静态预览
+          </button>
+        </div>
+      </div>
+
       <!-- Smooth Loading Overlay while fetching project, probing preview, or waiting for iframe -->
       <div
-        v-if="previewBusy"
+        v-else-if="previewBusy"
         role="status"
         aria-live="polite"
         :aria-label="loadingLabel"

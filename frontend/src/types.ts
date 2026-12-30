@@ -94,3 +94,53 @@ export interface ChatUpdatePayload {
   model?: string;
 }
 
+export type SandboxDriverName = "docker" | "subprocess";
+export type SandboxLifecycleStatus = "stopped" | "starting" | "running" | "stopping" | "error";
+export type PreviewModePreference = "auto" | "static" | "sandbox";
+
+export interface SandboxQuickCommand {
+  label: string;
+  command: string;
+}
+
+export interface SandboxStatus {
+  project_id: string;
+  driver: SandboxDriverName;
+  available_driver: SandboxDriverName;
+  docker_available: boolean;
+  status: SandboxLifecycleStatus;
+  container_id: string | null;
+  pid: number | null;
+  runtime_kind: "static" | "node" | "python" | "custom";
+  start_command: string | null;
+  preview_port: number | null;
+  preview_ready: boolean;
+  preview_url: string | null;
+  started_at: string | null;
+  last_active_at: string | null;
+  idle_timeout_sec: number;
+  idle_remaining_sec: number | null;
+  error_message: string | null;
+  quick_commands: SandboxQuickCommand[];
+}
+
+export interface SandboxLogEntry {
+  seq: number;
+  timestamp: string;
+  stream: "stdout" | "stderr" | "system";
+  source: "lifecycle" | "preview" | "exec" | "agent";
+  text: string;
+}
+
+export interface SandboxExecResult {
+  exec_id: string;
+  command: string;
+  exit_code: number;
+  stdout: string;
+  stderr: string;
+  duration_ms: number;
+  timed_out: boolean;
+  truncated: boolean;
+}
+
+

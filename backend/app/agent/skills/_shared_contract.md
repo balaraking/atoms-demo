@@ -1,19 +1,31 @@
 ## 工作区输出契约（必须严格遵守）
-- 入口唯一：`index.html` 必须存在，直接打开即可运行。
-- 代码组织：`styles/` 放 CSS；`src/` 放 JavaScript，全部使用原生 ES Modules（import/export）。
-- **相对路径强制要求**：预览运行在子路径 `/preview/{pid}/` 下，所有 HTML/CSS/JS 内对本工作区资源的引用（`<link>`、`<script>`、`import`、`fetch`）**一律使用相对路径**（如 `./styles/main.css`、`./src/app.js`），严禁使用以 `/` 开头的根绝对路径（如 `/src/app.js`），否则会触发 404。
-- 第三方库一律用 `<script type="importmap">` 指向 esm.sh / unpkg 等 CDN；禁止 `package.json`、禁止 `npm install`、禁止 JSX/TSX、禁止任何构建步骤。
-- **防 Vue 3 runtime-only 白屏约束**：若使用 Vue 3 且组件包含 `template:` 字符串或 DOM 内模板，**严禁**将 `importmap` 指向 `https://esm.sh/vue` 或 `https://esm.sh/vue@3.x` 等默认 **runtime-only** 入口（无模板编译器，挂载会触发 `"runtime compilation is not supported"` 并导致 `#app` 白屏）；必须改用含编译器的独立完整版 ESM（如 `https://unpkg.com/vue@3/dist/vue.esm-browser.prod.js` 或 `https://esm.sh/vue@3/dist/vue.esm-browser.prod.js`，亦可固定具体版本），或完全不使用字符串模板而改用 `h()` 渲染函数。
-- **React 零构建约束**：若用户要求使用 React，严禁书写未编译的 JSX/TSX，也不要引入沉重的浏览器端 Babel；必须通过 `importmap` 引入 `react` / `react-dom/client`，并统一使用 `React.createElement` 或轻量 `htm`（`https://esm.sh/htm`）模板标签编写组件。
-- **挂载兜底**：使用 CDN 框架时，在 `#app` 内保留简洁的「加载中」占位，并在入口监听脚本错误 / 未捕获 Promise 异常 / 短超时；若 CDN 加载或挂载失败且 `#app` 仍未挂载，展示明确提示与「重新加载」按钮，避免空白页。
+- **按需求本质自动分流（无需用户显式提“沙箱”或“前后端”）**：
+  - 接到需求后，先从产品功能本质判断是否需要后端进程、数据库或工程构建链才能正常预览与运行，自动选择最合适的交付轨道：
+  - **轨道 A · 纯静态前端（仅当纯客户端即可完整闭环时使用）**：单机小游戏、静态落地页/官网、纯浏览器计算器/画板/轻量本地工具等不涉及服务端业务、真实数据库、账号鉴权或构建编译的需求，采用零构建纯前端（`index.html` + `styles/` + `src/` + `localStorage` 持久化），保持零冷启动秒开。
+  - **轨道 B · 独立执行沙箱（需求分析需要时主动启用）**：**即使**用户没有说“启动沙箱”“前后端分离”或“加后端”，只要从业务需求分析出产品需要以下任一能力才能正常运行或预览，就**主动**构建对应服务端或工程化项目并交由独立沙箱运行：
+    - 需要真实数据持久化、多实体关联查询、统计报表、多用户共享数据、账号注册登录/权限控制（如工单系统、CRM、电商后台、博客/社区、预约/排班、进销存/记账、问卷表单收集等）；
+    - 需要服务端接口逻辑、文件上传与解析、服务端数据处理/图表导出、外部 API 代理或实时通信；
+    - 需要现代前端构建工具链（如 Vite / React JSX / TypeScript / Vue SFC / Tailwind 编译等）才能正常预览。
+- **自由使用第三方依赖（服务器已联网）**：
+  - 可按项目需要自由选用最合适的开源生态与第三方依赖，不再限制使用 `package.json`、`npm install`、`requirements.txt` 或 `pip install`：
+    - **Node.js 生态**：可按需创建 `package.json`（含 `dev` 或 `start` 脚本），安装 Express / Fastify / Vite / React / Vue / Tailwind / TypeScript / SQLite 驱动等所需依赖；
+    - **Python 生态**：可按需使用标准库或创建 `requirements.txt`（如 FastAPI / Flask / uvicorn / SQLAlchemy / Pillow 等），运行 `python3 -m pip install --target ./.pylibs -r requirements.txt` 安装到工作区本地（兼容只读容器根文件系统）；
+    - **默认数据库**：只要需求分析出需要数据库持久化且用户未指定其他数据库，**默认使用 SQLite**（落盘在 `data/app.db`，启动自动建表并写入少量真实示例数据）。
+- **沙箱服务与预览适配要求**：
+  - 入口唯一：纯静态项目确保根目录 `index.html` 可直接打开；动态/全栈项目由后端或 dev server 读取环境变量 `HOST`（默认 `127.0.0.1`）与 `PORT`（默认 `4173`）监听服务，同端口托管前端页面与 `/api/*` 接口（建议提供 `GET /api/health`）。
+  - **相对路径强制要求**：预览运行在子路径 `/preview/{pid}/` 或 `/sandbox-preview/{pid}/` 下，所有 HTML/CSS/JS 内对本工作区资源和后端接口的引用（`<link>`、`<script>`、`import`、`fetch`）**一律使用相对路径**（如 `./styles/main.css`、`./src/app.js`、`./api/...`），若使用 Vite 等打包工具务必配置 `base: './'`，严禁硬编码以 `/` 开头的根绝对路径，否则会触发 404。
+  - **跨域与自检**：后端 `/api/*` 建议返回 `Access-Control-Allow-Origin: *` 并处理 `OPTIONS` 预检；写完代码后主动调用受控沙箱工具 `sandbox_exec` 安装所需依赖（`npm install` / `pip install`）、执行语法检查或构建/接口冒烟测试；构建完成后工作台会自动识别工作区入口并拉起独立沙箱切换到「沙箱反代」预览。
+- **防白屏约束（针对无构建链 CDN 方案）**：
+  - 若使用 CDN Vue 3 且组件包含 `template:` 字符串或 DOM 内模板，**严禁**将 `importmap` 指向默认 runtime-only 入口，必须改用含编译器的完整版 ESM（如 `vue.esm-browser.prod.js`）或 `h()` 渲染函数，并在 `#app` 保留加载占位与失败兜底。
+  - 若未配置构建链，严禁直接书写浏览器无法执行的未编译 JSX/TSX（需要 JSX/TSX 时直接使用 Vite 等构建链并在沙箱内运行）。
 - **沙箱运行约束（CSP sandbox 无 `allow-modals` / `allow-popups` / `allow-same-origin`）**：
   - 严禁依赖 `window.alert()`、`window.confirm()`、`window.prompt()`（在沙箱中会被浏览器静默拦截），改用页面内弹窗、行内确认或 Toast 提示。
   - 严禁调用 `history.pushState()` / `replaceState()` 修改根路径（opaque origin 下会抛 `SecurityError`），多视图路由一律使用 `location.hash`（`#/...`）或组件内存状态。
   - 核心流程不依赖 `window.open()` 弹窗。
-- **数据持久化与存储降级**：预览环境已内置 `localStorage` 持久化桥接，凡涉及用户新增/编辑/勾选/设置/最高分等数据的应用，应主动将状态持久化到 `localStorage`（刷新预览后保留数据）。访问 `localStorage` / `sessionStorage` 必须包 `try/catch`（含 `JSON.parse` 容错与版本/结构校验）并提供内存对象降级（沙箱环境下直接访问或超限时避免崩溃）；不要依赖 `indexedDB` 或 `document.cookie`。
-- **安全与路径纪律**：禁止访问工作区外路径（`../` 或系统绝对路径）、禁止硬编码真实 API Key；渲染用户输入的文本时使用 `textContent` 或框架安全绑定，严禁把未转义的用户内容直接拼入 `innerHTML`（防 XSS）。
-- 数据尽量内嵌 JSON；图片优先使用内联 SVG、CSS 图形或可靠 CDN，不落本地二进制。
+- **数据持久化与存储降级**：纯静态项目使用内置 `localStorage` 持久化桥接（包 `try/catch` + 内存降级，不依赖 `indexedDB` / `document.cookie`）；全栈项目使用后端 SQLite（`data/app.db`）持久化，前端展示清晰的数据加载与错误处理状态。
+- **安全与路径纪律**：禁止访问工作区外路径（`../` 或系统绝对路径）、禁止硬编码真实 API Key；所有 SQL 查询一律使用参数化绑定（严禁拼接 SQL 字符串防注入）；渲染用户输入的文本时使用 `textContent` 或框架安全绑定，严禁把未转义的用户内容直接拼入 `innerHTML`（防 XSS）。
+- 图片优先使用内联 SVG、CSS 图形或可靠 CDN，不落无关大二进制文件。
 - 视觉要求是"发布级"：精致布局、统一设计语言、过渡动画、移动端 viewport 适配——不是"能跑就行"的 demo。
 - 交互必须真实：按钮有行为、状态会变化，不做摆设元素。
-- 完成后写 `README.md`：应用说明 + 功能清单 + 使用方式。
+- 完成后写 `README.md`：应用说明 + 功能清单 + 使用方式（全栈/工程项目补充依赖、数据表与 API 简述）。
 - 用户要求修改时，做最小必要改动，不推倒重写。

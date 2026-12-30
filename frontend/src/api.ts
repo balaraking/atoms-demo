@@ -6,6 +6,9 @@ import type {
   Mode,
   Project,
   ProjectDetail,
+  SandboxExecResult,
+  SandboxLogEntry,
+  SandboxStatus,
   VersionDetail,
   Workspace,
 } from "./types";
@@ -203,3 +206,44 @@ export const deleteProjectFile = (pid: string, path: string) =>
     `/api/projects/${pid}/files?path=${encodeURIComponent(path)}`,
     { method: "DELETE" },
   );
+
+export const getSandboxStatus = (pid: string) =>
+  api<SandboxStatus>(`/api/projects/${encodeURIComponent(pid)}/sandbox`);
+
+export const startSandbox = (
+  pid: string,
+  body?: { command?: string; force_restart?: boolean },
+) =>
+  api<SandboxStatus>(`/api/projects/${encodeURIComponent(pid)}/sandbox/start`, {
+    method: "POST",
+    body: JSON.stringify(body || {}),
+  });
+
+export const restartSandbox = (pid: string, body?: { command?: string }) =>
+  api<SandboxStatus>(`/api/projects/${encodeURIComponent(pid)}/sandbox/restart`, {
+    method: "POST",
+    body: JSON.stringify(body || {}),
+  });
+
+export const stopSandbox = (pid: string) =>
+  api<SandboxStatus>(`/api/projects/${encodeURIComponent(pid)}/sandbox/stop`, {
+    method: "POST",
+  });
+
+export const execSandboxCommand = (
+  pid: string,
+  body: { command: string; timeout_sec?: number; source?: "terminal" | "agent" },
+) =>
+  api<SandboxExecResult>(`/api/projects/${encodeURIComponent(pid)}/sandbox/exec`, {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+
+export const getSandboxLogs = (pid: string) =>
+  api<{ logs: SandboxLogEntry[] }>(`/api/projects/${encodeURIComponent(pid)}/sandbox/logs`);
+
+export const clearSandboxLogs = (pid: string) =>
+  api<{ ok: boolean }>(`/api/projects/${encodeURIComponent(pid)}/sandbox/logs`, {
+    method: "DELETE",
+  });
+

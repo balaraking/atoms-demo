@@ -41,10 +41,16 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     from . import presets
 
     presets.sync()
+    from .sandbox import get_sandbox_manager
+
+    sandbox_mgr = get_sandbox_manager()
+    sandbox_mgr.start_reaper()
     try:
         yield
     finally:
-        # 优雅停机：取消仍在运行中的后台 agent 任务，避免进程退出留下孤儿任务
+        # 优雅停机：先回收全部独立沙箱，再取消仍在运行中的后台 agent 任务
+        with suppress(Exception):
+            await sandbox_mgr.shutdown_all()
         from . import runs
 
         active_tasks = [
@@ -64,11 +70,14 @@ def create_app() -> FastAPI:
     app = FastAPI(title="Atoms Demo", lifespan=_lifespan)
 
     from . import chat, files, preview, presets, projects
+    from .sandbox import router as sandbox_router
 
     app.include_router(projects.router)
     app.include_router(presets.router)
     app.include_router(files.router)
     app.include_router(preview.router)
+    app.include_router(sandbox_router.api_router)
+    app.include_router(sandbox_router.preview_router)
     app.include_router(chat.router)
 
     @app.get("/api/health")

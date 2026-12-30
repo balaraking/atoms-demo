@@ -50,6 +50,7 @@ def build_options(
     byok: dict | None,
     workspace: Path,
     *,
+    project_id: str | None = None,
     on_deny: Callable[[str, str], None] | None = None,
     publish: Callable[[list[str]], Awaitable[None]] | None = None,
     game_skills: bool = False,
@@ -114,6 +115,26 @@ def build_options(
         "PostToolUse": [build_file_tracker(publish or _noop_publish)],
     }
 
+    mcp_servers: dict[str, Any] | None = None
+    if project_id and mode != "slides" and settings.sandbox_agent_tool:
+        from ..sandbox.agent_tool import (
+            SANDBOX_EXEC_TOOL_NAME,
+            SANDBOX_MCP_SERVER_NAME,
+            build_sandbox_mcp_server,
+        )
+
+        sbx_server = build_sandbox_mcp_server(project_id, workspace)
+        if sbx_server is not None:
+            mcp_servers = {SANDBOX_MCP_SERVER_NAME: sbx_server}
+            allowed_tools.append(SANDBOX_EXEC_TOOL_NAME)
+            if agents and "alex" in agents and hasattr(agents["alex"], "tools"):
+                alex_def = agents["alex"]
+                if SANDBOX_EXEC_TOOL_NAME not in alex_def.tools:
+                    agents["alex"] = dataclasses.replace(
+                        alex_def,
+                        tools=[*alex_def.tools, SANDBOX_EXEC_TOOL_NAME],
+                    )
+
     requested: dict[str, Any] = {
         "cwd": str(workspace),
         "permission_mode": "dontAsk",
@@ -130,6 +151,7 @@ def build_options(
         "include_hook_events": True,
         "max_buffer_size": _MAX_BUFFER_BYTES,
         "agents": agents,
+        "mcp_servers": mcp_servers,
         "hooks": hooks,
         "env": env,
     }

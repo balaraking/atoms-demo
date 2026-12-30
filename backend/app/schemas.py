@@ -104,3 +104,23 @@ class ProjectTitleRequest(BaseModel):
 class PreviewStorageUpdate(BaseModel):
     data: dict[str, str]
     updated_at: int | float | None = None
+
+
+class SandboxStartRequest(BaseModel):
+    command: str | None = None
+    force_restart: bool = False
+
+
+class SandboxExecRequest(BaseModel):
+    command: str
+    timeout_sec: int | None = None
+    source: Literal["terminal", "agent"] = "terminal"
+
+    @field_validator("command")
+    @classmethod
+    def _non_empty_command(cls, value: str) -> str:
+        value = (value or "").strip()
+        if not value:
+            raise ValueError("执行命令不能为空")
+        return value
+

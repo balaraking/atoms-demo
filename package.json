@@ -3,7 +3,7 @@
   "private": true,
   "version": "0.0.0",
   "scripts": {
-    "dev": "npm --prefix frontend run build && node server.mjs",
+    "dev": "node server.mjs",
     "start": "node server.mjs",
     "build": "npm --prefix frontend run build",
     "lint": "npm --prefix frontend run lint",

@@ -1,0 +1,173 @@
+"""独立后端执行沙箱单元测试（策略、双驱动探测降级、空闲回收与流解码）。"""
+
+from __future__ import annotations
+
+import asyncio
+import struct
+import tempfile
+import unittest
+from pathlib import Path
+
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from app.config import Settings
+from app.sandbox.drivers import DockerSiblingDriver, _demux_docker_stream
+from app.sandbox.manager import SandboxManager
+from app.sandbox.policy import (
+    build_safe_env,
+    detect_runtime_spec,
+    requires_sandbox,
+    scrub_output,
+    validate_sandbox_command,
+)
+
+
+class _UnavailableDockerDriver:
+    name = "docker"
+
+    async def is_available(self) -> bool:
+        return False
+
+
+class SandboxPolicyTests(unittest.TestCase):
+    def test_build_safe_env_strips_host_secrets(self) -> None:
+        env = build_safe_env(
+            {"PORT": "4173", "ANTHROPIC_AUTH_TOKEN": "leak-1", "CUSTOM_OK": "yes"},
+            source_env={
+                "PATH": "/usr/bin:/bin",
+                "ANTHROPIC_AUTH_TOKEN": "sk-secret",
+                "OPENAI_API_KEY": "sk-openai",
+                "AWS_SECRET_ACCESS_KEY": "aws-secret",
+            },
+        )
+        self.assertEqual(env["PORT"], "4173")
+        self.assertEqual(env["CUSTOM_OK"], "yes")
+        self.assertEqual(env["HOME"], "/tmp")
+        self.assertNotIn("ANTHROPIC_AUTH_TOKEN", env)
+        self.assertNotIn("OPENAI_API_KEY", env)
+        self.assertNotIn("AWS_SECRET_ACCESS_KEY", env)
+
+    def test_validate_sandbox_command_blocks_escapes_and_allows_dev_cmds(self) -> None:
+        for bad in (
+            "",
+            "sudo ls",
+            "docker ps",
+            "cat /proc/self/environ",
+            "cat /etc/shadow",
+            "ls ../../etc/passwd",
+            "rm -rf /",
+        ):
+            ok, reason = validate_sandbox_command(bad, strict_subprocess=True)
+            self.assertFalse(ok, f"应当拦截危险命令：{bad}")
+            self.assertTrue(reason)
+
+        for good in ("ls -la", "python3 --version", "echo hello", "npm run build"):
+            ok, reason = validate_sandbox_command(good, strict_subprocess=True)
+            self.assertTrue(ok, f"不应误杀正常命令 {good}：{reason}")
+
+    def test_detect_runtime_spec(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td)
+            (ws / "index.html").write_text("<h1>Hi</h1>", encoding="utf-8")
+            static_spec = detect_runtime_spec(ws, port=4173)
+            self.assertEqual(static_spec.kind, "static")
+            self.assertFalse(requires_sandbox(ws))
+
+            (ws / "backend").mkdir()
+            (ws / "backend" / "server.py").write_text("print('ok')", encoding="utf-8")
+            (ws / "requirements.txt").write_text("flask==3.1.0\n", encoding="utf-8")
+            py_spec = detect_runtime_spec(ws, port=4173)
+            self.assertEqual(py_spec.kind, "python")
+            self.assertIn("backend/server.py", py_spec.start_command)
+            self.assertIn("--target ./.pylibs -r requirements.txt", py_spec.start_command)
+            self.assertTrue(requires_sandbox(ws))
+
+            (ws / "package.json").write_text(
+                '{"name":"demo","dependencies":{"express":"^4.21.0"},"scripts":{"dev":"vite","build":"vite build","test":"vitest"}}',
+                encoding="utf-8",
+            )
+            node_spec = detect_runtime_spec(ws, port=4173)
+            self.assertEqual(node_spec.kind, "node")
+            self.assertIn("npm install --no-audit --no-fund", node_spec.start_command)
+            self.assertIn("npm run dev -- --host 127.0.0.1 --port 4173", node_spec.start_command)
+            self.assertTrue(requires_sandbox(ws))
+
+    def test_docker_mount_strategy_and_stream_demux(self) -> None:
+        drv = DockerSiblingDriver(
+            docker_host="http://docker-proxy:2375",
+            image="node:22-alpine",
+            network="atoms-sandbox-net",
+            data_volume="atoms-data",
+            host_data_dir="",
+            data_dir=Path("/data"),
+        )
+        mounts, workdir = drv._build_mounts("proj-1", Path("/data/workspaces/proj-1"))
+        self.assertEqual(mounts[0]["Type"], "volume")
+        self.assertEqual(mounts[0]["Source"], "atoms-data")
+        self.assertEqual(workdir, "/data/workspaces/proj-1")
+
+        # Docker multiplexed stdout(1) + stderr(2)
+        payload = (
+            struct.pack(">B3xI", 1, 5) + b"hello" + struct.pack(">B3xI", 2, 4) + b"oops"
+        )
+        out, err = _demux_docker_stream(payload)
+        self.assertEqual(out, "hello")
+        self.assertEqual(err, "oops")
+
+    def test_scrub_output_redacts_workspace_path(self) -> None:
+        cleaned, trunc = scrub_output(
+            "error at /secret/data/workspaces/p1/app.js",
+            workspace=Path("/secret/data/workspaces/p1"),
+            data_dir=Path("/secret/data"),
+        )
+        self.assertFalse(trunc)
+        self.assertEqual(cleaned, "error at /workspace/app.js")
+
+
+class SandboxManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
+    async def test_auto_fallback_start_exec_reap_preserves_files(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            data_dir = Path(td)
+            settings = Settings(
+                data_dir=data_dir,
+                sandbox_mode="auto",
+                sandbox_idle_timeout_sec=1,
+                sandbox_exec_timeout_sec=10,
+            )
+            settings.ensure_dirs()
+            ws = settings.workspace_of("p-demo")
+            ws.mkdir(parents=True, exist_ok=True)
+            (ws / "index.html").write_text("<html><body>hello sandbox</body></html>", encoding="utf-8")
+
+            mgr = SandboxManager(
+                settings=settings,
+                docker_driver=_UnavailableDockerDriver(),  # type: ignore[arg-type]
+            )
+            try:
+                status = await mgr.start("p-demo", ws)
+                self.assertEqual(status["driver"], "subprocess")
+                self.assertFalse(status["docker_available"])
+                self.assertEqual(status["status"], "running")
+                self.assertTrue(status["preview_ready"])
+                self.assertIsNotNone(status["preview_port"])
+
+                exec_res = await mgr.exec_command("p-demo", ws, "ls -1 && echo SANDBOX_OK")
+                self.assertEqual(exec_res["exit_code"], 0)
+                self.assertIn("index.html", exec_res["stdout"])
+                self.assertIn("SANDBOX_OK", exec_res["stdout"])
+
+                # 确认空闲自动回收不删除工作区文件
+                await asyncio.sleep(1.1)
+                reaped = await mgr.reap_idle_once()
+                self.assertEqual(reaped, ["p-demo"])
+                after = await mgr.status_dict("p-demo", ws)
+                self.assertEqual(after["status"], "stopped")
+                self.assertTrue((ws / "index.html").is_file())
+            finally:
+                await mgr.shutdown_all()
+
+
+if __name__ == "__main__":
+    unittest.main()

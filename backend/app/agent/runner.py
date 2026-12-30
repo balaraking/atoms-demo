@@ -390,6 +390,7 @@ async def run_turn(
             req.model,
             byok_dict,
             ws,
+            project_id=project_id,
             on_deny=_publish_denials(emit),
             game_skills=game_skills,
             pixel_palette=pixel_palette,

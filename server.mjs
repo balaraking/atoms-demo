@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import crypto from "node:crypto";
 import dns from "node:dns/promises";
 import fs from "node:fs";
@@ -6,6 +7,10 @@ import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import zlib from "node:zlib";
+
+import { NodeSandboxManager, proxyToSandbox } from "./sandbox-runtime.mjs";
+
+const sandboxManager = new NodeSandboxManager();
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -1249,7 +1254,49 @@ function readJsonBody(req) {
   });
 }
 
-function serveStaticFile(res, method, pathname) {
+let frontendBuildPromise = null;
+
+function ensureFrontendBuilt() {
+  const indexHtml = path.join(STATIC_DIR, "index.html");
+  if (fs.existsSync(indexHtml)) {
+    return Promise.resolve();
+  }
+  if (frontendBuildPromise) {
+    return frontendBuildPromise;
+  }
+  const frontendDir = path.join(__dirname, "frontend");
+  if (!fs.existsSync(path.join(frontendDir, "package.json"))) {
+    return Promise.resolve();
+  }
+  console.log("[atoms-demo] frontend/dist missing; building in background...");
+  frontendBuildPromise = new Promise((resolve) => {
+    const child = spawn("npm", ["--prefix", frontendDir, "exec", "--", "vite", "build"], {
+      cwd: __dirname,
+      stdio: "inherit",
+      env: process.env,
+    });
+    child.on("close", (code) => {
+      if (code === 0) {
+        console.log("[atoms-demo] background frontend build completed.");
+      } else {
+        console.error(`[atoms-demo] background frontend build exited with code ${code}`);
+      }
+      frontendBuildPromise = null;
+      resolve();
+    });
+    child.on("error", (err) => {
+      console.error("[atoms-demo] failed to start background frontend build:", err.message);
+      frontendBuildPromise = null;
+      resolve();
+    });
+  });
+  return frontendBuildPromise;
+}
+
+async function serveStaticFile(res, method, pathname) {
+  if (!fs.existsSync(path.join(STATIC_DIR, "index.html"))) {
+    await ensureFrontendBuilt();
+  }
   if (!fs.existsSync(STATIC_DIR)) {
     sendError(res, 503, "Frontend build directory not found. Run npm run build first.");
     return;
@@ -1298,6 +1345,50 @@ async function handleRequest(req, res) {
   const method = (req.method || "GET").toUpperCase();
   const urlObj = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
   const pathname = urlObj.pathname;
+
+  // ---- Sandbox proxied preview routes ----
+  if (pathname.startsWith("/sandbox-preview/")) {
+    const rest = pathname.slice("/sandbox-preview/".length);
+    if (!rest.includes("/")) {
+      res.writeHead(301, {
+        Location: `/sandbox-preview/${encodeURIComponent(decodeURIComponent(rest))}/`,
+      });
+      res.end();
+      return;
+    }
+    const slashIdx = rest.indexOf("/");
+    let pid;
+    let rawRel;
+    try {
+      pid = decodeURIComponent(rest.slice(0, slashIdx));
+      rawRel = rest.slice(slashIdx);
+    } catch {
+      sendError(res, 400, "Bad path");
+      return;
+    }
+    const project = projects.get(pid);
+    if (!project) {
+      sendError(res, 404, "项目不存在");
+      return;
+    }
+    const target = sandboxManager.getProxyTarget(pid);
+    if (!target) {
+      sendError(res, 503, "沙箱未启动，请先启动沙箱后再使用代理预览");
+      return;
+    }
+    sandboxManager.touch(pid);
+    const upstreamPath = (rawRel || "/") + (urlObj.search || "");
+    await proxyToSandbox({
+      req,
+      res,
+      target,
+      upstreamPath,
+      project,
+      injectHtml: (html, opts) => injectProbe(html, opts.slides, opts.storageData),
+      cspSandbox: CSP_SANDBOX,
+    });
+    return;
+  }
 
   // ---- Preview sandbox routes ----
   if (pathname.startsWith("/preview/")) {
@@ -1566,8 +1657,69 @@ async function handleRequest(req, res) {
         }
 
         if (sub === "" && method === "DELETE") {
+          sandboxManager.stop(project, "项目已删除");
           projects.delete(pid);
           sendJson(res, 200, { ok: true, id: pid });
+          return;
+        }
+
+        // Sandbox lifecycle, exec & live logs
+        if (sub === "/sandbox" && method === "GET") {
+          sendJson(res, 200, sandboxManager.statusDto(project));
+          return;
+        }
+
+        if (sub === "/sandbox/start" && method === "POST") {
+          const body = await readJsonBody(req);
+          const dto = await sandboxManager.start(project, {
+            command: body.command ?? null,
+            forceRestart: Boolean(body.force_restart),
+          });
+          sendJson(res, 200, dto);
+          return;
+        }
+
+        if (sub === "/sandbox/restart" && method === "POST") {
+          const body = await readJsonBody(req);
+          const dto = await sandboxManager.start(project, {
+            command: body.command ?? null,
+            forceRestart: true,
+          });
+          sendJson(res, 200, dto);
+          return;
+        }
+
+        if (sub === "/sandbox/stop" && method === "POST") {
+          sendJson(res, 200, sandboxManager.stop(project, "用户手动停止"));
+          return;
+        }
+
+        if (sub === "/sandbox/exec" && method === "POST") {
+          const body = await readJsonBody(req);
+          const cmd = String(body.command || "").trim();
+          if (!cmd) return sendError(res, 422, "执行命令不能为空");
+          const result = await sandboxManager.exec(project, {
+            command: cmd,
+            timeoutSec: body.timeout_sec ?? null,
+            source: body.source === "agent" ? "agent" : "terminal",
+          });
+          sendJson(res, 200, result);
+          return;
+        }
+
+        if (sub === "/sandbox/logs" && method === "GET") {
+          sendJson(res, 200, { logs: sandboxManager.getLogs(pid) });
+          return;
+        }
+
+        if (sub === "/sandbox/logs" && method === "DELETE") {
+          sandboxManager.clearLogs(pid);
+          sendJson(res, 200, { ok: true });
+          return;
+        }
+
+        if (sub === "/sandbox/logs/stream" && method === "GET") {
+          sandboxManager.streamLogs(project, req, res);
           return;
         }
 
@@ -1688,6 +1840,7 @@ async function handleRequest(req, res) {
             return sendError(res, 413, `文件超过大小上限（${Math.floor(MAX_FILE_BYTES / 1024)} KB）`);
           }
           project.files.set(rel, content);
+          sandboxManager.syncWorkspaceIfRunning(project);
           const seq = snapshotVersion(project, "edit", `手动编辑 ${rel}`);
           sendJson(res, 200, { ok: true, path: rel, seq });
           return;
@@ -1705,6 +1858,7 @@ async function handleRequest(req, res) {
           const content = project.files.get(oldRel);
           project.files.delete(oldRel);
           project.files.set(newRel, content);
+          sandboxManager.syncWorkspaceIfRunning(project);
           const seq = snapshotVersion(project, "edit", `重命名 ${oldRel} → ${newRel}`);
           sendJson(res, 200, { ok: true, old_path: oldRel, new_path: newRel, seq });
           return;
@@ -1717,6 +1871,7 @@ async function handleRequest(req, res) {
           if (!rel) return sendError(res, 400, "路径越界 workspace");
           if (!project.files.has(rel)) return sendError(res, 404, "文件不存在");
           project.files.delete(rel);
+          sandboxManager.syncWorkspaceIfRunning(project);
           const seq = snapshotVersion(project, "edit", `删除文件 ${rel}`);
           sendJson(res, 200, { ok: true, path: rel, seq });
           return;
@@ -1729,6 +1884,7 @@ async function handleRequest(req, res) {
           const ver = project.versions.find((v) => v.seq === seq);
           if (!ver) return sendError(res, 404, `版本 v${seq} 不存在`);
           project.files = new Map(ver.files);
+          sandboxManager.syncWorkspaceIfRunning(project);
           const newSeq = snapshotVersion(project, "restore", `回滚至 v${seq}`);
           sendJson(res, 200, { seq: newSeq, source: "restore", summary: `回滚至 v${seq}` });
           return;
@@ -1767,7 +1923,7 @@ async function handleRequest(req, res) {
   }
 
   // ---- Frontend static SPA ----
-  serveStaticFile(res, method, pathname);
+  await serveStaticFile(res, method, pathname);
 }
 
 const server = http.createServer((req, res) => {
@@ -1778,4 +1934,17 @@ server.listen(PORT, HOST, () => {
   console.log(
     `[atoms-demo] listening on http://${HOST}:${PORT} (presets: ${presets.size})`,
   );
+  if (!fs.existsSync(path.join(STATIC_DIR, "index.html"))) {
+    void ensureFrontendBuilt();
+  }
 });
+
+function shutdown(signal) {
+  console.log(`[atoms-demo] received ${signal}, shutting down...`);
+  sandboxManager.shutdownAll();
+  server.close(() => process.exit(0));
+  setTimeout(() => process.exit(0), 2000).unref();
+}
+
+process.on("SIGTERM", () => shutdown("SIGTERM"));
+process.on("SIGINT", () => shutdown("SIGINT"));
