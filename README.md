@@ -186,6 +186,8 @@ StreamAssembler ──▶ 语义事件 ──▶ AguiEncoder ──▶ AG-UI 帧
 | `ATOMS_MODELS` | 空 | 模型下拉可选项（逗号分隔） |
 | `ATOMS_DAILY_TOKEN_BUDGET` | `20000000` | 日预算（计费当量 token），次日自动恢复 |
 | `ATOMS_MAX_TURNS` | `50` | 单轮最大 agentic 轮数 |
+| `ATOMS_EFFORT` | `low` | 单步推理强度（`low` / `medium` / `high`），避免思考阶段过度起草代码 |
+| `ATOMS_MAX_THINKING_TOKENS` | `1024` | 单步思考 token 上限（`0` 表示不限制），促使模型「思考→写文件」交替推进 |
 | `ATOMS_SEMAPHORE` | `2` | 全局并发运行数 |
 | `ATOMS_RATE_LIMIT_RPM` | `120` | 按客户端 IP 每分钟 `/api/*` 限流阈值（`<=0` 关闭） |
 | `ATOMS_MAX_FILE_BYTES` | `524288` | 单文件读写大小上限（字节，默认 512KB） |

@@ -23,6 +23,7 @@ from .cage import build_file_tracker, build_path_cage
 from .personas import (
     ALEX_PROMPT,
     BUGFIX_PROMPT_SUFFIX,
+    EXECUTION_RHYTHM_SUFFIX,
     MIKE_PROMPT,
     SLIDES_PROMPT,
     TEAM_AGENTS,
@@ -209,5 +210,7 @@ def build_prompt(
     if bugfix:
         parts.append("# 运行时错误报告\n" + _format_errors(error_context))
         parts.append(BUGFIX_PROMPT_SUFFIX)
+
+    parts.append(EXECUTION_RHYTHM_SUFFIX)
 
     return "\n\n".join(parts)

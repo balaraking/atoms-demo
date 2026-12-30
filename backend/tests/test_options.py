@@ -81,8 +81,8 @@ def test_env_isolation_variables(ws, tmp_path):
     assert env["CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS"] == "1"
     assert env["CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"] == "1"
     assert env["CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH"] == "1"
-    assert env["CLAUDE_CODE_EFFORT_LEVEL"] == "medium"
-    assert env["MAX_THINKING_TOKENS"] == "4096"
+    assert env["CLAUDE_CODE_EFFORT_LEVEL"] == "low"
+    assert env["MAX_THINKING_TOKENS"] == "1024"
 
 
 def test_server_credentials_from_settings(ws):
@@ -254,6 +254,17 @@ def test_team_and_slides_prompts_share_incremental_rhythm():
     assert "不要在思考里起草" in SLIDES_PROMPT and "边做边说" in SLIDES_PROMPT
     # Mike 不写文件，但委派时同样要说一步、做一步
     assert "说一步、做一步" in MIKE_PROMPT
+
+
+def test_execution_rhythm_suffix_is_last_after_domain_skills():
+    from app.agent.personas import EXECUTION_RHYTHM_SUFFIX, get_system_prompt, get_team_agents
+
+    eng_game = get_system_prompt("engineer", game_skills=True)
+    assert eng_game.endswith(EXECUTION_RHYTHM_SUFFIX)
+    team_alex = get_team_agents(game_skills=True)["alex"].prompt
+    assert team_alex.endswith(EXECUTION_RHYTHM_SUFFIX)
+    prompt = build_prompt("星禾育苗", [], [], "做个数字合并游戏", False, None)
+    assert prompt.endswith(EXECUTION_RHYTHM_SUFFIX)
 
 
 def test_prompts_prevent_vue_runtime_only_blank_screen():

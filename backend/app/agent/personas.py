@@ -328,21 +328,23 @@ def get_system_prompt(
 ) -> str:
     """按运行模式返回系统提示词；按需挂载 GameDesignOS / Pixel Asset Master / UI Design / Codex PPT 专项 Skill。"""
     if mode == "slides":
-        if not slides_skills:
-            return SLIDES_PROMPT
-        return "\n\n".join(
-            (
-                SLIDES_PROMPT,
-                CODEX_PPT_DESIGN_PROMPT,
-                format_codex_ppt_style_prompt(slides_style),
+        parts = [SLIDES_PROMPT]
+        if slides_skills:
+            parts.extend(
+                (
+                    CODEX_PPT_DESIGN_PROMPT,
+                    format_codex_ppt_style_prompt(slides_style),
+                )
             )
-        )
+        parts.append(EXECUTION_RHYTHM_SUFFIX)
+        return "\n\n".join(parts)
     if mode == "team":
         parts = [MIKE_PROMPT]
         if game_skills:
             parts.append(MIKE_GAME_PROMPT)
         elif web_design_skills:
             parts.append(MIKE_WEB_DESIGN_PROMPT)
+        parts.append(EXECUTION_RHYTHM_SUFFIX)
         return "\n\n".join(parts)
     parts = [ALEX_PROMPT]
     if game_skills:
@@ -356,6 +358,7 @@ def get_system_prompt(
         )
     elif web_design_skills:
         parts.append(UI_DESIGN_PROMPT)
+    parts.append(EXECUTION_RHYTHM_SUFFIX)
     return "\n\n".join(parts)
 
 
@@ -383,6 +386,8 @@ def get_team_agents(
         extra_parts = list(addons)
         if palette_addon and agent_id in ("bob", "alex"):
             extra_parts.append(palette_addon)
+        if agent_id == "alex":
+            extra_parts.append(EXECUTION_RHYTHM_SUFFIX)
         augmented[agent_id] = AgentDefinition(
             description=base.description,
             prompt="\n\n".join((base.prompt, *extra_parts)),
@@ -390,6 +395,12 @@ def get_team_agents(
         )
     return augmented
 
+
+EXECUTION_RHYTHM_SUFFIX = """\
+## 执行节奏（最高优先级，必须严格遵守）
+- 必须按「简短思考 → 立刻调用工具生成/修改 1 个文件 → 简短思考 → 下一个文件」循环推进，禁止先想完全局再动手。
+- 单步思考控制在 3 句以内，只确定紧接着这一步要做的那一件事。
+- **严禁在思考中起草代码、函数体、HTML/CSS 片段、伪代码或逐行推演实现**；代码只允许出现在 `Write`/`Edit` 工具参数里。"""
 
 BUGFIX_PROMPT_SUFFIX = """\
 ## 修复模式
