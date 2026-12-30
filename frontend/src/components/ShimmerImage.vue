@@ -62,7 +62,9 @@ onMounted(() => {
 </script>
 
 <template>
-  <span class="block" :class="wrapperClass" :data-loaded="loaded ? 'true' : 'false'">
+  <!-- relative 必须写在容器自身上：占位层与加载失败态都是 absolute inset-0，
+       容器不是定位元素时会以更外层的定位祖先为基准，撑满那一整块区域 -->
+  <span class="block relative" :class="wrapperClass" :data-loaded="loaded ? 'true' : 'false'">
     <span
       v-if="!loaded && !failed"
       aria-hidden="true"
