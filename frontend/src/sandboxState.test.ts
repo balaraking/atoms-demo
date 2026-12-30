@@ -9,6 +9,7 @@ import {
   pushCommandHistory,
   resolveEffectivePreviewMode,
   resolveSandboxAutoAction,
+  shouldShowSandboxConsoleTab,
 } from "./sandboxState";
 
 describe("sandboxState", () => {
@@ -176,5 +177,55 @@ describe("sandboxState", () => {
         trigger: "build-finished",
       }),
     ).toBe("none");
+  });
+
+  it("shows console tab only when sandbox is active, project is dynamic, or logs exist", () => {
+    expect(
+      shouldShowSandboxConsoleTab({
+        sandboxStatus: "stopped",
+        isDynamicProject: false,
+        hasLogs: false,
+      }),
+    ).toBe(false);
+
+    expect(
+      shouldShowSandboxConsoleTab({
+        sandboxStatus: "starting",
+        isDynamicProject: false,
+        hasLogs: false,
+      }),
+    ).toBe(true);
+
+    expect(
+      shouldShowSandboxConsoleTab({
+        sandboxStatus: "running",
+        isDynamicProject: false,
+        hasLogs: false,
+      }),
+    ).toBe(true);
+
+    expect(
+      shouldShowSandboxConsoleTab({
+        sandboxStatus: "error",
+        isDynamicProject: false,
+        hasLogs: false,
+      }),
+    ).toBe(true);
+
+    expect(
+      shouldShowSandboxConsoleTab({
+        sandboxStatus: "stopped",
+        isDynamicProject: true,
+        hasLogs: false,
+      }),
+    ).toBe(true);
+
+    expect(
+      shouldShowSandboxConsoleTab({
+        sandboxStatus: "stopped",
+        isDynamicProject: false,
+        hasLogs: true,
+      }),
+    ).toBe(true);
   });
 });

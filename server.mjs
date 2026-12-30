@@ -93,6 +93,36 @@ const ERROR_HOOK_JS = `<script>
     var reason = event && event.reason;
     post({ message: reason && reason.message ? String(reason.message) : String(reason), file: "", line: 0 });
   });
+  var lastMeta = "";
+  function postMeta() {
+    try {
+      var title = String(document.title || "").trim();
+      var path = String((window.location && window.location.pathname) || "");
+      var hash = String((window.location && window.location.hash) || "");
+      var key = title + "|" + path + "|" + hash;
+      if (key === lastMeta) { return; }
+      lastMeta = key;
+      window.parent.postMessage({ source: "atoms-preview-meta", title: title, path: path, hash: hash }, "*");
+    } catch (e) {}
+  }
+  function watchTitle() {
+    postMeta();
+    try {
+      var titleEl = document.querySelector("title");
+      if (titleEl && typeof MutationObserver === "function") {
+        new MutationObserver(postMeta).observe(titleEl, { childList: true, characterData: true, subtree: true });
+      }
+    } catch (e) {}
+  }
+  postMeta();
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", watchTitle);
+  } else {
+    watchTitle();
+  }
+  window.addEventListener("load", postMeta);
+  window.addEventListener("hashchange", postMeta);
+  window.addEventListener("popstate", postMeta);
 })();
 </script>`;
 

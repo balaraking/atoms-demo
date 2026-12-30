@@ -4,6 +4,7 @@ import {
   hasIndexHtml,
   isPreviewResponseReady,
   probePreviewReady,
+  resolvePreviewPageLabel,
   resolvePreviewPlaceholder,
   shouldShowPreviewFrame,
 } from "./previewState";
@@ -55,6 +56,46 @@ describe("previewState", () => {
     expect(
       isPreviewResponseReady(new Response('{"detail":"文件不存在"}', { status: 200, headers: { "content-type": "application/json" } })),
     ).toBe(false);
+  });
+
+  it("resolvePreviewPageLabel prefers document title, then route, then project name", () => {
+    expect(
+      resolvePreviewPageLabel({
+        title: "工单系统",
+        path: "/sandbox-preview/abc123/",
+        hash: "#/issues",
+        projectTitle: "Demo",
+      }),
+    ).toBe("工单系统");
+    expect(
+      resolvePreviewPageLabel({
+        title: "",
+        path: "/sandbox-preview/abc123/",
+        hash: "#/settings?tab=1",
+        projectTitle: "Demo",
+      }),
+    ).toBe("settings");
+    expect(
+      resolvePreviewPageLabel({
+        title: "",
+        path: "/preview/abc123/about.html",
+        projectTitle: "Demo",
+      }),
+    ).toBe("about.html");
+    expect(
+      resolvePreviewPageLabel({
+        title: "",
+        path: "/sandbox-preview/abc123/index.html",
+        projectTitle: "2048小游戏",
+      }),
+    ).toBe("2048小游戏");
+    expect(
+      resolvePreviewPageLabel({
+        title: "",
+        path: "/preview/abc123/",
+        projectTitle: "加载中…",
+      }),
+    ).toBe("首页");
   });
 
   it("probePreviewReady sends a no-store HEAD request and handles failures safely", async () => {

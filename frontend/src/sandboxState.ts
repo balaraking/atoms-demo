@@ -145,3 +145,23 @@ export function resolveSandboxAutoAction(opts: {
   }
   return opts.sandboxStatus === "stopped" ? "start" : "none";
 }
+
+/**
+ * 控制台（终端）页签仅在沙箱已启动/启动中/异常、为动态后端项目、或已有沙箱日志时显示，
+ * 纯静态前端项目保持界面清爽不显示多余控制台入口。
+ */
+export function shouldShowSandboxConsoleTab(opts: {
+  sandboxStatus: SandboxLifecycleStatus | null | undefined;
+  isDynamicProject: boolean;
+  hasLogs: boolean;
+  currentlyViewing?: boolean;
+}): boolean {
+  if (opts.currentlyViewing) return true;
+  if (opts.isDynamicProject || opts.hasLogs) return true;
+  return (
+    opts.sandboxStatus === "starting" ||
+    opts.sandboxStatus === "running" ||
+    opts.sandboxStatus === "stopping" ||
+    opts.sandboxStatus === "error"
+  );
+}

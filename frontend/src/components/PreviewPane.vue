@@ -4,10 +4,12 @@ import { computed, onBeforeUnmount, onMounted, ref, toRef, watch } from "vue";
 import { getPreviewStorage, savePreviewStorage } from "../api";
 import { usePreviewReload } from "../composables/usePreviewReload";
 import {
+  PREVIEW_META_SOURCE,
   hasIndexHtml,
   probePreviewReady,
   resolvePreviewPlaceholder,
   shouldShowPreviewFrame,
+  type PreviewPageMeta,
 } from "../previewState";
 import {
   PREVIEW_STORAGE_SOURCE,
@@ -51,6 +53,7 @@ const emit = defineEmits<{
   autofix: [errors: PreviewError[]];
   startSandbox: [];
   switchStatic: [];
+  pageMeta: [meta: PreviewPageMeta];
 }>();
 
 const agui = useAguiStore();
@@ -255,6 +258,7 @@ watch(
     probing.value = false;
     iframeLoaded.value = false;
     frameKey.value = 0;
+    emit("pageMeta", { title: "", path: "", hash: "" });
     void verifyPreview(reloadTick.value);
   },
 );
@@ -295,6 +299,15 @@ function onPreviewMessage(event: MessageEvent) {
     storageDirty = true;
     writeLocalPreviewStorage(props.pid, { data: storageData, updated_at: storageUpdatedAt });
     scheduleStorageFlush(props.pid);
+    return;
+  }
+
+  if (data.source === PREVIEW_META_SOURCE) {
+    emit("pageMeta", {
+      title: String(data.title || ""),
+      path: String(data.path || ""),
+      hash: String(data.hash || ""),
+    });
     return;
   }
 

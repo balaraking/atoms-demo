@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
 
 import { buildAutofixBody, readByok, type ByokConfig } from "../byok";
 import ApiConfigModal from "../components/ApiConfigModal.vue";
@@ -8,16 +8,17 @@ import EditorPane from "../components/EditorPane.vue";
 import HomeBrandButton from "../components/HomeBrandButton.vue";
 import PreviewPane from "../components/PreviewPane.vue";
 import ProjectTitle from "../components/ProjectTitle.vue";
-import SandboxControlBar from "../components/SandboxControlBar.vue";
 import TerminalPane from "../components/TerminalPane.vue";
 import VersionsPane from "../components/VersionsPane.vue";
 import { useProjectRun } from "../composables/useProjectRun";
 import { useSandbox } from "../composables/useSandbox";
+import { resolvePreviewPageLabel, type PreviewPageMeta } from "../previewState";
 import {
   buildPreviewBaseUrl,
   isDynamicProjectFiles,
   resolveEffectivePreviewMode,
   resolveSandboxAutoAction,
+  shouldShowSandboxConsoleTab,
   type SandboxAutoTrigger,
 } from "../sandboxState";
 import { useAguiStore } from "../stores/agui";
@@ -59,6 +60,57 @@ let autoSyncInFlight = false;
 const sandbox = useSandbox(() => props.pid);
 
 const isDynamicProject = computed(() => isDynamicProjectFiles(detail.value?.files ?? []));
+const showConsoleTab = computed(() =>
+  shouldShowSandboxConsoleTab({
+    sandboxStatus: sandbox.status.value?.status,
+    isDynamicProject: isDynamicProject.value,
+    hasLogs: sandbox.logs.value.length > 0,
+    currentlyViewing: tab.value === "terminal",
+  }),
+);
+const previewPageMeta = ref<PreviewPageMeta>({ title: "", path: "", hash: "" });
+const previewPageLabel = computed(() =>
+  resolvePreviewPageLabel({
+    title: previewPageMeta.value.title,
+    path: previewPageMeta.value.path,
+    hash: previewPageMeta.value.hash,
+    projectTitle: projectTitle.value,
+  }),
+);
+const consoleHintText = computed(() => {
+  const status = sandbox.status.value?.status;
+  if (status === "running") return "沙箱已运行，点此查看日志";
+  if (status === "starting") return "沙箱启动中，点此查看日志";
+  if (status === "error") return "沙箱异常，点此查看日志";
+  return "点此查看沙箱日志";
+});
+const consoleHintVisible = ref(false);
+let consoleHintTimer: ReturnType<typeof setTimeout> | null = null;
+let hintedForSession = false;
+
+function hideConsoleHint() {
+  consoleHintVisible.value = false;
+  if (consoleHintTimer) {
+    clearTimeout(consoleHintTimer);
+    consoleHintTimer = null;
+  }
+}
+
+function triggerConsoleHint() {
+  if (tab.value === "terminal" || hintedForSession) return;
+  hintedForSession = true;
+  consoleHintVisible.value = true;
+  if (consoleHintTimer) clearTimeout(consoleHintTimer);
+  consoleHintTimer = setTimeout(() => {
+    consoleHintVisible.value = false;
+    consoleHintTimer = null;
+  }, 10000);
+}
+
+function openConsoleTab() {
+  hideConsoleHint();
+  tab.value = "terminal";
+}
 
 const activePreviewChannel = computed(() =>
   resolveEffectivePreviewMode({
@@ -132,8 +184,47 @@ watch(
   () => {
     userManuallyStopped.value = false;
     pendingBuildAutoSync.value = false;
+    previewPageMeta.value = { title: "", path: "", hash: "" };
+    hintedForSession = false;
+    hideConsoleHint();
+    if (tab.value === "terminal") {
+      tab.value = "preview";
+    }
   },
 );
+
+watch(
+  showConsoleTab,
+  (visible, prevVisible) => {
+    if (visible && !prevVisible) {
+      triggerConsoleHint();
+    } else if (!visible) {
+      hintedForSession = false;
+      hideConsoleHint();
+    }
+  },
+);
+
+watch(
+  () => sandbox.status.value?.status,
+  (nextStatus, prevStatus) => {
+    if (
+      (nextStatus === "starting" || nextStatus === "running" || nextStatus === "error") &&
+      nextStatus !== prevStatus &&
+      prevStatus !== "starting" &&
+      prevStatus !== "running"
+    ) {
+      triggerConsoleHint();
+    } else if (nextStatus === "stopped") {
+      hintedForSession = false;
+      hideConsoleHint();
+    }
+  },
+);
+
+onBeforeUnmount(() => {
+  hideConsoleHint();
+});
 
 watch(
   () => agui.runActive,
@@ -303,27 +394,81 @@ function fmtDuration(ms: number | null): string {
             </span>
           </button>
 
-          <button
-            type="button"
-            role="tab"
-            aria-label="终端"
-            title="终端"
-            :aria-selected="tab === 'terminal'"
-            class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[13px] transition whitespace-nowrap"
-            :class="
-              tab === 'terminal'
-                ? 'bg-white text-[#171717] font-medium shadow-[0_1px_2px_rgba(0,0,0,0.06)]'
-                : 'text-[#52525B] hover:text-[#171717]'
-            "
-            @click="tab = 'terminal'"
-          >
-            <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
-              <rect x="3" y="4" width="18" height="16" rx="2.5" />
-              <path stroke-linecap="round" stroke-linejoin="round" d="M7 9l3 3-3 3M13 15h4" />
-            </svg>
-            <span v-if="tab === 'terminal'">终端</span>
-            <span v-if="agui.runActive" class="w-1.5 h-1.5 rounded-full bg-[#2563EB]"></span>
-          </button>
+          <div v-if="showConsoleTab" class="relative">
+            <button
+              type="button"
+              role="tab"
+              aria-label="控制台"
+              :title="consoleHintText"
+              :aria-selected="tab === 'terminal'"
+              class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[13px] transition whitespace-nowrap"
+              :class="
+                tab === 'terminal'
+                  ? 'bg-white text-[#171717] font-medium shadow-[0_1px_2px_rgba(0,0,0,0.06)]'
+                  : 'text-[#52525B] hover:text-[#171717]'
+              "
+              @click="openConsoleTab"
+            >
+              <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                <rect x="3" y="4" width="18" height="16" rx="2.5" />
+                <path stroke-linecap="round" stroke-linejoin="round" d="M7 9l3 3-3 3M13 15h4" />
+              </svg>
+              <span v-if="tab === 'terminal'">控制台</span>
+              <span
+                v-if="sandbox.status.value?.status === 'running'"
+                class="relative inline-flex w-1.5 h-1.5"
+                aria-hidden="true"
+              >
+                <span
+                  v-if="consoleHintVisible && tab !== 'terminal'"
+                  class="absolute inset-0 rounded-full bg-[#16A34A] opacity-75 animate-ping"
+                ></span>
+                <span class="relative inline-flex w-1.5 h-1.5 rounded-full bg-[#16A34A]"></span>
+              </span>
+              <span
+                v-else-if="sandbox.status.value?.status === 'starting'"
+                class="w-1.5 h-1.5 rounded-full bg-[#2563EB] animate-pulse"
+                aria-hidden="true"
+              ></span>
+              <span
+                v-else-if="sandbox.status.value?.status === 'error'"
+                class="w-1.5 h-1.5 rounded-full bg-[#DC2626]"
+                aria-hidden="true"
+              ></span>
+            </button>
+
+            <Transition
+              enter-active-class="transition duration-200 ease-out"
+              enter-from-class="opacity-0 -translate-y-1"
+              enter-to-class="opacity-100 translate-y-0"
+              leave-active-class="transition duration-150 ease-in"
+              leave-from-class="opacity-100 translate-y-0"
+              leave-to-class="opacity-0 -translate-y-1"
+            >
+              <div
+                v-if="consoleHintVisible && tab !== 'terminal'"
+                role="status"
+                class="absolute left-1/2 -translate-x-1/2 top-full mt-2 z-50 flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#171717] text-white text-[11.5px] whitespace-nowrap shadow-[0_6px_20px_rgba(0,0,0,0.16)]"
+              >
+                <span class="absolute -top-1 left-1/2 -translate-x-1/2 w-2 h-2 rotate-45 bg-[#171717]" aria-hidden="true"></span>
+                <button
+                  type="button"
+                  class="hover:underline underline-offset-2"
+                  @click="openConsoleTab"
+                >
+                  {{ consoleHintText }}
+                </button>
+                <button
+                  type="button"
+                  aria-label="关闭提示"
+                  class="text-white/60 hover:text-white leading-none pl-0.5"
+                  @click.stop="hideConsoleHint"
+                >
+                  ×
+                </button>
+              </div>
+            </Transition>
+          </div>
 
           <button
             type="button"
@@ -382,8 +527,11 @@ function fmtDuration(ms: number | null): string {
             <svg class="w-3.5 h-3.5 text-[#71717A]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
               <path stroke-linecap="round" stroke-linejoin="round" d="M3 10.5L12 3l9 7.5V20a1 1 0 01-1 1h-5.5v-6.5h-5V21H4a1 1 0 01-1-1v-9.5z" />
             </svg>
-            <span class="min-w-[96px] text-center text-[#27272A] font-medium">
-              {{ activePreviewChannel === "sandbox" ? "沙箱反代" : "静态预览" }}
+            <span
+              class="min-w-[96px] max-w-[200px] truncate text-center text-[#27272A] font-medium"
+              :title="previewPageLabel"
+            >
+              {{ previewPageLabel }}
             </span>
           </div>
 
@@ -485,20 +633,6 @@ function fmtDuration(ms: number | null): string {
         "
         aria-label="项目工作区"
       >
-        <SandboxControlBar
-          :status="sandbox.status.value"
-          :loading="sandbox.loading.value"
-          :action-busy="sandbox.actionBusy.value"
-          :action-error="sandbox.actionError.value"
-          :preview-preference="previewPreference"
-          :show-preview-switcher="tab === 'preview'"
-          :is-dynamic-project="isDynamicProject"
-          @start="onStartSandbox"
-          @restart="onRestartSandbox"
-          @stop="onStopSandbox"
-          @open-terminal="tab = 'terminal'"
-          @update:preview-preference="(p) => (previewPreference = p)"
-        />
         <div class="flex-1 min-h-0 flex flex-col">
           <PreviewPane
             v-show="tab === 'preview'"
@@ -513,6 +647,7 @@ function fmtDuration(ms: number | null): string {
             @autofix="onAutofix"
             @start-sandbox="onStartSandbox"
             @switch-static="previewPreference = 'static'"
+            @page-meta="(m: PreviewPageMeta) => (previewPageMeta = m)"
           />
           <EditorPane
             v-show="tab === 'editor'"
@@ -530,6 +665,8 @@ function fmtDuration(ms: number | null): string {
             :sandbox-last-exec="sandbox.lastExec.value"
             :sandbox-error="sandbox.actionError.value"
             @start-sandbox="onStartSandbox"
+            @restart-sandbox="onRestartSandbox"
+            @stop-sandbox="onStopSandbox"
             @exec-command="onExecSandbox"
             @clear-sandbox-logs="sandbox.clearLogs()"
           />

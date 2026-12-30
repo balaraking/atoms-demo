@@ -31,6 +31,43 @@ export function isPreviewResponseReady(res: Pick<Response, "ok" | "headers">): b
   return contentType.includes("text/html");
 }
 
+export const PREVIEW_META_SOURCE = "atoms-preview-meta";
+
+export interface PreviewPageMeta {
+  title: string;
+  path: string;
+  hash: string;
+}
+
+export function resolvePreviewPageLabel(input: {
+  title?: string | null;
+  path?: string | null;
+  hash?: string | null;
+  projectTitle?: string | null;
+}): string {
+  const title = (input.title ?? "").trim();
+  if (title) return title;
+
+  const hash = (input.hash ?? "").trim().replace(/^#\/?/, "").split("?")[0] ?? "";
+  if (hash) {
+    const hashSeg = hash.split("/").filter(Boolean).pop();
+    if (hashSeg) return hashSeg;
+  }
+
+  const rawPath = (input.path ?? "").trim().split("?")[0] ?? "";
+  const stripped = rawPath
+    .replace(/^\/(?:sandbox-preview|preview)\/[^/]+/, "")
+    .replace(/^\/+|\/+$/g, "");
+  if (stripped && stripped !== "index.html") {
+    return stripped.split("/").filter(Boolean).pop() ?? stripped;
+  }
+
+  const projectTitle = (input.projectTitle ?? "").trim();
+  if (projectTitle && projectTitle !== "加载中…") return projectTitle;
+
+  return "首页";
+}
+
 export async function probePreviewReady(
   pid: string,
   signal?: AbortSignal,

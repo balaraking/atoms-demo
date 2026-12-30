@@ -242,9 +242,16 @@ async def proxy_sandbox_preview(pid: str, path: str, request: Request) -> Respon
 
     out_headers: dict[str, str] = {}
     content_type = "application/octet-stream"
+    managed_headers = {
+        "access-control-allow-origin",
+        "cache-control",
+        "content-security-policy",
+        "x-content-type-options",
+        "x-atoms-preview-mode",
+    }
     for k, v in resp_headers:
         lk = k.lower()
-        if lk in _HOP_BY_HOP:
+        if lk in _HOP_BY_HOP or lk in managed_headers:
             continue
         if lk == "content-type":
             content_type = v

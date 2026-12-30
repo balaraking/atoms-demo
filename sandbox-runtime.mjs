@@ -939,9 +939,16 @@ export function proxyToSandbox({
           const rawBuf = Buffer.concat(chunks);
           const outHeaders = {};
           let contentType = "application/octet-stream";
+          const managedHeaders = new Set([
+            "access-control-allow-origin",
+            "cache-control",
+            "content-security-policy",
+            "x-content-type-options",
+            "x-atoms-preview-mode",
+          ]);
           for (const [k, v] of Object.entries(upstreamRes.headers || {})) {
             const lk = k.toLowerCase();
-            if (HOP_BY_HOP.has(lk) || v === undefined) continue;
+            if (HOP_BY_HOP.has(lk) || managedHeaders.has(lk) || v === undefined) continue;
             if (lk === "content-type") {
               contentType = Array.isArray(v) ? v[0] : v;
               continue;
