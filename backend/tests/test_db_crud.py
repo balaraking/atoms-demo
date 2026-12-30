@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import json
 import zipfile
 
 import pytest
@@ -11,6 +12,7 @@ from fastapi.testclient import TestClient
 from app import db
 from app.config import get_settings
 from app.db import new_project_id, tokens_of
+from app.history import TOOL_RESULT_MAX_CHARS
 
 
 @pytest.fixture()
@@ -311,4 +313,63 @@ def test_project_detail_includes_events_json_for_replay(client):
     conn.commit()
     conn.close()
     msgs = client.get(f"/api/projects/{p['id']}").json()["messages"]
-    assert msgs[0]["events_json"] == events
+    # 裁剪会重新序列化：界面靠 JSON.parse 回放，比对解析后的帧即可
+    assert json.loads(msgs[0]["events_json"]) == json.loads(events)
+
+
+def _insert_assistant_message(pid: str, events: str) -> None:
+    conn = db.get_conn()
+    conn.execute(
+        "INSERT INTO messages(project_id, role, content, events_json, created_at)"
+        " VALUES (?, 'assistant', ?, ?, ?)",
+        (pid, "完成", events, db.now_iso()),
+    )
+    conn.commit()
+    conn.close()
+
+
+def test_project_detail_compacts_history_but_database_keeps_full_events(client):
+    """刷新页面要重新下发全部历史：工具读写的整份文件不进详情响应，库里仍保留原始事件。"""
+    p = make_project(client)
+    source = "x" * 50000
+    _insert_assistant_message(
+        p["id"],
+        json.dumps(
+            [
+                {"type": "TOOL_CALL_START", "toolCallId": "t1", "toolCallName": "Write"},
+                {
+                    "type": "TOOL_CALL_ARGS",
+                    "toolCallId": "t1",
+                    "delta": json.dumps({"file_path": "index.html", "content": source}),
+                },
+                {"type": "TOOL_CALL_RESULT", "toolCallId": "t1", "content": "c" * 90000},
+            ]
+        ),
+    )
+    msgs = client.get(f"/api/projects/{p['id']}").json()["messages"]
+    frames = json.loads(msgs[0]["events_json"])
+    assert json.loads(frames[1]["delta"]) == {"file_path": "index.html"}
+    assert frames[2]["content"] == "c" * TOOL_RESULT_MAX_CHARS
+
+    conn = db.get_conn()
+    try:
+        row = conn.execute("SELECT events_json FROM messages WHERE project_id = ?", (p["id"],)).fetchone()
+    finally:
+        conn.close()
+    assert source in row["events_json"]
+
+
+def test_project_detail_is_gzipped_when_the_client_accepts_it(client):
+    """历史对话的详情响应是整份 JSON，慢网络下压缩与否决定了首屏要等多久。"""
+    p = make_project(client)
+    _insert_assistant_message(
+        p["id"],
+        json.dumps([{"type": "TEXT_MESSAGE_CONTENT", "messageId": "m1", "delta": "完成" * 2000}]),
+    )
+    url = f"/api/projects/{p['id']}"
+    gzipped = client.get(url, headers={"Accept-Encoding": "gzip"})
+    assert gzipped.headers.get("content-encoding") == "gzip"
+    assert json.loads(gzipped.json()["messages"][0]["events_json"])[0]["delta"] == "完成" * 2000
+
+    plain = client.get(url, headers={"Accept-Encoding": "identity"})
+    assert "content-encoding" not in plain.headers

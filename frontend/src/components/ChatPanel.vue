@@ -5,6 +5,7 @@ import { readByok, type ByokConfig } from "../byok";
 import {
   buildTurnTimelines,
   describeLiveStatus,
+  pickInitialTurnCount,
   type AgentSegment,
   type TurnTimeline,
 } from "../chatTimeline";
@@ -211,6 +212,66 @@ const displayLiveStatus = computed(() =>
   props.stopping ? "正在暂停当前任务…" : liveStatusText.value,
 );
 
+/** 向前补充历史时每次展开的轮数 */
+const MORE_TURNS = 5;
+/** 距顶部小于这个距离时，自动向前补上更早的轮次 */
+const LOAD_EARLIER_THRESHOLD_PX = 240;
+/** 当前渲染的轮数（从最新一轮算起）：首屏只带最近的轮次，更早的在往上滑时自动补上 */
+const visibleTurnCount = ref(0);
+let loadingEarlier = false;
+
+const visibleTurns = computed(() => {
+  const all = turns.value;
+  return all.slice(Math.max(0, all.length - visibleTurnCount.value));
+});
+const hiddenTurnCount = computed(() =>
+  Math.max(0, turns.value.length - visibleTurns.value.length),
+);
+
+watch(
+  turns,
+  (next) => {
+    // 窗口只增不减：新增轮次、重新加载历史都不会把正在看的内容挤出窗口
+    visibleTurnCount.value = Math.max(visibleTurnCount.value, pickInitialTurnCount(next));
+  },
+  { immediate: true },
+);
+
+/** 向前补上更早的轮次：新内容出现在上方，正在看的位置保持不动 */
+async function loadEarlierTurns() {
+  const el = listEl.value;
+  if (!el || loadingEarlier || hiddenTurnCount.value === 0) return;
+  loadingEarlier = true;
+  try {
+    const wasScrollable = el.scrollHeight > el.clientHeight;
+    const prevTop = el.scrollTop;
+    const prevHeight = el.scrollHeight;
+    visibleTurnCount.value += MORE_TURNS;
+    await nextTick();
+    if (listEl.value !== el) return;
+    if (wasScrollable) {
+      el.scrollTop = prevTop + (el.scrollHeight - prevHeight);
+    } else {
+      // 原本不足一屏、停在底部：补充之后仍然停在底部
+      scrollToBottom(false);
+    }
+  } finally {
+    loadingEarlier = false;
+  }
+}
+
+watch(
+  () => [visibleTurns.value.length, hiddenTurnCount.value],
+  () => {
+    // 内容不足一屏时无从“往上滑”：直接向前补充，直到可以滚动或历史已全部展示
+    const el = listEl.value;
+    if (el && el.scrollHeight <= el.clientHeight) {
+      void loadEarlierTurns();
+    }
+  },
+  { flush: "post" },
+);
+
 function isSegmentStepsExpanded(seg: AgentSegment): boolean {
   const explicit = segmentCollapsed.value[seg.key];
   if (explicit !== undefined) return !explicit;
@@ -235,6 +296,10 @@ function onScroll() {
   const el = listEl.value;
   if (!el) return;
   pinnedToBottom.value = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+  // 往上滑到接近顶部时自动补上更早的轮次（没有“加载更多”按钮）
+  if (el.scrollTop <= LOAD_EARLIER_THRESHOLD_PX) {
+    void loadEarlierTurns();
+  }
 }
 
 function scrollToBottom(smooth = false) {
@@ -272,6 +337,7 @@ watch(
     segmentCollapsed.value = {};
     bannerDismissed.value = false;
     pinnedToBottom.value = true;
+    visibleTurnCount.value = 0;
   },
 );
 
@@ -394,7 +460,7 @@ watch(
           </p>
         </div>
 
-        <div v-for="turn in turns" :key="turn.turn" class="space-y-4">
+        <div v-for="turn in visibleTurns" :key="turn.turn" class="space-y-4">
           <!-- User Message -->
           <MessageBubble v-if="turn.user" role="user" :text="turn.user.text" />
 

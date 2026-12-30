@@ -727,6 +727,28 @@ export function buildTurnTimelines(input: {
   return turns;
 }
 
+/**
+ * 首屏渲染的轮次窗口：从最新一轮向前取，至少带上最近 minTurns 轮，
+ * 并且整个窗口的步骤数不超过 maxSteps；更早的轮次在用户往上滑时自动补上。
+ *
+ * 历史越长，一次性渲染出的列表越高：首屏要等整段历史排完版，对话多了会变慢。
+ * 把窗口按步骤数封顶，首屏的 DOM 规模就不随历史增长。
+ */
+export function pickInitialTurnCount(
+  turns: readonly Pick<TurnTimeline, "stepCount">[],
+  { minTurns = 2, maxSteps = 60 }: { minTurns?: number; maxSteps?: number } = {},
+): number {
+  let count = 0;
+  let steps = 0;
+  for (let i = turns.length - 1; i >= 0; i--) {
+    const next = turns[i].stepCount;
+    if (count >= minTurns && steps + next > maxSteps) break;
+    steps += next;
+    count += 1;
+  }
+  return count;
+}
+
 /** 根据当前实时状态生成精确的顶部/底部动态提示（团队协作时准确展示当前正在工作的成员，杜绝“Alex 正在指派 Alex”） */
 export function describeLiveStatus(input: {
   agentLabel: string;

@@ -12,7 +12,7 @@ import zipfile
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import Response
 
-from . import db, runs, title_gen, versions
+from . import db, history, runs, title_gen, versions
 from .config import get_settings
 from .db import get_conn
 from .files import list_workspace_files
@@ -389,9 +389,11 @@ def project_detail(pid: str):
     conn = get_conn()
     try:
         row = _project_row(conn, pid)
-        # events_json 必带：刷新后前端靠它回放 Chat/Terminal
+        # events_json 必带：刷新后前端靠它回放 Chat/Terminal；
+        # 下发前裁掉界面用不到的工具读写内容（原始事件仍完整留在库里）
         messages = [
-            dict(r) for r in conn.execute(
+            {**dict(r), "events_json": history.compact_events(r["events_json"])}
+            for r in conn.execute(
                 "SELECT id, role, content, events_json, cost_usd, duration_ms, usage_json,"
                 " model, created_at"
                 " FROM messages WHERE project_id = ? ORDER BY id",

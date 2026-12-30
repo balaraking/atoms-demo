@@ -4,6 +4,7 @@ import {
   buildTurnTimelines,
   describeLiveStatus,
   formatToolStep,
+  pickInitialTurnCount,
   summarizeReasoningLine,
 } from "./chatTimeline";
 import type { ActivityItem, ChatMessage, ReasoningBlock, TerminalEvent } from "./stores/agui";
@@ -625,5 +626,26 @@ describe("multi-agent team dialogue segments & handoffs", () => {
       turnModes: { 1: "team" },
     });
     expect(finishedTurns[0].segments.every((s) => !s.active && s.waitingHint === null)).toBe(true);
+  });
+});
+
+describe("pickInitialTurnCount", () => {
+  const turns = (steps: number[]) => steps.map((stepCount, i) => ({ stepCount, turn: i + 1 }));
+
+  it("轻量对话：步骤总数在预算内时全部轮次都进首屏", () => {
+    expect(pickInitialTurnCount(turns([0, 4, 6, 8, 10, 12]))).toBe(6);
+  });
+
+  it("至少带最近两轮，哪怕它们步骤很多", () => {
+    expect(pickInitialTurnCount(turns([130, 50, 20, 0]))).toBe(2);
+  });
+
+  it("按步骤预算从最新一轮向前取，超出的更早轮次留给按需加载", () => {
+    // 最新两轮共 30 步；再加第三轮（25 步）仍在预算内，第四轮（40 步）会超出
+    expect(pickInitialTurnCount(turns([40, 25, 10, 20]))).toBe(3);
+  });
+
+  it("没有历史时为 0", () => {
+    expect(pickInitialTurnCount([])).toBe(0);
   });
 });

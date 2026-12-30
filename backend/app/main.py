@@ -12,6 +12,7 @@ from typing import AsyncIterator
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from starlette.datastructures import Headers
+from starlette.middleware.gzip import GZipMiddleware
 from starlette.staticfiles import StaticFiles
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -107,6 +108,9 @@ def create_app() -> FastAPI:
             return {"configured": True, "reachable": False, "detail": "网关探测超时"}
 
     app.add_middleware(_RateLimitMiddleware)
+    # 项目详情是整份历史 JSON（含思考与消息正文），压缩后慢网络下首屏快一个量级；
+    # Starlette 的 GZip 中间件默认跳过 text/event-stream，SSE 仍是逐帧下发
+    app.add_middleware(GZipMiddleware, minimum_size=1024)
 
     # 单容器形态：前端构建产物由 FastAPI 托管（必须挂在所有路由之后——catch-all）。
     # hash 路由，无需 SPA 回退；Starlette StaticFiles 自带点路径与越界防护。
