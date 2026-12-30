@@ -77,11 +77,18 @@ export async function probePreviewReady(
   if (!pid) return false;
   const target = baseUrl || `/preview/${pid}/`;
   try {
-    const res = await fetchImpl(target, {
+    let res = await fetchImpl(target, {
       method: "HEAD",
       cache: "no-store",
       signal,
     });
+    if (res.status === 405 || res.status === 501) {
+      res = await fetchImpl(target, {
+        method: "GET",
+        cache: "no-store",
+        signal,
+      });
+    }
     return isPreviewResponseReady(res);
   } catch {
     return false;

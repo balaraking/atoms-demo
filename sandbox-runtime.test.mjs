@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
+import http from "node:http";
 import test from "node:test";
 
 import {
   NodeSandboxManager,
   buildSafeEnv,
   detectRuntimeSpec,
+  proxyToSandbox,
   validateSandboxCommand,
 } from "./sandbox-runtime.mjs";
 
@@ -106,5 +108,43 @@ test("NodeSandboxManager starts isolated server, executes commands, and stops cl
     assert.ok(project.files.has("index.html"));
   } finally {
     mgr.shutdownAll();
+  }
+});
+
+test("proxyToSandbox falls back from HEAD to GET when upstream returns 501", async () => {
+  const upstream = http.createServer((req, res) => {
+    if (req.method === "HEAD") {
+      res.writeHead(501, { "Content-Type": "text/plain" });
+      res.end();
+      return;
+    }
+    res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+    res.end("<!doctype html><html><title>工单系统</title><body>ok</body></html>");
+  });
+  await new Promise((resolve) => upstream.listen(0, "127.0.0.1", resolve));
+  const upstreamPort = upstream.address().port;
+
+  const proxy = http.createServer((req, res) => {
+    void proxyToSandbox({
+      req,
+      res,
+      target: { host: "127.0.0.1", port: upstreamPort },
+      upstreamPath: "/",
+      project: { id: "p1", mode: "engineer", previewStorage: { data: {} } },
+      injectHtml: (html) => html,
+      cspSandbox: "default-src 'self'",
+    });
+  });
+  await new Promise((resolve) => proxy.listen(0, "127.0.0.1", resolve));
+  const proxyPort = proxy.address().port;
+
+  try {
+    const headRes = await fetch(`http://127.0.0.1:${proxyPort}/`, { method: "HEAD" });
+    assert.equal(headRes.status, 200);
+    assert.match(headRes.headers.get("content-type") || "", /text\/html/i);
+    assert.equal(await headRes.text(), "");
+  } finally {
+    await new Promise((resolve) => proxy.close(resolve));
+    await new Promise((resolve) => upstream.close(resolve));
   }
 });

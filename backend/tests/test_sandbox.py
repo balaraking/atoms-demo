@@ -182,6 +182,50 @@ class SandboxManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
             finally:
                 await mgr.shutdown_all()
 
+    def test_proxy_head_falls_back_to_get_on_501(self) -> None:
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        import http.client
+        import threading
+        import ast
+
+        class NoHeadHandler(BaseHTTPRequestHandler):
+            def log_message(self, fmt, *args):
+                return
+
+            def do_GET(self):
+                body = b"<!doctype html><html><title>Ticket</title></html>"
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        router_path = Path(__file__).resolve().parent.parent / "app" / "sandbox" / "router.py"
+        tree = ast.parse(router_path.read_text(encoding="utf-8"))
+        ns: dict = {"http": http}
+        for node in tree.body:
+            if isinstance(node, ast.FunctionDef) and node.name in (
+                "_forward_http",
+                "_forward_http_with_head_fallback",
+            ):
+                mod = ast.Module(body=[node], type_ignores=[])
+                exec(compile(mod, str(router_path), "exec"), ns)
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), NoHeadHandler)
+        port = srv.server_address[1]
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            status, headers, _ = ns["_forward_http_with_head_fallback"](
+                "127.0.0.1", port, "HEAD", "/", {}, b""
+            )
+            self.assertEqual(status, 200)
+            hdr_map = {k.lower(): v for k, v in headers}
+            self.assertIn("text/html", hdr_map.get("content-type", ""))
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

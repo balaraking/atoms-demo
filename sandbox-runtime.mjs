@@ -964,105 +964,117 @@ export function proxyToSandbox({
     }
     fwdHeaders.host = `${target.host}:${target.port}`;
 
-    const upstreamReq = http.request(
-      {
-        hostname: target.host,
-        port: target.port,
-        method: req.method || "GET",
-        path: upstreamPath,
-        headers: fwdHeaders,
-        timeout: 12000,
-      },
-      (upstreamRes) => {
-        const chunks = [];
-        upstreamRes.on("data", (c) => chunks.push(c));
-        upstreamRes.on("end", () => {
-          const rawBuf = Buffer.concat(chunks);
-          const outHeaders = {};
-          let contentType = "application/octet-stream";
-          const managedHeaders = new Set([
-            "access-control-allow-origin",
-            "cache-control",
-            "content-security-policy",
-            "x-content-type-options",
-            "x-atoms-preview-mode",
-          ]);
-          for (const [k, v] of Object.entries(upstreamRes.headers || {})) {
-            const lk = k.toLowerCase();
-            if (HOP_BY_HOP.has(lk) || managedHeaders.has(lk) || v === undefined) continue;
-            if (lk === "content-type") {
-              contentType = Array.isArray(v) ? v[0] : v;
-              continue;
+    const methodUpper = (req.method || "GET").toUpperCase();
+    const doUpstream = (method, allowHeadFallback) => {
+      const upstreamReq = http.request(
+        {
+          hostname: target.host,
+          port: target.port,
+          method,
+          path: upstreamPath,
+          headers: fwdHeaders,
+          timeout: 12000,
+        },
+        (upstreamRes) => {
+          const chunks = [];
+          upstreamRes.on("data", (c) => chunks.push(c));
+          upstreamRes.on("end", () => {
+            const upstreamStatus = upstreamRes.statusCode || 200;
+            if (allowHeadFallback && method === "HEAD" && (upstreamStatus === 405 || upstreamStatus === 501)) {
+              doUpstream("GET", false);
+              return;
             }
-            outHeaders[k] = v;
-          }
-          outHeaders["Access-Control-Allow-Origin"] = "*";
-          const lowerKeys = new Set(Object.keys(outHeaders).map((k) => k.toLowerCase()));
-          if (!lowerKeys.has("access-control-allow-methods")) {
-            outHeaders["Access-Control-Allow-Methods"] = "GET, POST, PUT, PATCH, DELETE, OPTIONS";
-          }
-          if (!lowerKeys.has("access-control-allow-headers")) {
-            outHeaders["Access-Control-Allow-Headers"] =
-              "Content-Type, Authorization, X-Requested-With";
-          }
-          outHeaders["Cache-Control"] = "no-store";
-          outHeaders["Content-Security-Policy"] = cspSandbox;
-          outHeaders["X-Content-Type-Options"] = "nosniff";
-          outHeaders["X-Atoms-Preview-Mode"] = "sandbox";
+            const rawBuf = Buffer.concat(chunks);
+            const outHeaders = {};
+            let contentType = "application/octet-stream";
+            const managedHeaders = new Set([
+              "access-control-allow-origin",
+              "cache-control",
+              "content-security-policy",
+              "x-content-type-options",
+              "x-atoms-preview-mode",
+            ]);
+            for (const [k, v] of Object.entries(upstreamRes.headers || {})) {
+              const lk = k.toLowerCase();
+              if (HOP_BY_HOP.has(lk) || managedHeaders.has(lk) || v === undefined) continue;
+              if (lk === "content-type") {
+                contentType = Array.isArray(v) ? v[0] : v;
+                continue;
+              }
+              outHeaders[k] = v;
+            }
+            outHeaders["Access-Control-Allow-Origin"] = "*";
+            const lowerKeys = new Set(Object.keys(outHeaders).map((k) => k.toLowerCase()));
+            if (!lowerKeys.has("access-control-allow-methods")) {
+              outHeaders["Access-Control-Allow-Methods"] = "GET, POST, PUT, PATCH, DELETE, OPTIONS";
+            }
+            if (!lowerKeys.has("access-control-allow-headers")) {
+              outHeaders["Access-Control-Allow-Headers"] =
+                "Content-Type, Authorization, X-Requested-With";
+            }
+            outHeaders["Cache-Control"] = "no-store";
+            outHeaders["Content-Security-Policy"] = cspSandbox;
+            outHeaders["X-Content-Type-Options"] = "nosniff";
+            outHeaders["X-Atoms-Preview-Mode"] = "sandbox";
 
-          const methodUpper = (req.method || "GET").toUpperCase();
-          const upstreamStatus = upstreamRes.statusCode || 200;
-          if (methodUpper === "OPTIONS" && (upstreamStatus === 405 || upstreamStatus === 501)) {
-            res.writeHead(204, outHeaders);
-            res.end();
-            resolve();
-            return;
-          }
+            if (methodUpper === "OPTIONS" && (upstreamStatus === 405 || upstreamStatus === 501)) {
+              res.writeHead(204, outHeaders);
+              res.end();
+              resolve();
+              return;
+            }
 
-          if (
-            methodUpper === "GET" &&
-            String(contentType).toLowerCase().startsWith("text/html")
-          ) {
-            const html = rawBuf.toString("utf-8");
-            const isRoot = upstreamPath === "/" || upstreamPath.startsWith("/?") || upstreamPath.startsWith("/index.html");
-            const injected = injectHtml(html, {
-              slides: project.mode === "slides" && isRoot,
-              storageData: project.previewStorage?.data || {},
-            });
-            const bodyBuf = Buffer.from(injected, "utf-8");
-            outHeaders["Content-Type"] = "text/html; charset=utf-8";
-            outHeaders["Content-Length"] = bodyBuf.length;
+            if (
+              methodUpper === "GET" &&
+              String(contentType).toLowerCase().startsWith("text/html")
+            ) {
+              const html = rawBuf.toString("utf-8");
+              const isRoot = upstreamPath === "/" || upstreamPath.startsWith("/?") || upstreamPath.startsWith("/index.html");
+              const injected = injectHtml(html, {
+                slides: project.mode === "slides" && isRoot,
+                storageData: project.previewStorage?.data || {},
+              });
+              const bodyBuf = Buffer.from(injected, "utf-8");
+              outHeaders["Content-Type"] = "text/html; charset=utf-8";
+              outHeaders["Content-Length"] = bodyBuf.length;
+              res.writeHead(upstreamStatus, outHeaders);
+              res.end(bodyBuf);
+              resolve();
+              return;
+            }
+
+            outHeaders["Content-Type"] = contentType;
+            outHeaders["Content-Length"] = rawBuf.length;
             res.writeHead(upstreamStatus, outHeaders);
-            res.end(bodyBuf);
+            res.end(methodUpper === "HEAD" ? undefined : rawBuf);
             resolve();
-            return;
-          }
+          });
+        },
+      );
 
-          outHeaders["Content-Type"] = contentType;
-          outHeaders["Content-Length"] = rawBuf.length;
-          res.writeHead(upstreamStatus, outHeaders);
-          res.end(methodUpper === "HEAD" ? undefined : rawBuf);
-          resolve();
-        });
-      },
-    );
+      upstreamReq.on("error", (err) => {
+        if (!res.headersSent) {
+          const body = JSON.stringify({ detail: `无法连接到沙箱预览服务：${err.message}` });
+          res.writeHead(502, {
+            "Content-Type": "application/json; charset=utf-8",
+            "Content-Length": Buffer.byteLength(body),
+          });
+          res.end(body);
+        }
+        resolve();
+      });
 
-    upstreamReq.on("error", (err) => {
-      if (!res.headersSent) {
-        const body = JSON.stringify({ detail: `无法连接到沙箱预览服务：${err.message}` });
-        res.writeHead(502, {
-          "Content-Type": "application/json; charset=utf-8",
-          "Content-Length": Buffer.byteLength(body),
-        });
-        res.end(body);
+      upstreamReq.on("timeout", () => {
+        upstreamReq.destroy(new Error("upstream timeout"));
+      });
+
+      if (method === "GET" || method === "HEAD") {
+        upstreamReq.end();
+      } else {
+        req.pipe(upstreamReq);
       }
-      resolve();
-    });
+    };
 
-    if (["GET", "HEAD"].includes((req.method || "GET").toUpperCase())) {
-      upstreamReq.end();
-    } else {
-      req.pipe(upstreamReq);
-    }
+    doUpstream(methodUpper, true);
   });
 }

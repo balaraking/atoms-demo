@@ -124,4 +124,35 @@ describe("previewState", () => {
     expect(await probePreviewReady("abc123", undefined, errFetch as unknown as typeof fetch)).toBe(false);
     expect(await probePreviewReady("", undefined, okFetch as unknown as typeof fetch)).toBe(false);
   });
+
+  it("probePreviewReady falls back to GET when HEAD returns 501 or 405", async () => {
+    for (const status of [501, 405]) {
+      const fallbackFetch = vi.fn(async (_url: string, init?: RequestInit) => {
+        if (init?.method === "HEAD") {
+          return new Response("Not Implemented", { status });
+        }
+        return new Response("<!doctype html><html><title>Ticket</title></html>", {
+          status: 200,
+          headers: { "content-type": "text/html; charset=utf-8" },
+        });
+      });
+      const ok = await probePreviewReady(
+        "bde07e371fa7",
+        undefined,
+        fallbackFetch as unknown as typeof fetch,
+        "/sandbox-preview/bde07e371fa7/",
+      );
+      expect(ok).toBe(true);
+      expect(fallbackFetch).toHaveBeenNthCalledWith(1, "/sandbox-preview/bde07e371fa7/", {
+        method: "HEAD",
+        cache: "no-store",
+        signal: undefined,
+      });
+      expect(fallbackFetch).toHaveBeenNthCalledWith(2, "/sandbox-preview/bde07e371fa7/", {
+        method: "GET",
+        cache: "no-store",
+        signal: undefined,
+      });
+    }
+  });
 });

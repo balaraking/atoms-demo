@@ -53,6 +53,7 @@ const emit = defineEmits<{
   autofix: [errors: PreviewError[]];
   startSandbox: [];
   switchStatic: [];
+  openConsole: [];
   pageMeta: [meta: PreviewPageMeta];
 }>();
 
@@ -115,6 +116,13 @@ const previewBusy = computed(
       props.loading ||
       probing.value ||
       (showFrame.value && !iframeLoaded.value)),
+);
+const isSandboxUnreachableState = computed(
+  () =>
+    effectiveChannel.value === "sandbox" &&
+    !showFrame.value &&
+    !previewBusy.value &&
+    !isSandboxStoppedState.value,
 );
 const loadingLabel = computed(() =>
   props.loading
@@ -459,6 +467,33 @@ const frameClasses = computed(() =>
             ></span>
             <span>{{ loadingLabel }}</span>
           </div>
+        </div>
+      </div>
+
+      <!-- Sandbox Running but Preview Probe Failed -->
+      <div
+        v-else-if="isSandboxUnreachableState"
+        class="flex-1 flex flex-col items-center justify-center bg-white px-6 text-center gap-3"
+      >
+        <p class="text-[14px] font-medium text-[#171717]">沙箱已启动，但预览页面暂时无法连接</p>
+        <p class="text-[13px] text-[#71717A] max-w-[380px] leading-relaxed">
+          请确认后端服务已正常响应首页请求，也可以打开控制台查看实时日志或重启沙箱后重试。
+        </p>
+        <div class="flex items-center gap-2 pt-1">
+          <button
+            type="button"
+            class="px-4 py-2 rounded-lg bg-[#171717] text-white text-[12.5px] font-medium hover:bg-[#27272A] transition"
+            @click="void verifyPreview(reloadTick + 1)"
+          >
+            重试连接
+          </button>
+          <button
+            type="button"
+            class="px-3.5 py-2 rounded-lg border border-[#E4E4E7] bg-white text-[#27272A] text-[12.5px] hover:bg-[#F4F4F5] transition"
+            @click="emit('openConsole')"
+          >
+            查看控制台
+          </button>
         </div>
       </div>
 

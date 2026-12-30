@@ -205,6 +205,20 @@ def _forward_http(
         conn.close()
 
 
+def _forward_http_with_head_fallback(
+    host: str,
+    port: int,
+    method: str,
+    target_path: str,
+    headers: dict[str, str],
+    body: bytes,
+) -> tuple[int, list[tuple[str, str]], bytes]:
+    status, resp_headers, content = _forward_http(host, port, method, target_path, headers, body)
+    if method == "HEAD" and status in (405, 501):
+        status, resp_headers, content = _forward_http(host, port, "GET", target_path, headers, b"")
+    return status, resp_headers, content
+
+
 @preview_router.get("/{pid}")
 def sandbox_preview_redirect(pid: str):
     return RedirectResponse(url=f"/sandbox-preview/{pid}/", status_code=301)
@@ -242,7 +256,7 @@ async def proxy_sandbox_preview(pid: str, path: str, request: Request) -> Respon
     body = await request.body() if request.method not in ("GET", "HEAD") else b""
     try:
         status, resp_headers, content = await asyncio.to_thread(
-            _forward_http, host, port, request.method, upstream_path, fwd_headers, body
+            _forward_http_with_head_fallback, host, port, request.method, upstream_path, fwd_headers, body
         )
     except OSError as exc:
         raise HTTPException(502, f"无法连接到沙箱预览服务：{exc}") from exc

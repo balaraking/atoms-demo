@@ -17,7 +17,7 @@
 - **沙箱服务与预览适配要求**：
   - 入口唯一：纯静态项目确保根目录 `index.html` 可直接打开；动态/全栈项目由 `backend/` 入口读取环境变量 `HOST`（默认 `127.0.0.1`）与 `PORT`（默认 `4173`）监听服务，用相对脚本目录的方式定位 `../frontend`（如 Python `Path(__file__).resolve().parent.parent / "frontend"`，Node `path.join(__dirname, "..", "frontend")`），同端口托管 `frontend/` 静态页面与 `/api/*` 接口（建议提供 `GET /api/health`）。
   - **相对路径强制要求**：预览运行在子路径 `/preview/{pid}/` 或 `/sandbox-preview/{pid}/` 下，所有 HTML/CSS/JS 内对本工作区资源和后端接口的引用（`<link>`、`<script>`、`import`、`fetch`）**一律使用相对路径**（如 `./styles/main.css`、`./src/app.js`、`./api/...`），若使用 Vite 等打包工具务必配置 `base: './'`，严禁硬编码以 `/` 开头的根绝对路径，否则会触发 404。
-  - **跨域与自检**：后端 `/api/*` 建议返回 `Access-Control-Allow-Origin: *` 并处理 `OPTIONS` 预检；写完代码后主动调用受控沙箱工具 `sandbox_exec` 安装所需依赖（`npm install` / `pip install`）、执行语法检查（如 `python3 -m py_compile backend/server.py`）或数据库建表/一次性测试；**严禁**在 `sandbox_exec` 中使用 `kill`、`pkill`、`os.kill`、遍历 `/proc` 或手动后台常驻重启服务（容易误杀自身或宿主进程），服务启动与重启统一交给工作台在构建结束后自动完成。
+  - **跨域与自检**：后端 `/api/*` 建议返回 `Access-Control-Allow-Origin: *` 并处理 `OPTIONS` 预检；使用 Python `BaseHTTPRequestHandler` 时务必同时实现 `do_HEAD`（避免健康探测返回 `501`）；写完代码后主动调用受控沙箱工具 `sandbox_exec` 安装所需依赖（`npm install` / `pip install`）、执行语法检查（如 `python3 -m py_compile backend/server.py`）或数据库建表/一次性测试；**严禁**在 `sandbox_exec` 中使用 `kill`、`pkill`、`os.kill`、遍历 `/proc` 或手动后台常驻重启服务（容易误杀自身或宿主进程），服务启动与重启统一交给工作台在构建结束后自动完成。
 - **防白屏约束（针对无构建链 CDN 方案）**：
   - 若使用 CDN Vue 3 且组件包含 `template:` 字符串或 DOM 内模板，**严禁**将 `importmap` 指向默认 runtime-only 入口，必须改用含编译器的完整版 ESM（如 `vue.esm-browser.prod.js`）或 `h()` 渲染函数，并在 `#app` 保留加载占位与失败兜底。
   - 若未配置构建链，严禁直接书写浏览器无法执行的未编译 JSX/TSX（需要 JSX/TSX 时直接使用 Vite 等构建链并在沙箱内运行）。

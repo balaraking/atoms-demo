@@ -650,6 +650,7 @@ function fmtDuration(ms: number | null): string {
             @autofix="onAutofix"
             @start-sandbox="onStartSandbox"
             @switch-static="previewPreference = 'static'"
+            @open-console="tab = 'terminal'"
             @page-meta="(m: PreviewPageMeta) => (previewPageMeta = m)"
           />
           <EditorPane
