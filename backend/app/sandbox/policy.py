@@ -50,7 +50,8 @@ _MAX_OUTPUT_CHARS = 32_000
 _BLOCKED_COMMAND_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"(?:^|[\s;|&`$(])(?:sudo|su|doas|chroot|nsenter|unshare|mount|umount)\b"), "禁止提权或命名空间逃逸命令"),
     (re.compile(r"(?:^|[\s;|&`$(])(?:docker|podman|kubectl|crictl|systemctl|service|shutdown|reboot|halt|poweroff)\b"), "禁止操作宿主机容器或系统服务"),
-    (re.compile(r"/proc/(?:self|\d+|1)/"), "禁止读取进程内核信息"),
+    (re.compile(r"(?:^|[\s;|&`$(])(?:kill|pkill|killall)\b|\bos\.kill\s*\("), "受限沙箱禁止手动 kill/pkill 结束进程（易误杀自身或宿主）；重启服务请交由平台自动重启"),
+    (re.compile(r"/proc/(?:self|\d+|1)/|['\"]\/proc['\"]|listdir\s*\([^)]*proc|glob\s*\([^)]*proc"), "受限沙箱禁止读取或遍历 /proc 进程信息；重启服务请交由平台自动重启"),
     (re.compile(r"/etc/(?:shadow|gshadow|sudoers|passwd)"), "禁止读取系统敏感认证文件"),
     (re.compile(r"/var/run/docker\.sock"), "禁止访问宿主机 Docker Socket"),
     (re.compile(r"rm\s+-[a-zA-Z]*r[a-zA-Z]*f[a-zA-Z]*\s+/(?:\s|$|\*)"), "禁止根目录破坏性删除"),
@@ -165,6 +166,39 @@ def detect_runtime_spec(workspace: Path, *, port: int = 4173, bind_host: str = "
                 ]
                 return RuntimeSpec(kind="node", start_command=cmd, internal_port=port, quick_commands=tuple(quick))
 
+    backend_pkg = workspace / "backend" / "package.json"
+    if backend_pkg.is_file():
+        try:
+            bpkg = json.loads(backend_pkg.read_text(encoding="utf-8", errors="replace"))
+        except ValueError:
+            bpkg = {}
+        bscripts = bpkg.get("scripts") if isinstance(bpkg, dict) else {}
+        has_bdeps = isinstance(bpkg, dict) and bool(bpkg.get("dependencies") or bpkg.get("devDependencies"))
+        binstall = "([ -d node_modules ] || npm install --no-audit --no-fund) && " if has_bdeps else ""
+        if isinstance(bscripts, dict):
+            if "start" in bscripts:
+                cmd = f"cd backend && {binstall}PORT={port} HOST={bind_host} npm start"
+                return RuntimeSpec(
+                    kind="node",
+                    start_command=cmd,
+                    internal_port=port,
+                    quick_commands=(
+                        QuickCommand("查看文件", "ls -la backend frontend"),
+                        QuickCommand("安装后端依赖", "cd backend && npm install --no-audit --no-fund"),
+                    ),
+                )
+            if "dev" in bscripts:
+                cmd = f"cd backend && {binstall}PORT={port} HOST={bind_host} npm run dev"
+                return RuntimeSpec(
+                    kind="node",
+                    start_command=cmd,
+                    internal_port=port,
+                    quick_commands=(
+                        QuickCommand("查看文件", "ls -la backend frontend"),
+                        QuickCommand("安装后端依赖", "cd backend && npm install --no-audit --no-fund"),
+                    ),
+                )
+
     for node_entry in ("server.mjs", "server.js", "app.mjs", "app.js", "backend/server.mjs", "backend/server.js"):
         if (workspace / node_entry).is_file():
             return RuntimeSpec(
@@ -235,16 +269,23 @@ def scrub_output(
 ) -> tuple[str, bool]:
     """抹除宿主机绝对路径并按上限截断输出，返回 (清洗后文本, 是否截断)。"""
     cleaned = text or ""
-    prefixes: list[str] = []
+    ws_prefixes: list[str] = []
     if workspace is not None:
-        prefixes.append(str(workspace.resolve()))
-        prefixes.append(str(workspace))
+        ws_prefixes.append(str(workspace.resolve()))
+        ws_prefixes.append(str(workspace))
+    for prefix in sorted({p for p in ws_prefixes if p}, key=len, reverse=True):
+        pattern = re.compile(rf"(?<![A-Za-z0-9_.\-/]){re.escape(prefix)}(?=/|$|[\s'\":,;)\]])")
+        cleaned = pattern.sub("/workspace", cleaned)
+
     if data_dir is not None:
-        prefixes.append(str(data_dir.resolve()))
-        prefixes.append(str(data_dir))
-    for prefix in sorted({p for p in prefixes if p}, key=len, reverse=True):
-        if prefix in cleaned:
-            cleaned = cleaned.replace(prefix, "/workspace")
+        dd_prefixes = sorted({str(data_dir.resolve()), str(data_dir)}, key=len, reverse=True)
+        for prefix in dd_prefixes:
+            # 避免把 ./data/app.db、GET /data/app.db、/workspace/data/app.db 误改成 /workspace/workspace/app.db
+            if not prefix or prefix == "/data":
+                continue
+            pattern = re.compile(rf"(?<![A-Za-z0-9_.\-/]){re.escape(prefix)}(?=/|$|[\s'\":,;)\]])")
+            cleaned = pattern.sub("/data", cleaned)
+
     if len(cleaned) > max_chars:
         return cleaned[:max_chars] + "\n... (输出已截断)", True
     return cleaned, False

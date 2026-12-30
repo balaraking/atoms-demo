@@ -3,7 +3,6 @@ import { computed, nextTick, ref, watch } from "vue";
 
 import {
   formatDriverLabel,
-  formatIdleRemaining,
   formatLogTime,
   formatStatusLabel,
   pushCommandHistory,
@@ -64,9 +63,6 @@ const isTransitioning = computed(
 const statusText = computed(() => formatStatusLabel(lifecycle.value));
 const driverText = computed(() =>
   formatDriverLabel(props.sandboxStatus?.driver ?? props.sandboxStatus?.available_driver),
-);
-const idleText = computed(() =>
-  isRunning.value ? formatIdleRemaining(props.sandboxStatus?.idle_remaining_sec) : "",
 );
 
 const statusToneClass = computed(() => {
@@ -189,13 +185,6 @@ const SOURCE_LABEL: Record<SandboxLogEntry["source"], string> = {
           <span class="text-[#D4D4D8]" aria-hidden="true">·</span>
           <span class="font-mono text-[11.5px] text-[#52525B] tabular-nums whitespace-nowrap">
             :{{ sandboxStatus.preview_port }}
-          </span>
-        </template>
-
-        <template v-if="idleText">
-          <span class="hidden xl:inline text-[#D4D4D8]" aria-hidden="true">·</span>
-          <span class="hidden xl:inline text-[11.5px] text-[#71717A] tabular-nums whitespace-nowrap">
-            {{ idleText }}
           </span>
         </template>
 

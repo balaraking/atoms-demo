@@ -22,6 +22,17 @@ services:
     networks:
       - atoms-sandbox-net
 
+  # 双运行时沙箱镜像（Python 3.11 + Node 22 + SQLite3）：启用 `--profile sandbox` 时自动构建，
+  # 构建完成后容器立即退出不占内存，供兄弟容器按需拉起。
+  sandbox-image:
+    build:
+      context: .
+      dockerfile: Dockerfile.sandbox
+    image: atoms-sandbox:local
+    profiles: ["sandbox"]
+    command: ["true"]
+    restart: "no"
+
   atoms-demo:
     build: .
     image: atoms-demo:local
@@ -37,7 +48,7 @@ services:
       ATOMS_SANDBOX_DOCKER_HOST: http://docker-proxy:2375
       ATOMS_SANDBOX_NETWORK: atoms-sandbox-net
       ATOMS_SANDBOX_DATA_VOLUME: atoms-data
-      ATOMS_SANDBOX_IMAGE: node:22-alpine
+      ATOMS_SANDBOX_IMAGE: atoms-sandbox:local
       ATOMS_SANDBOX_IDLE_TIMEOUT_SEC: "600"
     volumes:
       - atoms-data:/data

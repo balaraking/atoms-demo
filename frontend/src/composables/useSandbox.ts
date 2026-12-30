@@ -5,6 +5,7 @@ import {
   execSandboxCommand,
   getSandboxLogs,
   getSandboxStatus,
+  keepAliveSandbox,
   restartSandbox,
   startSandbox,
   stopSandbox,
@@ -12,8 +13,12 @@ import {
 import type { SandboxExecResult, SandboxLogEntry, SandboxStatus } from "../types";
 
 const MAX_CLIENT_LOGS = 1000;
+const KEEPALIVE_INTERVAL_MS = 60_000;
 
-export function useSandbox(pidSource: MaybeRefOrGetter<string>) {
+export function useSandbox(
+  pidSource: MaybeRefOrGetter<string>,
+  keepAliveActive?: MaybeRefOrGetter<boolean>,
+) {
   const status = ref<SandboxStatus | null>(null);
   const logs = ref<SandboxLogEntry[]>([]);
   const loading = ref(false);
@@ -35,11 +40,19 @@ export function useSandbox(pidSource: MaybeRefOrGetter<string>) {
     streamConnected.value = false;
   }
 
-  function stopIdleTicker() {
+  function stopKeepAlive() {
     if (pollTimer) {
       clearInterval(pollTimer);
       pollTimer = null;
     }
+  }
+
+  function pingKeepAlive(pid = currentPid) {
+    if (!pid || status.value?.status !== "running") return;
+    const isVisible = typeof document === "undefined" || document.visibilityState === "visible";
+    const isBuilding = keepAliveActive ? Boolean(toValue(keepAliveActive)) : false;
+    if (!isVisible && !isBuilding) return;
+    void keepAliveSandbox(pid).catch(() => {});
   }
 
   function appendLog(entry: SandboxLogEntry) {
@@ -190,16 +203,28 @@ export function useSandbox(pidSource: MaybeRefOrGetter<string>) {
     }
   }
 
-  function startIdleTicker() {
-    stopIdleTicker();
+  function startKeepAlive() {
+    stopKeepAlive();
     pollTimer = setInterval(() => {
-      if (status.value?.status === "running" && status.value.idle_remaining_sec != null) {
-        status.value = {
-          ...status.value,
-          idle_remaining_sec: Math.max(0, status.value.idle_remaining_sec - 1),
-        };
-      }
-    }, 1000);
+      pingKeepAlive();
+    }, KEEPALIVE_INTERVAL_MS);
+  }
+
+  watch(
+    () => (keepAliveActive ? Boolean(toValue(keepAliveActive)) : false),
+    (active) => {
+      if (active) pingKeepAlive();
+    },
+  );
+
+  function onVisibilityChange() {
+    if (typeof document !== "undefined" && document.visibilityState === "visible") {
+      pingKeepAlive();
+    }
+  }
+
+  if (typeof document !== "undefined") {
+    document.addEventListener("visibilitychange", onVisibilityChange);
   }
 
   watch(
@@ -214,7 +239,7 @@ export function useSandbox(pidSource: MaybeRefOrGetter<string>) {
       if (!nextPid) return;
       void refresh(nextPid);
       connectStream(nextPid);
-      startIdleTicker();
+      startKeepAlive();
     },
     { immediate: true },
   );
@@ -222,7 +247,10 @@ export function useSandbox(pidSource: MaybeRefOrGetter<string>) {
   onBeforeUnmount(() => {
     currentPid = "";
     closeStream();
-    stopIdleTicker();
+    stopKeepAlive();
+    if (typeof document !== "undefined") {
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    }
   });
 
   return {

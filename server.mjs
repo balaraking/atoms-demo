@@ -1724,6 +1724,12 @@ async function handleRequest(req, res) {
           return;
         }
 
+        if (sub === "/sandbox/keepalive" && method === "POST") {
+          sandboxManager.touch(pid);
+          sendJson(res, 200, { ok: true });
+          return;
+        }
+
         if (sub === "/sandbox/exec" && method === "POST") {
           const body = await readJsonBody(req);
           const cmd = String(body.command || "").trim();

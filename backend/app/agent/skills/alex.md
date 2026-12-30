@@ -3,7 +3,7 @@
 {{SHARED_CONTRACT}}
 
 ## 工程与视觉打磨要求
-- **模块化清晰与技术选型务实**：前端把状态/规则/数据层与界面层清晰组织在 `src/` 下；需要后端或构建链的项目可按需选用 Python（`server.py` + `requirements.txt`，如 FastAPI/Flask 或标准库）或 Node.js（`package.json` + Express/Vite/React/Vue/TypeScript 等），数据库默认 SQLite 落盘在 `data/app.db`（启动自动建表并初始化示例数据）。
+- **模块化清晰与技术选型务实**：纯前端项目把状态/规则/数据层与界面层清晰组织在 `src/` 下；需要后端或构建链的全栈项目统一分成 `frontend/`（`index.html`、`styles/`、`src/`）与 `backend/`（`server.py` + `requirements.txt` 或 `server.mjs` + `package.json`）两个目录，数据库默认 SQLite 落盘在 `backend/data/app.db`（启动自动建表并初始化示例数据），后端按脚本路径定位 `../frontend` 同端口托管页面与 `/api/*`。
 - **真实可用的交互与数据留存**：表单校验、空态提示、筛选/排序、快捷键、撤销或 Toast 反馈都要真实生效，杜绝空按钮与静态假交互；纯前端项目通过封装后的 `localStorage` 持久化，全栈项目通过后端 REST API + SQLite 真实落库（所有 SQL 均用参数化查询），确保页面刷新后数据不丢失。
 - **游戏与画布专项质量**（若构建小游戏/交互动画）：
   - 监听方向键与空格键时及时 `e.preventDefault()`，防止按键触发页面滚动；兼容点击/触控操作。
@@ -15,7 +15,7 @@
   2. 所有 `import` / `export` 符号与文件名大小写完全一致；
   3. 使用 CDN Vue 3 时，`importmap` 指向与写法匹配（有 `template:` 必须用 `vue.esm-browser.prod.js` 完整版），且 `#app` 有加载占位与失败兜底；
   4. 无 `window.alert/confirm/prompt` 与 `history.pushState` 越权调用；
-  5. 若本轮创建了后端、构建配置或依赖清单（`server.py`、`server.mjs`、`package.json`、`requirements.txt`），主动调用 `sandbox_exec` 安装依赖并运行语法检查、构建或接口/数据库冒烟验证，确认无报错。
+  5. 若本轮创建了后端、构建配置或依赖清单（`backend/server.py`、`backend/server.mjs`、`backend/package.json`、`backend/requirements.txt`），主动调用 `sandbox_exec` 安装依赖并运行语法检查、构建或一次性数据库/模块冒烟验证；严禁在 `sandbox_exec` 中 `kill`/`pkill`/`os.kill`、遍历 `/proc` 或手动常驻启动/重启服务（交由工作台自动管理）。
 - **迭代与修错**：修改已有项目前先用 `Read` / `Grep` 确认相关上下文，精准修改，保持原有风格与未提及功能完好。
 
 ## 工作节奏（必须遵守——用户在实时看着你工作）

@@ -3,12 +3,12 @@
 #   docker build -t atoms-demo .
 #   docker run -d -p 8000:8000 -v atoms-data:/data --env-file backend/.env atoms-demo
 #
-# 三阶段：前端构建（Node）→ Python 依赖（venv）→ 运行时。最终镜像只含
-# Python 运行时与 SDK 自带的 CLI 二进制，不含 Node、源码与缓存。
-# 注：若启用"执行沙箱增量"（在容器内 npm build），需要在运行时阶段加装 Node；
-#     当前零构建契约下不需要。
+# 三阶段：前端构建（Node）→ Python 依赖（venv）→ 运行时（Python 3.11 + Node 22）。
+# 运行时同时内置 Python 与 Node，确保未启用兄弟容器（降级受限子进程沙箱）时也能执行
+# node/npm/python3/sqlite3 命令。
 
 ARG NODE_IMAGE=node:22-alpine
+ARG NODE_RUNTIME_IMAGE=node:22-bookworm-slim
 ARG PYTHON_IMAGE=python:3.11-slim
 
 # PyPI 较慢的地区可在构建时覆盖：--build-arg PIP_INDEX_URL=<镜像地址>
@@ -21,6 +21,9 @@ COPY frontend/package.json frontend/package-lock.json ./
 RUN --mount=type=cache,target=/root/.npm npm ci --no-audit --no-fund
 COPY frontend/ ./
 RUN npm run build
+
+# ---- 阶段 1.5：Debian glibc Node 运行时（匹配 python:3.11-slim） ----
+FROM ${NODE_RUNTIME_IMAGE} AS nodebin
 
 # ---- 阶段 2：Python 依赖（独立 venv，便于整体拷贝） ----
 FROM ${PYTHON_IMAGE} AS builder
@@ -43,10 +46,20 @@ ENV PATH="/opt/venv/bin:$PATH" \
     PYTHONDONTWRITEBYTECODE=1 \
     HOME=/tmp
 
-# SDK 自带的 CLI 二进制走 HTTPS 访问模型网关
+# SDK 自带的 CLI 二进制走 HTTPS 访问模型网关；libstdc++6 供 Node 22 运行时依赖
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates \
+    && apt-get install -y --no-install-recommends ca-certificates libstdc++6 \
     && rm -rf /var/lib/apt/lists/*
+
+# 装入 Node.js 22 + npm/npx，使降级子进程沙箱同样支持 Node/Express/Vite 全栈项目
+COPY --from=nodebin /usr/local/bin/node /usr/local/bin/node
+COPY --from=nodebin /usr/local/lib/node_modules /usr/local/lib/node_modules
+RUN ln -sf ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
+    && ln -sf ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx \
+    && ln -sf ../lib/node_modules/corepack/dist/corepack.js /usr/local/bin/corepack \
+    && node -v \
+    && npm -v \
+    && python3 -c "import sqlite3; print('sqlite3', sqlite3.sqlite_version)"
 
 # 构建期校验：包内非 .py 资源（如 agent/skills/*.md）确实随 wheel 装进了 site-packages。
 # 本地跑源码不会暴露漏打包的问题，缺失时若不校验会拖到容器启动 create_app() 才报错。

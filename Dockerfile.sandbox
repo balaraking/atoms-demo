@@ -1,0 +1,39 @@
+# Atoms 独立执行沙箱镜像（双运行时：Python 3.11 + Node.js 22 + SQLite3）。
+#
+#   docker build -f Dockerfile.sandbox -t atoms-sandbox:local .
+#   docker compose --profile sandbox up -d --build
+#
+# 与主容器共享相同的 UID 10001（atoms）及 Debian Bookworm glibc 基础镜像，
+# 避免挂载共享数据卷 atoms-data 时出现 root 属主冲突或 Alpine musl 兼容问题。
+
+ARG NODE_RUNTIME_IMAGE=node:22-bookworm-slim
+ARG PYTHON_IMAGE=python:3.11-slim
+
+FROM ${NODE_RUNTIME_IMAGE} AS nodebin
+
+FROM ${PYTHON_IMAGE} AS sandbox
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates libstdc++6 sqlite3 \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY --from=nodebin /usr/local/bin/node /usr/local/bin/node
+COPY --from=nodebin /usr/local/lib/node_modules /usr/local/lib/node_modules
+RUN ln -sf ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
+    && ln -sf ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx \
+    && ln -sf ../lib/node_modules/corepack/dist/corepack.js /usr/local/bin/corepack
+
+RUN sh -lc 'node -v && npm -v && python3 --version && sqlite3 --version && python3 -c "import sqlite3; print(sqlite3.sqlite_version)"'
+
+RUN useradd --create-home --uid 10001 atoms \
+    && mkdir -p /workspace \
+    && chown -R atoms:atoms /workspace
+
+ENV HOME=/tmp \
+    TMPDIR=/tmp \
+    PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    NPM_CONFIG_CACHE=/tmp/.npm
+
+USER atoms
+WORKDIR /workspace

@@ -27,6 +27,12 @@ test("validateSandboxCommand blocks escapes and allows safe workspace commands",
   assert.equal(validateSandboxCommand("sudo ls").ok, false);
   assert.equal(validateSandboxCommand("cat /proc/self/environ").ok, false);
   assert.equal(validateSandboxCommand("docker ps").ok, false);
+  assert.equal(validateSandboxCommand("pkill -f server.py").ok, false);
+  assert.equal(validateSandboxCommand("kill -15 123").ok, false);
+  assert.equal(
+    validateSandboxCommand("python3 -c \"import os; os.listdir('/proc')\"").ok,
+    false,
+  );
   assert.equal(validateSandboxCommand("ls -la").ok, true);
   assert.equal(validateSandboxCommand("node -v").ok, true);
 });
@@ -49,6 +55,21 @@ test("detectRuntimeSpec detects static, node, and python projects with auto-inst
   assert.equal(nodeSpec.kind, "node");
   assert.ok(nodeSpec.startCommand.includes("npm install --no-audit --no-fund"));
   assert.ok(nodeSpec.startCommand.includes("npm run dev -- --host 127.0.0.1 --port 4173"));
+
+  const backendNodeSpec = detectRuntimeSpec(
+    new Map([
+      [
+        "backend/package.json",
+        JSON.stringify({
+          dependencies: { express: "^4.21.0" },
+          scripts: { start: "node server.mjs" },
+        }),
+      ],
+      ["frontend/index.html", "<h1>hi</h1>"],
+    ]),
+  );
+  assert.equal(backendNodeSpec.kind, "node");
+  assert.ok(backendNodeSpec.startCommand.startsWith("cd backend &&"));
 
   const pySpec = detectRuntimeSpec(
     new Map([

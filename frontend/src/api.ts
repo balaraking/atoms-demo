@@ -230,6 +230,11 @@ export const stopSandbox = (pid: string) =>
     method: "POST",
   });
 
+export const keepAliveSandbox = (pid: string) =>
+  api<{ ok: boolean }>(`/api/projects/${encodeURIComponent(pid)}/sandbox/keepalive`, {
+    method: "POST",
+  });
+
 export const execSandboxCommand = (
   pid: string,
   body: { command: string; timeout_sec?: number; source?: "terminal" | "agent" },

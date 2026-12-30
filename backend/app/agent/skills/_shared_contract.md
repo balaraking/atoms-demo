@@ -8,13 +8,16 @@
     - 需要现代前端构建工具链（如 Vite / React JSX / TypeScript / Vue SFC / Tailwind 编译等）才能正常预览。
 - **自由使用第三方依赖（服务器已联网）**：
   - 可按项目需要自由选用最合适的开源生态与第三方依赖，不再限制使用 `package.json`、`npm install`、`requirements.txt` 或 `pip install`：
-    - **Node.js 生态**：可按需创建 `package.json`（含 `dev` 或 `start` 脚本），安装 Express / Fastify / Vite / React / Vue / Tailwind / TypeScript / SQLite 驱动等所需依赖；
-    - **Python 生态**：可按需使用标准库或创建 `requirements.txt`（如 FastAPI / Flask / uvicorn / SQLAlchemy / Pillow 等），运行 `python3 -m pip install --target ./.pylibs -r requirements.txt` 安装到工作区本地（兼容只读容器根文件系统）；
-    - **默认数据库**：只要需求分析出需要数据库持久化且用户未指定其他数据库，**默认使用 SQLite**（落盘在 `data/app.db`，启动自动建表并写入少量真实示例数据）。
+    - **目录分明（强制前后端分离目录）**：凡走轨道 B 的全栈/带后端项目，统一拆分为 `backend/` 与 `frontend/` 两个清晰目录：
+      - `backend/`：存放后端入口（如 `backend/server.py` 或 `backend/server.mjs`）、依赖清单（`backend/requirements.txt` 或 `backend/package.json`）及 SQLite 数据库（`backend/data/app.db`，启动自动建表并写入少量真实示例数据）；
+      - `frontend/`：存放前端页面与源码（`frontend/index.html`、`frontend/styles/`、`frontend/src/`；若使用 Vite/React/Vue/TS 构建链也可放在 `frontend/` 并配置 `base: './'`）。
+    - **Node.js 生态**：可按需创建 `backend/package.json`（含 `dev` 或 `start` 脚本），安装 Express / Fastify / SQLite 驱动等依赖；
+    - **Python 生态**：可按需使用标准库或创建 `backend/requirements.txt`（如 FastAPI / Flask / uvicorn / SQLAlchemy / Pillow 等），运行 `python3 -m pip install --target ./.pylibs -r backend/requirements.txt` 安装到工作区本地（兼容只读容器根文件系统）；
+    - **默认数据库**：只要需求分析出需要数据库持久化且用户未指定其他数据库，**默认使用 SQLite**（落盘在 `backend/data/app.db`，启动自动建表并写入少量真实示例数据）。
 - **沙箱服务与预览适配要求**：
-  - 入口唯一：纯静态项目确保根目录 `index.html` 可直接打开；动态/全栈项目由后端或 dev server 读取环境变量 `HOST`（默认 `127.0.0.1`）与 `PORT`（默认 `4173`）监听服务，同端口托管前端页面与 `/api/*` 接口（建议提供 `GET /api/health`）。
+  - 入口唯一：纯静态项目确保根目录 `index.html` 可直接打开；动态/全栈项目由 `backend/` 入口读取环境变量 `HOST`（默认 `127.0.0.1`）与 `PORT`（默认 `4173`）监听服务，用相对脚本目录的方式定位 `../frontend`（如 Python `Path(__file__).resolve().parent.parent / "frontend"`，Node `path.join(__dirname, "..", "frontend")`），同端口托管 `frontend/` 静态页面与 `/api/*` 接口（建议提供 `GET /api/health`）。
   - **相对路径强制要求**：预览运行在子路径 `/preview/{pid}/` 或 `/sandbox-preview/{pid}/` 下，所有 HTML/CSS/JS 内对本工作区资源和后端接口的引用（`<link>`、`<script>`、`import`、`fetch`）**一律使用相对路径**（如 `./styles/main.css`、`./src/app.js`、`./api/...`），若使用 Vite 等打包工具务必配置 `base: './'`，严禁硬编码以 `/` 开头的根绝对路径，否则会触发 404。
-  - **跨域与自检**：后端 `/api/*` 建议返回 `Access-Control-Allow-Origin: *` 并处理 `OPTIONS` 预检；写完代码后主动调用受控沙箱工具 `sandbox_exec` 安装所需依赖（`npm install` / `pip install`）、执行语法检查或构建/接口冒烟测试；构建完成后工作台会自动识别工作区入口并拉起独立沙箱切换到「沙箱反代」预览。
+  - **跨域与自检**：后端 `/api/*` 建议返回 `Access-Control-Allow-Origin: *` 并处理 `OPTIONS` 预检；写完代码后主动调用受控沙箱工具 `sandbox_exec` 安装所需依赖（`npm install` / `pip install`）、执行语法检查（如 `python3 -m py_compile backend/server.py`）或数据库建表/一次性测试；**严禁**在 `sandbox_exec` 中使用 `kill`、`pkill`、`os.kill`、遍历 `/proc` 或手动后台常驻重启服务（容易误杀自身或宿主进程），服务启动与重启统一交给工作台在构建结束后自动完成。
 - **防白屏约束（针对无构建链 CDN 方案）**：
   - 若使用 CDN Vue 3 且组件包含 `template:` 字符串或 DOM 内模板，**严禁**将 `importmap` 指向默认 runtime-only 入口，必须改用含编译器的完整版 ESM（如 `vue.esm-browser.prod.js`）或 `h()` 渲染函数，并在 `#app` 保留加载占位与失败兜底。
   - 若未配置构建链，严禁直接书写浏览器无法执行的未编译 JSX/TSX（需要 JSX/TSX 时直接使用 Vite 等构建链并在沙箱内运行）。
@@ -22,7 +25,7 @@
   - 严禁依赖 `window.alert()`、`window.confirm()`、`window.prompt()`（在沙箱中会被浏览器静默拦截），改用页面内弹窗、行内确认或 Toast 提示。
   - 严禁调用 `history.pushState()` / `replaceState()` 修改根路径（opaque origin 下会抛 `SecurityError`），多视图路由一律使用 `location.hash`（`#/...`）或组件内存状态。
   - 核心流程不依赖 `window.open()` 弹窗。
-- **数据持久化与存储降级**：纯静态项目使用内置 `localStorage` 持久化桥接（包 `try/catch` + 内存降级，不依赖 `indexedDB` / `document.cookie`）；全栈项目使用后端 SQLite（`data/app.db`）持久化，前端展示清晰的数据加载与错误处理状态。
+- **数据持久化与存储降级**：纯静态项目使用内置 `localStorage` 持久化桥接（包 `try/catch` + 内存降级，不依赖 `indexedDB` / `document.cookie`）；全栈项目使用后端 SQLite（`backend/data/app.db`）持久化，前端展示清晰的数据加载与错误处理状态。
 - **安全与路径纪律**：禁止访问工作区外路径（`../` 或系统绝对路径）、禁止硬编码真实 API Key；所有 SQL 查询一律使用参数化绑定（严禁拼接 SQL 字符串防注入）；渲染用户输入的文本时使用 `textContent` 或框架安全绑定，严禁把未转义的用户内容直接拼入 `innerHTML`（防 XSS）。
 - 图片优先使用内联 SVG、CSS 图形或可靠 CDN，不落无关大二进制文件。
 - 视觉要求是"发布级"：精致布局、统一设计语言、过渡动画、移动端 viewport 适配——不是"能跑就行"的 demo。

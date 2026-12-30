@@ -25,7 +25,8 @@
 
 ```bash
 cp .env.example .env                     # 根目录模板：填写 ANTHROPIC_BASE_URL、ANTHROPIC_AUTH_TOKEN，可选 ATOMS_MODELS
-docker compose up -d --build             # 或见下方 docker run
+docker compose up -d --build             # 默认：内置 Python + Node，自动使用受限子进程沙箱
+# docker compose --profile sandbox up -d --build   # 推荐：启用 Docker 兄弟容器隔离（自动构建 atoms-sandbox:local 双运行时镜像）
 open http://localhost:8000
 ```
 

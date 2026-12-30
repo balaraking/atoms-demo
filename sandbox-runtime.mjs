@@ -51,8 +51,12 @@ const BLOCKED_COMMAND_PATTERNS = [
     reason: "禁止操作宿主机容器或系统服务",
   },
   {
-    re: /\/proc\/(?:self|\d+|1)\//,
-    reason: "禁止读取进程内核信息",
+    re: /(?:^|[\s;|&`$(])(?:kill|pkill|killall)\b|\bos\.kill\s*\(/,
+    reason: "受限沙箱禁止手动 kill/pkill 结束进程（易误杀自身或宿主）；重启服务请交由平台自动重启",
+  },
+  {
+    re: /\/proc\/(?:self|\d+|1)\/|['"]\/proc['"]|listdir\s*\([^)]*proc|glob\s*\([^)]*proc/,
+    reason: "受限沙箱禁止读取或遍历 /proc 进程信息；重启服务请交由平台自动重启",
   },
   {
     re: /\/etc\/(?:shadow|gshadow|sudoers|passwd)/,
@@ -201,6 +205,43 @@ export function detectRuntimeSpec(filesMap, port = 4173) {
       }
     } catch {
       // ignore invalid package.json
+    }
+  }
+  if (has("backend/package.json")) {
+    try {
+      const bpkg = JSON.parse(filesMap.get("backend/package.json") || "{}");
+      const bscripts = bpkg && typeof bpkg === "object" ? bpkg.scripts || {} : {};
+      const hasBDeps = Boolean(
+        bpkg &&
+          typeof bpkg === "object" &&
+          ((bpkg.dependencies && Object.keys(bpkg.dependencies).length > 0) ||
+            (bpkg.devDependencies && Object.keys(bpkg.devDependencies).length > 0)),
+      );
+      const bInstall = hasBDeps
+        ? "([ -d node_modules ] || npm install --no-audit --no-fund) && "
+        : "";
+      if (bscripts.start) {
+        return {
+          kind: "node",
+          startCommand: `cd backend && ${bInstall}PORT=${port} HOST=127.0.0.1 npm start`,
+          quickCommands: [
+            { label: "查看文件", command: "ls -la backend frontend" },
+            { label: "安装后端依赖", command: "cd backend && npm install --no-audit --no-fund" },
+          ],
+        };
+      }
+      if (bscripts.dev) {
+        return {
+          kind: "node",
+          startCommand: `cd backend && ${bInstall}PORT=${port} HOST=127.0.0.1 npm run dev`,
+          quickCommands: [
+            { label: "查看文件", command: "ls -la backend frontend" },
+            { label: "安装后端依赖", command: "cd backend && npm install --no-audit --no-fund" },
+          ],
+        };
+      }
+    } catch {
+      // ignore invalid backend/package.json
     }
   }
   for (const entry of [

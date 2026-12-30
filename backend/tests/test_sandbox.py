@@ -58,6 +58,9 @@ class SandboxPolicyTests(unittest.TestCase):
             "cat /etc/shadow",
             "ls ../../etc/passwd",
             "rm -rf /",
+            "pkill -f server.py",
+            "kill -15 123",
+            "python3 -c \"import os; [os.kill(int(p),15) for p in os.listdir('/proc') if p.isdigit()]\"",
         ):
             ok, reason = validate_sandbox_command(bad, strict_subprocess=True)
             self.assertFalse(ok, f"应当拦截危险命令：{bad}")
@@ -124,6 +127,17 @@ class SandboxPolicyTests(unittest.TestCase):
         )
         self.assertFalse(trunc)
         self.assertEqual(cleaned, "error at /workspace/app.js")
+
+        # data_dir == /data 时不应误伤项目内的 ./data/app.db 与 /data/app.db
+        cleaned_db, _ = scrub_output(
+            "db=/data/workspaces/p1/data/app.db find=./data/app.db GET /data/app.db",
+            workspace=Path("/data/workspaces/p1"),
+            data_dir=Path("/data"),
+        )
+        self.assertEqual(
+            cleaned_db,
+            "db=/workspace/data/app.db find=./data/app.db GET /data/app.db",
+        )
 
 
 class SandboxManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):

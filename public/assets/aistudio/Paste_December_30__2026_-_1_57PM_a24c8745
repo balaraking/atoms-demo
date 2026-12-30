@@ -1,0 +1,1529 @@
+13:46:54
+生命周期
+[subprocess] 启动隔离预览服务（端口 36621）：python3 -m http.server 36621 --bind 127.0.0.1
+13:46:54
+服务
+Serving HTTP on 127.0.0.1 port 36621 (http://127.0.0.1:36621/) ...
+13:46:54
+生命周期
+沙箱已就绪（subprocess 驱动，代理端口 :36621）
+13:46:54
+Agent
+[agent $] node -v && npm -v && node -e "try{require('node:sqlite');console.log('node:sqlite OK')}catch(e){console.log('no node:sqlite')}"
+13:46:54
+Agent
+/bin/sh: 1: node: not found
+13:46:54
+Agent
+命令结束（exit=127 · 2ms）
+13:46:55
+服务
+127.0.0.1 - - [30/Dec/2026 05:46:55] "HEAD / HTTP/1.1" 200 -
+13:46:55
+服务
+127.0.0.1 - - [30/Dec/2026 05:46:55] "GET / HTTP/1.1" 200 -
+13:46:57
+Agent
+[agent $] python3 --version && python3 -c "import sqlite3; print('sqlite3', sqlite3.sqlite_version)" && (python3 -c "import flask; print('flask', flask.__version__)" 2>/dev/null || echo "no flask") && (python3 -c "import fastapi; print('fastapi ok')" 2>/dev/null || echo "no fastapi")
+13:46:57
+Agent
+Python 3.11.18
+13:46:57
+Agent
+sqlite3 3.46.1
+13:46:57
+Agent
+no flask
+13:46:57
+Agent
+fastapi ok
+13:46:57
+Agent
+命令结束（exit=0 · 620ms）
+13:46:59
+Agent
+[agent $] python3 -c "import uvicorn; print('uvicorn', uvicorn.__version__)" 2>/dev/null || echo "no uvicorn"
+13:47:00
+Agent
+uvicorn 0.58.0
+13:47:00
+Agent
+命令结束（exit=0 · 480ms）
+13:47:11
+服务
+127.0.0.1 - - [30/Dec/2026 05:47:11] "HEAD / HTTP/1.1" 200 -
+13:47:11
+服务
+127.0.0.1 - - [30/Dec/2026 05:47:11] "GET / HTTP/1.1" 200 -
+13:47:55
+服务
+127.0.0.1 - - [30/Dec/2026 05:47:55] "HEAD / HTTP/1.1" 200 -
+13:47:55
+服务
+127.0.0.1 - - [30/Dec/2026 05:47:55] "GET / HTTP/1.1" 200 -
+13:48:01
+服务
+127.0.0.1 - - [30/Dec/2026 05:48:01] "HEAD / HTTP/1.1" 200 -
+13:48:02
+服务
+127.0.0.1 - - [30/Dec/2026 05:48:02] "GET / HTTP/1.1" 200 -
+13:48:10
+服务
+127.0.0.1 - - [30/Dec/2026 05:48:10] "HEAD / HTTP/1.1" 200 -
+13:48:10
+服务
+127.0.0.1 - - [30/Dec/2026 05:48:10] "GET / HTTP/1.1" 200 -
+13:48:11
+服务
+127.0.0.1 - - [30/Dec/2026 05:48:11] code 404, message File not found
+13:48:11
+服务
+127.0.0.1 - - [30/Dec/2026 05:48:11] "GET /src/app.js HTTP/1.1" 404 -
+13:48:11
+服务
+127.0.0.1 - - [30/Dec/2026 05:48:11] code 404, message File not found
+13:48:11
+服务
+127.0.0.1 - - [30/Dec/2026 05:48:11] "GET /styles/main.css HTTP/1.1" 404 -
+13:49:24
+服务
+127.0.0.1 - - [30/Dec/2026 05:49:24] "HEAD / HTTP/1.1" 200 -
+13:49:24
+服务
+127.0.0.1 - - [30/Dec/2026 05:49:24] "GET / HTTP/1.1" 200 -
+13:49:25
+服务
+127.0.0.1 - - [30/Dec/2026 05:49:25] "GET /styles/main.css HTTP/1.1" 200 -
+13:49:25
+服务
+127.0.0.1 - - [30/Dec/2026 05:49:25] code 404, message File not found
+13:49:25
+服务
+127.0.0.1 - - [30/Dec/2026 05:49:25] "GET /src/app.js HTTP/1.1" 404 -
+13:49:34
+服务
+127.0.0.1 - - [30/Dec/2026 05:49:34] "HEAD / HTTP/1.1" 200 -
+13:49:34
+服务
+127.0.0.1 - - [30/Dec/2026 05:49:34] "GET / HTTP/1.1" 200 -
+13:49:35
+服务
+127.0.0.1 - - [30/Dec/2026 05:49:35] "GET /styles/main.css HTTP/1.1" 200 -
+13:49:35
+服务
+127.0.0.1 - - [30/Dec/2026 05:49:35] code 404, message File not found
+13:49:35
+服务
+127.0.0.1 - - [30/Dec/2026 05:49:35] "GET /src/app.js HTTP/1.1" 404 -
+13:50:03
+服务
+127.0.0.1 - - [30/Dec/2026 05:50:03] "HEAD / HTTP/1.1" 200 -
+13:50:04
+服务
+127.0.0.1 - - [30/Dec/2026 05:50:04] "GET / HTTP/1.1" 200 -
+13:50:04
+服务
+127.0.0.1 - - [30/Dec/2026 05:50:04] "GET /styles/main.css HTTP/1.1" 200 -
+13:50:04
+服务
+127.0.0.1 - - [30/Dec/2026 05:50:04] code 404, message File not found
+13:50:04
+服务
+127.0.0.1 - - [30/Dec/2026 05:50:04] "GET /src/app.js HTTP/1.1" 404 -
+13:50:08
+服务
+127.0.0.1 - - [30/Dec/2026 05:50:08] "HEAD / HTTP/1.1" 200 -
+13:50:09
+服务
+127.0.0.1 - - [30/Dec/2026 05:50:09] "GET / HTTP/1.1" 200 -
+13:50:09
+服务
+127.0.0.1 - - [30/Dec/2026 05:50:09] "GET /styles/main.css HTTP/1.1" 200 -
+13:50:09
+服务
+127.0.0.1 - - [30/Dec/2026 05:50:09] code 404, message File not found
+13:50:09
+服务
+127.0.0.1 - - [30/Dec/2026 05:50:09] "GET /src/app.js HTTP/1.1" 404 -
+13:50:46
+服务
+127.0.0.1 - - [30/Dec/2026 05:50:46] "HEAD / HTTP/1.1" 200 -
+13:50:47
+服务
+127.0.0.1 - - [30/Dec/2026 05:50:47] "GET / HTTP/1.1" 200 -
+13:50:47
+服务
+127.0.0.1 - - [30/Dec/2026 05:50:47] code 404, message File not found
+13:50:47
+服务
+127.0.0.1 - - [30/Dec/2026 05:50:47] "GET /src/app.js HTTP/1.1" 404 -
+13:50:47
+服务
+127.0.0.1 - - [30/Dec/2026 05:50:47] "GET /styles/main.css HTTP/1.1" 200 -
+13:50:53
+服务
+127.0.0.1 - - [30/Dec/2026 05:50:53] "HEAD / HTTP/1.1" 200 -
+13:50:53
+服务
+127.0.0.1 - - [30/Dec/2026 05:50:53] "GET / HTTP/1.1" 200 -
+13:50:54
+服务
+127.0.0.1 - - [30/Dec/2026 05:50:54] code 404, message File not found
+13:50:54
+服务
+127.0.0.1 - - [30/Dec/2026 05:50:54] "GET /src/app.js HTTP/1.1" 404 -
+13:50:54
+服务
+127.0.0.1 - - [30/Dec/2026 05:50:54] "GET /styles/main.css HTTP/1.1" 200 -
+13:53:06
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:06] "HEAD / HTTP/1.1" 200 -
+13:53:06
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:06] "GET / HTTP/1.1" 200 -
+13:53:07
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:07] "GET /src/app.js HTTP/1.1" 200 -
+13:53:07
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:07] "GET /styles/main.css HTTP/1.1" 200 -
+13:53:07
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:07] "GET /src/api.js HTTP/1.1" 200 -
+13:53:07
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:07] "GET /src/ui.js HTTP/1.1" 200 -
+13:53:07
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:07] "GET /src/timer.js HTTP/1.1" 200 -
+13:53:07
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:07] code 404, message File not found
+13:53:07
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:07] "GET /api/settings HTTP/1.1" 404 -
+13:53:07
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:07] code 404, message File not found
+13:53:07
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:07] "GET /api/tasks?status=all HTTP/1.1" 404 -
+13:53:07
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:07] code 404, message File not found
+13:53:07
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:07] "GET /api/sessions?date=2026-12-30&limit=100 HTTP/1.1" 404 -
+13:53:07
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:07] code 404, message File not found
+13:53:07
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:07] "GET /api/stats?days=7 HTTP/1.1" 404 -
+13:53:17
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:17] "HEAD / HTTP/1.1" 200 -
+13:53:17
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:17] "GET / HTTP/1.1" 200 -
+13:53:18
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:18] "GET /styles/main.css HTTP/1.1" 200 -
+13:53:18
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:18] "GET /src/app.js HTTP/1.1" 200 -
+13:53:18
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:18] "GET /src/timer.js HTTP/1.1" 200 -
+13:53:18
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:18] "GET /src/api.js HTTP/1.1" 200 -
+13:53:18
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:18] "GET /src/ui.js HTTP/1.1" 200 -
+13:53:18
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:18] code 404, message File not found
+13:53:18
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:18] "GET /api/settings HTTP/1.1" 404 -
+13:53:18
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:18] code 404, message File not found
+13:53:18
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:18] "GET /api/tasks?status=all HTTP/1.1" 404 -
+13:53:18
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:18] code 404, message File not found
+13:53:18
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:18] "GET /api/stats?days=7 HTTP/1.1" 404 -
+13:53:18
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:18] code 404, message File not found
+13:53:18
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:18] "GET /api/sessions?date=2026-12-30&limit=100 HTTP/1.1" 404 -
+13:53:19
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:19] "HEAD / HTTP/1.1" 200 -
+13:53:19
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:19] "GET / HTTP/1.1" 200 -
+13:53:19
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:19] "GET /styles/main.css HTTP/1.1" 200 -
+13:53:19
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:19] "GET /src/app.js HTTP/1.1" 200 -
+13:53:19
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:19] "GET /src/api.js HTTP/1.1" 200 -
+13:53:19
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:19] "GET /src/timer.js HTTP/1.1" 200 -
+13:53:19
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:19] "GET /src/ui.js HTTP/1.1" 200 -
+13:53:20
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:20] code 404, message File not found
+13:53:20
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:20] "GET /api/settings HTTP/1.1" 404 -
+13:53:20
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:20] code 404, message File not found
+13:53:20
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:20] "GET /api/tasks?status=all HTTP/1.1" 404 -
+13:53:20
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:20] code 404, message File not found
+13:53:20
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:20] "GET /api/sessions?date=2026-12-30&limit=100 HTTP/1.1" 404 -
+13:53:20
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:20] code 404, message File not found
+13:53:20
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:20] "GET /api/stats?days=7 HTTP/1.1" 404 -
+13:53:23
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:23] "HEAD / HTTP/1.1" 200 -
+13:53:23
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:23] "GET / HTTP/1.1" 200 -
+13:53:23
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:23] "GET /src/app.js HTTP/1.1" 200 -
+13:53:23
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:23] "GET /styles/main.css HTTP/1.1" 200 -
+13:53:24
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:24] "GET /src/api.js HTTP/1.1" 200 -
+13:53:24
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:24] "GET /src/timer.js HTTP/1.1" 200 -
+13:53:24
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:24] "GET /src/ui.js HTTP/1.1" 200 -
+13:53:24
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:24] code 404, message File not found
+13:53:24
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:24] "GET /api/settings HTTP/1.1" 404 -
+13:53:24
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:24] code 404, message File not found
+13:53:24
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:24] "GET /api/tasks?status=all HTTP/1.1" 404 -
+13:53:24
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:24] code 404, message File not found
+13:53:24
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:24] "GET /api/stats?days=7 HTTP/1.1" 404 -
+13:53:24
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:24] code 404, message File not found
+13:53:24
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:24] "GET /api/sessions?date=2026-12-30&limit=100 HTTP/1.1" 404 -
+13:53:25
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:25] "HEAD / HTTP/1.1" 200 -
+13:53:26
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:26] "GET / HTTP/1.1" 200 -
+13:53:26
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:26] "GET /src/app.js HTTP/1.1" 200 -
+13:53:26
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:26] "GET /styles/main.css HTTP/1.1" 200 -
+13:53:26
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:26] "GET /src/api.js HTTP/1.1" 200 -
+13:53:26
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:26] "GET /src/timer.js HTTP/1.1" 200 -
+13:53:26
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:26] "GET /src/ui.js HTTP/1.1" 200 -
+13:53:27
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:27] code 404, message File not found
+13:53:27
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:27] "GET /api/tasks?status=all HTTP/1.1" 404 -
+13:53:27
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:27] code 404, message File not found
+13:53:27
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:27] "GET /api/settings HTTP/1.1" 404 -
+13:53:27
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:27] code 404, message File not found
+13:53:27
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:27] "GET /api/sessions?date=2026-12-30&limit=100 HTTP/1.1" 404 -
+13:53:27
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:27] code 404, message File not found
+13:53:27
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:27] "GET /api/stats?days=7 HTTP/1.1" 404 -
+13:53:27
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:27] "HEAD / HTTP/1.1" 200 -
+13:53:28
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:28] "GET / HTTP/1.1" 200 -
+13:53:28
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:28] "GET /src/app.js HTTP/1.1" 200 -
+13:53:28
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:28] "GET /styles/main.css HTTP/1.1" 200 -
+13:53:28
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:28] "GET /src/api.js HTTP/1.1" 200 -
+13:53:28
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:28] "GET /src/timer.js HTTP/1.1" 200 -
+13:53:28
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:28] "GET /src/ui.js HTTP/1.1" 200 -
+13:53:28
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:28] code 404, message File not found
+13:53:28
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:28] "GET /api/settings HTTP/1.1" 404 -
+13:53:28
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:28] code 404, message File not found
+13:53:28
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:28] "GET /api/tasks?status=all HTTP/1.1" 404 -
+13:53:28
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:28] code 404, message File not found
+13:53:28
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:28] "GET /api/sessions?date=2026-12-30&limit=100 HTTP/1.1" 404 -
+13:53:28
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:28] code 404, message File not found
+13:53:28
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:28] "GET /api/stats?days=7 HTTP/1.1" 404 -
+13:53:30
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:30] "HEAD / HTTP/1.1" 200 -
+13:53:30
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:30] "GET / HTTP/1.1" 200 -
+13:53:30
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:30] "GET /src/app.js HTTP/1.1" 200 -
+13:53:30
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:30] "GET /styles/main.css HTTP/1.1" 200 -
+13:53:30
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:30] "GET /src/api.js HTTP/1.1" 200 -
+13:53:30
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:30] "GET /src/timer.js HTTP/1.1" 200 -
+13:53:30
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:30] "GET /src/ui.js HTTP/1.1" 200 -
+13:53:31
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:31] code 404, message File not found
+13:53:31
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:31] "GET /api/tasks?status=all HTTP/1.1" 404 -
+13:53:31
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:31] code 404, message File not found
+13:53:31
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:31] "GET /api/settings HTTP/1.1" 404 -
+13:53:31
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:31] code 404, message File not found
+13:53:31
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:31] "GET /api/sessions?date=2026-12-30&limit=100 HTTP/1.1" 404 -
+13:53:31
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:31] code 404, message File not found
+13:53:31
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:31] "GET /api/stats?days=7 HTTP/1.1" 404 -
+13:53:33
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:33] "HEAD / HTTP/1.1" 200 -
+13:53:33
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:33] "GET / HTTP/1.1" 200 -
+13:53:33
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:33] "GET /styles/main.css HTTP/1.1" 200 -
+13:53:33
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:33] "GET /src/app.js HTTP/1.1" 200 -
+13:53:34
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:34] "GET /src/timer.js HTTP/1.1" 200 -
+13:53:34
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:34] "GET /src/api.js HTTP/1.1" 200 -
+13:53:34
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:34] "GET /src/ui.js HTTP/1.1" 200 -
+13:53:34
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:34] code 404, message File not found
+13:53:34
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:34] "GET /api/settings HTTP/1.1" 404 -
+13:53:34
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:34] code 404, message File not found
+13:53:34
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:34] "GET /api/tasks?status=all HTTP/1.1" 404 -
+13:53:34
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:34] code 404, message File not found
+13:53:34
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:34] "GET /api/sessions?date=2026-12-30&limit=100 HTTP/1.1" 404 -
+13:53:34
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:34] code 404, message File not found
+13:53:34
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:34] "GET /api/stats?days=7 HTTP/1.1" 404 -
+13:53:35
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:35] "HEAD / HTTP/1.1" 200 -
+13:53:36
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:36] "GET / HTTP/1.1" 200 -
+13:53:36
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:36] "GET /src/app.js HTTP/1.1" 200 -
+13:53:36
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:36] "GET /styles/main.css HTTP/1.1" 200 -
+13:53:37
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:37] "GET /src/timer.js HTTP/1.1" 200 -
+13:53:37
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:37] "GET /src/api.js HTTP/1.1" 200 -
+13:53:37
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:37] "GET /src/ui.js HTTP/1.1" 200 -
+13:53:37
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:37] code 404, message File not found
+13:53:37
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:37] "GET /api/settings HTTP/1.1" 404 -
+13:53:37
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:37] code 404, message File not found
+13:53:37
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:37] "GET /api/tasks?status=all HTTP/1.1" 404 -
+13:53:37
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:37] code 404, message File not found
+13:53:37
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:37] "GET /api/sessions?date=2026-12-30&limit=100 HTTP/1.1" 404 -
+13:53:37
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:37] code 404, message File not found
+13:53:37
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:37] "GET /api/stats?days=7 HTTP/1.1" 404 -
+13:53:40
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:40] "HEAD / HTTP/1.1" 200 -
+13:53:40
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:40] "GET / HTTP/1.1" 200 -
+13:53:41
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:41] "GET /src/app.js HTTP/1.1" 200 -
+13:53:41
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:41] "GET /styles/main.css HTTP/1.1" 200 -
+13:53:41
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:41] "GET /src/api.js HTTP/1.1" 200 -
+13:53:41
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:41] "GET /src/timer.js HTTP/1.1" 200 -
+13:53:41
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:41] "GET /src/ui.js HTTP/1.1" 200 -
+13:53:41
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:41] code 404, message File not found
+13:53:41
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:41] "GET /api/settings HTTP/1.1" 404 -
+13:53:41
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:41] code 404, message File not found
+13:53:41
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:41] "GET /api/tasks?status=all HTTP/1.1" 404 -
+13:53:41
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:41] code 404, message File not found
+13:53:41
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:41] "GET /api/sessions?date=2026-12-30&limit=100 HTTP/1.1" 404 -
+13:53:41
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:41] code 404, message File not found
+13:53:41
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:41] "GET /api/stats?days=7 HTTP/1.1" 404 -
+13:53:43
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:43] "HEAD / HTTP/1.1" 200 -
+13:53:43
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:43] "GET / HTTP/1.1" 200 -
+13:53:43
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:43] "GET /styles/main.css HTTP/1.1" 200 -
+13:53:43
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:43] "GET /src/app.js HTTP/1.1" 200 -
+13:53:44
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:44] "GET /src/api.js HTTP/1.1" 200 -
+13:53:44
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:44] "GET /src/timer.js HTTP/1.1" 200 -
+13:53:44
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:44] "GET /src/ui.js HTTP/1.1" 200 -
+13:53:44
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:44] code 404, message File not found
+13:53:44
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:44] "GET /api/tasks?status=all HTTP/1.1" 404 -
+13:53:44
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:44] code 404, message File not found
+13:53:44
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:44] "GET /api/settings HTTP/1.1" 404 -
+13:53:44
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:44] code 404, message File not found
+13:53:44
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:44] "GET /api/sessions?date=2026-12-30&limit=100 HTTP/1.1" 404 -
+13:53:44
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:44] code 404, message File not found
+13:53:44
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:44] "GET /api/stats?days=7 HTTP/1.1" 404 -
+13:53:51
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:51] "HEAD / HTTP/1.1" 200 -
+13:53:52
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:52] "GET / HTTP/1.1" 200 -
+13:53:52
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:52] "GET /styles/main.css HTTP/1.1" 200 -
+13:53:52
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:52] "GET /src/app.js HTTP/1.1" 200 -
+13:53:52
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:52] "GET /src/api.js HTTP/1.1" 200 -
+13:53:52
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:52] "GET /src/ui.js HTTP/1.1" 200 -
+13:53:52
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:52] "GET /src/timer.js HTTP/1.1" 200 -
+13:53:53
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:53] code 404, message File not found
+13:53:53
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:53] "GET /api/settings HTTP/1.1" 404 -
+13:53:53
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:53] code 404, message File not found
+13:53:53
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:53] "GET /api/tasks?status=all HTTP/1.1" 404 -
+13:53:53
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:53] code 404, message File not found
+13:53:53
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:53] "GET /api/stats?days=7 HTTP/1.1" 404 -
+13:53:53
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:53] code 404, message File not found
+13:53:53
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:53] "GET /api/sessions?date=2026-12-30&limit=100 HTTP/1.1" 404 -
+13:53:56
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:56] "HEAD / HTTP/1.1" 200 -
+13:53:56
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:56] "GET / HTTP/1.1" 200 -
+13:53:56
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:56] "GET /styles/main.css HTTP/1.1" 200 -
+13:53:56
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:56] "GET /src/app.js HTTP/1.1" 200 -
+13:53:57
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:57] "GET /src/api.js HTTP/1.1" 200 -
+13:53:57
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:57] "GET /src/timer.js HTTP/1.1" 200 -
+13:53:57
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:57] "GET /src/ui.js HTTP/1.1" 200 -
+13:53:57
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:57] code 404, message File not found
+13:53:57
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:57] "GET /api/settings HTTP/1.1" 404 -
+13:53:57
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:57] code 404, message File not found
+13:53:57
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:57] "GET /api/tasks?status=all HTTP/1.1" 404 -
+13:53:57
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:57] code 404, message File not found
+13:53:57
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:57] "GET /api/sessions?date=2026-12-30&limit=100 HTTP/1.1" 404 -
+13:53:57
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:57] code 404, message File not found
+13:53:57
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:57] "GET /api/stats?days=7 HTTP/1.1" 404 -
+13:53:58
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:58] "HEAD / HTTP/1.1" 200 -
+13:53:59
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:59] "GET / HTTP/1.1" 200 -
+13:53:59
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:59] "GET /styles/main.css HTTP/1.1" 200 -
+13:53:59
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:59] "GET /src/app.js HTTP/1.1" 200 -
+13:53:59
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:59] "GET /src/api.js HTTP/1.1" 200 -
+13:53:59
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:59] "GET /src/timer.js HTTP/1.1" 200 -
+13:53:59
+服务
+127.0.0.1 - - [30/Dec/2026 05:53:59] "GET /src/ui.js HTTP/1.1" 200 -
+13:54:00
+服务
+127.0.0.1 - - [30/Dec/2026 05:54:00] code 404, message File not found
+13:54:00
+服务
+127.0.0.1 - - [30/Dec/2026 05:54:00] "GET /api/tasks?status=all HTTP/1.1" 404 -
+13:54:00
+服务
+127.0.0.1 - - [30/Dec/2026 05:54:00] code 404, message File not found
+13:54:00
+服务
+127.0.0.1 - - [30/Dec/2026 05:54:00] "GET /api/settings HTTP/1.1" 404 -
+13:54:00
+服务
+127.0.0.1 - - [30/Dec/2026 05:54:00] code 404, message File not found
+13:54:00
+服务
+127.0.0.1 - - [30/Dec/2026 05:54:00] "GET /api/sessions?date=2026-12-30&limit=100 HTTP/1.1" 404 -
+13:54:00
+服务
+127.0.0.1 - - [30/Dec/2026 05:54:00] code 404, message File not found
+13:54:00
+服务
+127.0.0.1 - - [30/Dec/2026 05:54:00] "GET /api/stats?days=7 HTTP/1.1" 404 -
+13:54:01
+Agent
+[agent $] cd /data/workspaces/fcd18abb77f5 && python3 -m py_compile server.py && echo "PY_SYNTAX_OK" && node -e "" 2>/dev/null; python3 - <<'EOF'
+import re,subprocess,sys
+# JS 语法粗检：使用 python 无法解析 JS，这里仅检查括号配对与 import/export 名称一致
+import pathlib
+for f in ["src/app.js","src/api.js","src/timer.js","src/ui.js"]:
+    s=pathlib.Path(f).read_text()
+    print(f, "len", len(s), "braces", s.count("{")-s.count("}"), "parens", s.count("(")-s.count(")"))
+EOF
+13:54:04
+Agent
+[agent $] pwd && python3 -m py_compile server.py && echo "PY_SYNTAX_OK" && python3 - <<'EOF'
+import pathlib
+for f in ["src/app.js","src/api.js","src/timer.js","src/ui.js"]:
+    s=pathlib.Path(f).read_text()
+    print(f, "len", len(s), "braces", s.count("{")-s.count("}"), "parens", s.count("(")-s.count(")"), "brackets", s.count("[")-s.count("]"))
+EOF
+13:54:04
+Agent
+/workspace
+13:54:04
+Agent
+PY_SYNTAX_OK
+13:54:04
+Agent
+src/app.js len 44002 braces 0 parens 0 brackets 0
+13:54:04
+Agent
+src/api.js len 2375 braces 0 parens 0 brackets 0
+13:54:04
+Agent
+src/timer.js len 7498 braces 0 parens 0 brackets 0
+13:54:04
+Agent
+src/ui.js len 9696 braces 0 parens 0 brackets 0
+13:54:04
+Agent
+命令结束（exit=0 · 203ms）
+13:54:09
+Agent
+[agent $] (PORT=4199 python3 server.py > /tmp/server.log 2>&1 &) ; sleep 2; echo "--- health"; curl -s http://127.0.0.1:4199/api/health; echo; echo "--- settings"; curl -s http://127.0.0.1:4199/api/settings; echo; echo "--- tasks"; curl -s http://127.0.0.1:4199/api/tasks?status=all | head -c 600; echo; echo "--- stats"; curl -s http://127.0.0.1:4199/api/stats?days=7 | head -c 700; echo; echo "--- timer"; curl -s http://127.0.0.1:4199/api/timer; echo; echo "--- index"; curl -s -o /dev/null -w "%{http_code} %{content_type}\n" http://127.0.0.1:4199/; curl -s -o /dev/null -w "css %{http_code}\n" http://127.0.0.1:4199/styles/main.css; curl -s -o /dev/null -w "js %{http_code}\n" http://127.0.0.1:4199/src/app.js; curl -s -o /dev/null -w "server.py should be 404: %{http_code}\n" http://127.0.0.1:4199/server.py; curl -s -o /dev/null -w "db should be 404: %{http_code}\n" http://127.0.0.1:4199/data/app.db; echo "--- log"; cat /tmp/server.log
+13:54:11
+Agent
+--- health
+13:54:11
+Agent
+/bin/sh: 1: curl: not found
+13:54:11
+Agent
+/bin/sh: 1: curl: not found
+13:54:11
+Agent
+13:54:11
+Agent
+--- settings
+13:54:11
+Agent
+13:54:11
+Agent
+--- tasks
+13:54:11
+Agent
+/bin/sh: 1: curl: not found
+13:54:11
+Agent
+13:54:11
+Agent
+--- stats
+13:54:11
+Agent
+/bin/sh: 1: curl: not found
+13:54:11
+Agent
+13:54:11
+Agent
+--- timer
+13:54:11
+Agent
+13:54:11
+Agent
+--- index
+13:54:11
+Agent
+/bin/sh: 1: curl: not found
+13:54:11
+Agent
+/bin/sh: 1: curl: not found
+13:54:11
+Agent
+/bin/sh: 1: curl: not found
+13:54:11
+Agent
+/bin/sh: 1: curl: not found
+13:54:11
+Agent
+/bin/sh: 1: curl: not found
+13:54:11
+Agent
+--- log
+13:54:11
+Agent
+/bin/sh: 1: curl: not found
+13:54:11
+Agent
+INFO:     Started server process [430]
+13:54:11
+Agent
+INFO:     Waiting for application startup.
+13:54:11
+Agent
+INFO:     Application startup complete.
+13:54:11
+Agent
+INFO:     Uvicorn running on http://127.0.0.1:4199 (Press CTRL+C to quit)
+13:54:11
+Agent
+命令结束（exit=0 · 2029ms）
+13:54:18
+Agent
+[agent $] python3 - <<'EOF'
+import json, urllib.request, urllib.error
+B="http://127.0.0.1:4199"
+def req(method, path, body=None):
+    data = json.dumps(body).encode() if body is not None else None
+    r = urllib.request.Request(B+path, data=data, method=method, headers={"Content-Type":"application/json"} if data else {})
+    try:
+        with urllib.request.urlopen(r, timeout=5) as resp:
+            raw = resp.read()
+            return resp.status, resp.headers.get("content-type",""), (json.loads(raw) if raw and "json" in resp.headers.get("content-type","") else raw[:80])
+    except urllib.error.HTTPError as e:
+        return e.code, e.headers.get("content-type",""), e.read()[:200]
+for m,p,b in [
+    ("GET","/api/health",None), ("GET","/api/settings",None), ("GET","/api/tasks?status=all",None),
+    ("GET","/api/stats?days=7",None), ("GET","/api/timer",None),
+    ("POST","/api/tasks",{"title":"冒烟测试任务","estimate":2}),
+    ("POST","/api/tasks",{"title":"   ","estimate":1}),
+    ("POST","/api/sessions",{"kind":"focus","planned_seconds":1500,"actual_seconds":1500,"completed":True,"task_id":None}),
+    ("PUT","/api/settings",{"focus_minutes":30,"volume":0.5}),
+    ("PUT","/api/settings",{"focus_minutes":500}),
+    ("PUT","/api/timer",{"kind":"focus","remaining_seconds":1200,"total_seconds":1500,"running":True,"round_in_cycle":1}),
+    ("GET","/api/timer",None),
+    ("GET","/",None), ("GET","/styles/main.css",None), ("GET","/src/app.js",None),
+    ("GET","/server.py",None), ("GET","/data/app.db",None),
+]:
+    s,ct,body = req(m,p,b)
+    txt = json.dumps(body, ensure_ascii=False) if not isinstance(body,bytes) else body
+    print(f"{m:4} {p:28} -> {s} {ct.split(';')[0]:22} {str(txt)[:160]}")
+EOF
+13:54:18
+Agent
+GET  /api/health                  -> 200 application/json       {"status": "ok", "time": "2026-12-30T05:54:18", "db": "/workspace/workspace/app.db"}
+13:54:18
+Agent
+GET  /api/settings                -> 200 application/json       {"focus_minutes": 25, "short_break_minutes": 5, "long_break_minutes": 15, "long_break_interval": 4, "auto_start_breaks": true, "auto_start_focus": false, "daily
+13:54:18
+Agent
+GET  /api/tasks?status=all        -> 200 application/json       {"items": [{"id": 1, "title": "整理季度项目复盘文档", "note": "先列大纲，再补数据图表，最后检查结论部分。", "estimate": 3, "done_count": 1, "status": "active", "created_at": "2026-12-24T05:54
+13:54:18
+Agent
+GET  /api/stats?days=7            -> 200 application/json       {"today": {"date": "2026-12-30", "pomodoros": 0, "minutes": 0}, "trend": [{"date": "2026-12-24", "weekday": "四", "pomodoros": 5, "minutes": 125}, {"date": "2026
+13:54:18
+Agent
+GET  /api/timer                   -> 200 application/json       {"state": null}
+13:54:18
+Agent
+POST /api/tasks                   -> 201 application/json       {"id": 5, "title": "冒烟测试任务", "note": "", "estimate": 2, "done_count": 0, "status": "active", "created_at": "2026-12-30T05:54:18", "completed_at": null}
+13:54:18
+Agent
+POST /api/tasks                   -> 201 application/json       {"id": 6, "title": "", "note": "", "estimate": 1, "done_count": 0, "status": "active", "created_at": "2026-12-30T05:54:18", "completed_at": null}
+13:54:18
+Agent
+POST /api/sessions                -> 201 application/json       {"id": 28, "task_id": null, "kind": "focus", "planned_seconds": 1500, "actual_seconds": 1500, "completed": 1, "started_at": "2026-12-30T05:54:18", "ended_at": "
+13:54:18
+Agent
+PUT  /api/settings                -> 200 application/json       {"focus_minutes": 30, "short_break_minutes": 5, "long_break_minutes": 15, "long_break_interval": 4, "auto_start_breaks": true, "auto_start_focus": false, "daily
+13:54:18
+Agent
+PUT  /api/settings                -> 422 application/json       b'{"detail":[{"type":"less_than_equal","loc":["body","focus_minutes"],"msg":"Input should be less than or equal to 120","input":500,"ctx":{"le":120}}]}'
+13:54:18
+Agent
+PUT  /api/timer                   -> 200 application/json       {"state": {"kind": "focus", "task_id": null, "remaining_seconds": 1200, "total_seconds": 1500, "running": true, "round_in_cycle": 1, "started_at": null}}
+13:54:18
+Agent
+GET  /api/timer                   -> 200 application/json       {"state": {"kind": "focus", "task_id": null, "remaining_seconds": 1200, "total_seconds": 1500, "running": true, "round_in_cycle": 1, "started_at": null, "update
+13:54:18
+Agent
+GET  /                            -> 200 text/html              b'<!DOCTYPE html>\n<html lang="zh-CN">\n<head>\n  <meta charset="UTF-8" />\n  <meta na'
+13:54:18
+Agent
+GET  /styles/main.css             -> 200 text/css               b'/* ---------- \xe8\xae\xbe\xe8\xae\xa1\xe4\xbb\xa4\xe7\x89\x8c ---------- */\n:root {\n  --bg: #f7f3ee;\n  --surface: #'
+13:54:18
+Agent
+GET  /src/app.js                  -> 200 application/javascript b'/** \xe7\x95\xaa\xe8\x8c\x84\xe6\x97\xb6\xe9\x92\x9f\xe5\x89\x8d\xe7\xab\xaf\xe5\x85\xa5\xe5\x8f\xa3\xef\xbc\x9a\xe8\xa7\x86\xe5\x9b\xbe\xe6\xb8\xb2\xe6\x9f\x
+13:54:18
+Agent
+GET  /server.py                   -> 404 application/json       b'{"detail":"Not Found"}'
+13:54:18
+Agent
+GET  /workspace/app.db                 -> 404 application/json       b'{"detail":"Not Found"}'
+13:54:18
+Agent
+命令结束（exit=0 · 259ms）
+13:54:26
+Agent
+[agent $] ls -la; echo "---"; ls -la data 2>/dev/null; echo "--- find db"; find . -name "app.db" -maxdepth 3; echo "--- cwd"; pwd; python3 -c "import os;print(os.path.realpath('server.py'))"
+13:54:26
+Agent
+total 52
+13:54:26
+Agent
+drwxr-xr-x 6 atoms atoms  4096 Dec 30 05:54 .
+13:54:26
+Agent
+drwxr-xr-x 3 atoms atoms  4096 Dec 30 05:46 ..
+13:54:26
+Agent
+drwxr-xr-x 2 atoms atoms  4096 Dec 30 05:54 __pycache__
+13:54:26
+Agent
+drwxr-xr-x 2 atoms atoms  4096 Dec 30 05:54 data
+13:54:26
+Agent
+-rw-r--r-- 1 atoms atoms   882 Dec 30 05:48 index.html
+13:54:26
+Agent
+-rw-r--r-- 1 atoms atoms    29 Dec 30 05:47 requirements.txt
+13:54:26
+Agent
+-rw-r--r-- 1 atoms atoms 18887 Dec 30 05:50 server.py
+13:54:26
+Agent
+drwxr-xr-x 2 atoms atoms  4096 Dec 30 05:53 src
+13:54:26
+Agent
+drwxr-xr-x 2 atoms atoms  4096 Dec 30 05:53 styles
+13:54:26
+Agent
+---
+13:54:26
+Agent
+total 44
+13:54:26
+Agent
+drwxr-xr-x 2 atoms atoms  4096 Dec 30 05:54 .
+13:54:26
+Agent
+drwxr-xr-x 6 atoms atoms  4096 Dec 30 05:54 ..
+13:54:26
+Agent
+-rw-r--r-- 1 atoms atoms 32768 Dec 30 05:54 app.db
+13:54:26
+Agent
+--- find db
+13:54:26
+Agent
+./workspace/app.db
+13:54:26
+Agent
+--- cwd
+13:54:26
+Agent
+/workspace
+13:54:26
+Agent
+/workspace/server.py
+13:54:26
+Agent
+命令结束（exit=0 · 57ms）
+13:54:32
+服务
+127.0.0.1 - - [30/Dec/2026 05:54:32] "HEAD / HTTP/1.1" 200 -
+13:54:32
+服务
+127.0.0.1 - - [30/Dec/2026 05:54:32] "GET / HTTP/1.1" 200 -
+13:54:33
+服务
+127.0.0.1 - - [30/Dec/2026 05:54:33] "GET /src/app.js HTTP/1.1" 200 -
+13:54:33
+服务
+127.0.0.1 - - [30/Dec/2026 05:54:33] "GET /styles/main.css HTTP/1.1" 200 -
+13:54:33
+服务
+127.0.0.1 - - [30/Dec/2026 05:54:33] "GET /src/api.js HTTP/1.1" 200 -
+13:54:33
+服务
+127.0.0.1 - - [30/Dec/2026 05:54:33] "GET /src/timer.js HTTP/1.1" 200 -
+13:54:33
+服务
+127.0.0.1 - - [30/Dec/2026 05:54:33] "GET /src/ui.js HTTP/1.1" 200 -
+13:54:33
+服务
+127.0.0.1 - - [30/Dec/2026 05:54:33] code 404, message File not found
+13:54:33
+服务
+127.0.0.1 - - [30/Dec/2026 05:54:33] "GET /api/settings HTTP/1.1" 404 -
+13:54:33
+服务
+127.0.0.1 - - [30/Dec/2026 05:54:33] code 404, message File not found
+13:54:33
+服务
+127.0.0.1 - - [30/Dec/2026 05:54:33] "GET /api/tasks?status=all HTTP/1.1" 404 -
+13:54:33
+服务
+127.0.0.1 - - [30/Dec/2026 05:54:33] code 404, message File not found
+13:54:33
+服务
+127.0.0.1 - - [30/Dec/2026 05:54:33] "GET /api/sessions?date=2026-12-30&limit=100 HTTP/1.1" 404 -
+13:54:33
+服务
+127.0.0.1 - - [30/Dec/2026 05:54:33] code 404, message File not found
+13:54:33
+服务
+127.0.0.1 - - [30/Dec/2026 05:54:33] "GET /api/stats?days=7 HTTP/1.1" 404 -
+13:54:36
+服务
+127.0.0.1 - - [30/Dec/2026 05:54:36] "HEAD / HTTP/1.1" 200 -
+13:54:36
+服务
+127.0.0.1 - - [30/Dec/2026 05:54:36] "GET / HTTP/1.1" 200 -
+13:54:37
+服务
+127.0.0.1 - - [30/Dec/2026 05:54:37] "GET /src/app.js HTTP/1.1" 200 -
+13:54:37
+服务
+127.0.0.1 - - [30/Dec/2026 05:54:37] "GET /styles/main.css HTTP/1.1" 200 -
+13:54:37
+服务
+127.0.0.1 - - [30/Dec/2026 05:54:37] "GET /src/timer.js HTTP/1.1" 200 -
+13:54:37
+服务
+127.0.0.1 - - [30/Dec/2026 05:54:37] "GET /src/api.js HTTP/1.1" 200 -
+13:54:37
+服务
+127.0.0.1 - - [30/Dec/2026 05:54:37] "GET /src/ui.js HTTP/1.1" 200 -
+13:54:37
+服务
+127.0.0.1 - - [30/Dec/2026 05:54:37] code 404, message File not found
+13:54:37
+服务
+127.0.0.1 - - [30/Dec/2026 05:54:37] "GET /api/settings HTTP/1.1" 404 -
+13:54:37
+服务
+127.0.0.1 - - [30/Dec/2026 05:54:37] code 404, message File not found
+13:54:37
+服务
+127.0.0.1 - - [30/Dec/2026 05:54:37] "GET /api/tasks?status=all HTTP/1.1" 404 -
+13:54:37
+服务
+127.0.0.1 - - [30/Dec/2026 05:54:37] code 404, message File not found
+13:54:37
+服务
+127.0.0.1 - - [30/Dec/2026 05:54:37] "GET /api/sessions?date=2026-12-30&limit=100 HTTP/1.1" 404 -
+13:54:37
+服务
+127.0.0.1 - - [30/Dec/2026 05:54:37] code 404, message File not found
+13:54:37
+服务
+127.0.0.1 - - [30/Dec/2026 05:54:37] "GET /api/stats?days=7 HTTP/1.1" 404 -
+13:54:39
+服务
+127.0.0.1 - - [30/Dec/2026 05:54:39] "HEAD / HTTP/1.1" 200 -
+13:54:40
+服务
+127.0.0.1 - - [30/Dec/2026 05:54:40] "GET / HTTP/1.1" 200 -
+13:54:40
+服务
+127.0.0.1 - - [30/Dec/2026 05:54:40] "GET /styles/main.css HTTP/1.1" 200 -
+13:54:40
+服务
+127.0.0.1 - - [30/Dec/2026 05:54:40] "GET /src/app.js HTTP/1.1" 200 -
+13:54:40
+服务
+127.0.0.1 - - [30/Dec/2026 05:54:40] "GET /src/api.js HTTP/1.1" 200 -
+13:54:40
+服务
+127.0.0.1 - - [30/Dec/2026 05:54:40] "GET /src/timer.js HTTP/1.1" 200 -
+13:54:40
+服务
+127.0.0.1 - - [30/Dec/2026 05:54:40] "GET /src/ui.js HTTP/1.1" 200 -
+13:54:40
+服务
+127.0.0.1 - - [30/Dec/2026 05:54:40] code 404, message File not found
+13:54:40
+服务
+127.0.0.1 - - [30/Dec/2026 05:54:40] "GET /api/settings HTTP/1.1" 404 -
+13:54:40
+服务
+127.0.0.1 - - [30/Dec/2026 05:54:40] code 404, message File not found
+13:54:40
+服务
+127.0.0.1 - - [30/Dec/2026 05:54:40] "GET /api/tasks?status=all HTTP/1.1" 404 -
+13:54:40
+服务
+127.0.0.1 - - [30/Dec/2026 05:54:40] code 404, message File not found
+13:54:40
+服务
+127.0.0.1 - - [30/Dec/2026 05:54:40] "GET /api/sessions?date=2026-12-30&limit=100 HTTP/1.1" 404 -
+13:54:40
+服务
+127.0.0.1 - - [30/Dec/2026 05:54:40] code 404, message File not found
+13:54:40
+服务
+127.0.0.1 - - [30/Dec/2026 05:54:40] "GET /api/stats?days=7 HTTP/1.1" 404 -
+13:54:46
+Agent
+[agent $] pkill -f "python3 server.py" ; sleep 1; rm -rf __pycache__; PORT=4199 python3 server.py > /tmp/server.log 2>&1 & sleep 2; python3 - <<'EOF'
+import json, urllib.request, urllib.error
+B="http://127.0.0.1:4199"
+def req(method, path, body=None):
+    data = json.dumps(body).encode() if body is not None else None
+    r = urllib.request.Request(B+path, data=data, method=method, headers={"Content-Type":"application/json"} if data else {})
+    try:
+        with urllib.request.urlopen(r, timeout=5) as resp:
+            raw = resp.read(); return resp.status, json.loads(raw) if raw else None
+    except urllib.error.HTTPError as e:
+        return e.code, e.read().decode()[:160]
+print(req("POST","/api/tasks",{"title":"   ","estimate":1}))
+print(req("POST","/api/tasks",{"title":"  正常标题  ","estimate":1})[1]["title"])
+# 完整流程：创建任务 -> 完成一个番茄 -> 任务计数 +1 -> 删除记录 -> 计数 -1
+t = req("POST","/api/tasks",{"title":"流程测试","estimate":1})[1]
+s = req("POST","/api/sessions",{"kind":"focus","planned_seconds":60,"actual_seconds":60,"completed":True,"task_id":t["id"]})[1]
+print("after session done_count =", req("GET","/api/tasks?status=all")[1]["items"][-1]["done_count"])
+req("DELETE",f"/api/sessions/{s['id']}")
+print("after delete done_count =", req("GET","/api/tasks?status=all")[1]["items"][-1]["done_count"])
+print(req("DELETE",f"/api/tasks/{t['id']}")[0], "delete task")
+print("OPTIONS preflight:", end=" ")
+try:
+    r = urllib.request.Request(B+"/api/tasks", method="OPTIONS", headers={"Origin":"http://x","Access-Control-Request-Method":"POST"})
+    with urllib.request.urlopen(r) as resp: print(resp.status, resp.headers.get("access-control-allow-origin"))
+except Exception as e: print("ERR", e)
+EOF
+pkill -f "python3 server.py"; sleep 1; rm -rf __pycache__; rm -f data/app.db; ls data; echo "cleaned"
+13:54:46
+Agent
+/bin/sh: 1: pkill: not found
+13:54:49
+Agent
+(201, {'id': 7, 'title': '', 'note': '', 'estimate': 1, 'done_count': 0, 'status': 'active', 'created_at': '2026-12-30T05:54:49', 'completed_at': None})
+13:54:49
+Agent
+正常标题
+13:54:49
+Agent
+after session done_count = 1
+13:54:49
+Agent
+after delete done_count = 1
+13:54:49
+Agent
+204 delete task
+13:54:49
+Agent
+OPTIONS preflight: 200 *
+13:54:49
+Agent
+/bin/sh: 27: pkill: not found
+13:54:50
+Agent
+cleaned
+13:54:50
+Agent
+命令结束（exit=0 · 4204ms）
+13:55:00
+Agent
+[agent $] python3 - <<'EOF'
+import os, signal
+for pid in os.listdir("/proc"):
+    if pid.isdigit():
+        try:
+            cmd = open(f"/proc/{pid}/cmdline","rb").read().replace(b"\0",b" ").decode()
+        except Exception: continue
+        if "server.py" in cmd: os.kill(int(pid), signal.SIGTERM); print("killed", pid, cmd)
+EOF
+sleep 1; rm -rf __pycache__ data/app.db; (PORT=4199 python3 server.py > /tmp/server.log 2>&1 &); sleep 2; python3 - <<'EOF'
+import json, urllib.request, urllib.error
+B="http://127.0.0.1:4199"
+def req(method, path, body=None):
+    data = json.dumps(body).encode() if body is not None else None
+    r = urllib.request.Request(B+path, data=data, method=method, headers={"Content-Type":"application/json"} if data else {})
+    try:
+        with urllib.request.urlopen(r, timeout=5) as resp:
+            raw = resp.read(); return resp.status, json.loads(raw) if raw else None
+    except urllib.error.HTTPError as e:
+        return e.code, e.read().decode()[:200]
+print("blank title ->", req("POST","/api/tasks",{"title":"   ","estimate":1}))
+t = req("POST","/api/tasks",{"title":"流程测试","estimate":1})[1]
+s = req("POST","/api/sessions",{"kind":"focus","planned_seconds":60,"actual_seconds":60,"completed":True,"task_id":t["id"]})[1]
+def cnt(): return [x["done_count"] for x in req("GET","/api/tasks?status=all")[1]["items"] if x["id"]==t["id"]][0]
+print("after session done_count =", cnt())
+req("DELETE",f"/api/sessions/{s['id']}")
+print("after delete done_count =", cnt())
+print("delete task ->", req("DELETE",f"/api/tasks/{t['id']}")[0])
+st = req("GET","/api/stats?days=7")[1]
+print("today:", st["today"], "| streak:", st["streak_days"], "| total:", st["total_pomodoros"], "| by_task:", len(st["by_task"]), "| hours sum:", sum(st["by_hour"]))
+EOF
+python3 - <<'EOF'
+import os, signal
+for pid in os.listdir("/proc"):
+    if pid.isdigit():
+        try: cmd = open(f"/proc/{pid}/cmdline","rb").read().decode()
+        except Exception: continue
+        if "server.py" in cmd: os.kill(int(pid), signal.SIGTERM)
+EOF
+sleep 1; rm -rf __pycache__ data/app.db; ls -la data; echo CLEANED
+13:55:02
+Agent
+[agent $] python3 -c "
+import os,signal
+for p in os.listdir('/proc'):
+    if p.isdigit():
+        try: c=open(f'/proc/{p}/cmdline','rb').read().decode()
+        except Exception: continue
+        if 'server.py' in c: os.kill(int(p),signal.SIGTERM); print('killed',p)
+"; sleep 1; rm -rf __pycache__ data/app.db; (PORT=4199 python3 server.py > /tmp/server.log 2>&1 &); sleep 2; cat /tmp/server.log | tail -2
+13:55:02
+Agent
+killed 60
+13:55:02
+Agent
+killed 430
+13:55:02
+Agent
+killed 517
+13:55:02
+Agent
+命令结束（exit=-15 · 38ms）
+13:55:03
+生命周期
+沙箱已停止（重启前清理旧实例，工作区文件已保留）
+13:55:03
+生命周期
+[subprocess] 启动隔离预览服务（端口 33233）：([ -d .pylibs ] || python3 -m pip install --no-cache-dir --target ./.pylibs -r requirements.txt) && PYTHONPATH=./.pylibs PORT=33233 HOST=127.0.0.1 python3 server.py
+13:55:04
+服务
+Collecting fastapi>=0.110 (from -r requirements.txt (line 1))
+13:55:05
+服务
+  Downloading fastapi-0.170.4-py3-none-any.whl.metadata (27 kB)
+13:55:05
+服务
+Collecting uvicorn>=0.27 (from -r requirements.txt (line 2))
+13:55:05
+服务
+  Downloading uvicorn-0.58.0-py3-none-any.whl.metadata (6.8 kB)
+13:55:05
+服务
+Collecting starlette>=1.6.0 (from fastapi>=0.110->-r requirements.txt (line 1))
+13:55:05
+服务
+  Downloading starlette-1.11.2-py3-none-any.whl.metadata (6.8 kB)
+13:55:05
+服务
+Collecting anyio>=4.1.0 (from fastapi>=0.110->-r requirements.txt (line 1))
+13:55:05
+服务
+  Downloading anyio-4.17.0-py3-none-any.whl.metadata (4.2 kB)
+13:55:06
+服务
+Collecting pydantic>=2.9.0 (from fastapi>=0.110->-r requirements.txt (line 1))
+13:55:06
+服务
+  Downloading pydantic-2.14.4-py3-none-any.whl.metadata (143 kB)
+13:55:06
+服务
+Collecting typing-extensions>=4.13.0 (from fastapi>=0.110->-r requirements.txt (line 1))
+13:55:06
+服务
+  Downloading typing_extensions-4.16.0-py3-none-any.whl.metadata (3.3 kB)
+13:55:07
+服务
+Collecting typing-inspection>=0.4.2 (from fastapi>=0.110->-r requirements.txt (line 1))
+13:55:07
+服务
+  Downloading typing_inspection-0.4.5-py3-none-any.whl.metadata (2.6 kB)
+13:55:07
+服务
+Collecting annotated-doc>=0.0.2 (from fastapi>=0.110->-r requirements.txt (line 1))
+13:55:07
+服务
+  Downloading annotated_doc-0.0.7-py3-none-any.whl.metadata (6.4 kB)
+13:55:07
+服务
+Collecting opentelemetry-api>=1.44.0 (from fastapi>=0.110->-r requirements.txt (line 1))
+13:55:07
+服务
+  Downloading opentelemetry_api-1.46.2-py3-none-any.whl.metadata (1.5 kB)
+13:55:07
+服务
+Collecting click>=7.0 (from uvicorn>=0.27->-r requirements.txt (line 2))
+13:55:07
+服务
+  Downloading click-8.5.1-py3-none-any.whl.metadata (2.6 kB)
+13:55:07
+服务
+Collecting h11>=0.8 (from uvicorn>=0.27->-r requirements.txt (line 2))
+13:55:08
+服务
+  Downloading h11-0.16.0-py3-none-any.whl.metadata (8.3 kB)
+13:55:08
+服务
+Collecting idna>=2.8 (from anyio>=4.1.0->fastapi>=0.110->-r requirements.txt (line 1))
+13:55:08
+服务
+  Downloading idna-3.22-py3-none-any.whl.metadata (7.2 kB)
+13:55:08
+服务
+Collecting annotated-types>=0.6.0 (from pydantic>=2.9.0->fastapi>=0.110->-r requirements.txt (line 1))
+13:55:08
+服务
+  Downloading annotated_types-0.9.0-py3-none-any.whl.metadata (15 kB)
+13:55:12
+服务
+Collecting pydantic-core==2.50.5 (from pydantic>=2.9.0->fastapi>=0.110->-r requirements.txt (line 1))
+13:55:12
+服务
+  Downloading pydantic_core-2.50.5-cp311-cp311-manylinux2014_aarch64.manylinux_2_17_aarch64.whl.metadata (6.6 kB)
+13:55:12
+服务
+Downloading fastapi-0.170.4-py3-none-any.whl (170 kB)
+13:55:12
+服务
+Downloading uvicorn-0.58.0-py3-none-any.whl (89 kB)
+13:55:12
+服务
+Downloading annotated_doc-0.0.7-py3-none-any.whl (5.3 kB)
+13:55:12
+服务
+Downloading anyio-4.17.0-py3-none-any.whl (134 kB)
+13:55:13
+服务
+Downloading click-8.5.1-py3-none-any.whl (126 kB)
+13:55:13
+服务
+Downloading h11-0.16.0-py3-none-any.whl (37 kB)
+13:55:13
+服务
+Downloading idna-3.22-py3-none-any.whl (70 kB)
+13:55:13
+服务
+Downloading opentelemetry_api-1.46.2-py3-none-any.whl (66 kB)
+13:55:13
+服务
+Downloading pydantic-2.14.4-py3-none-any.whl (494 kB)
+13:55:13
+服务
+Downloading pydantic_core-2.50.5-cp311-cp311-manylinux2014_aarch64.manylinux_2_17_aarch64.whl (2.1 MB)
+13:55:13
+服务
+   ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 2.1/2.1 MB 11.2 MB/s  0:00:00
+13:55:13
+服务
+Downloading annotated_types-0.9.0-py3-none-any.whl (13 kB)
+13:55:14
+服务
+Downloading starlette-1.11.2-py3-none-any.whl (81 kB)
+13:55:14
+服务
+Downloading typing_extensions-4.16.0-py3-none-any.whl (45 kB)
+13:55:14
+服务
+Downloading typing_inspection-0.4.5-py3-none-any.whl (14 kB)
+13:55:14
+服务
+Installing collected packages: typing-extensions, idna, h11, click, annotated-types, annotated-doc, uvicorn, typing-inspection, pydantic-core, opentelemetry-api, anyio, starlette, pydantic, fastapi
+13:55:14
+服务
+Successfully installed annotated-doc-0.0.7 annotated-types-0.9.0 anyio-4.17.0 click-8.5.1 fastapi-0.170.4 h11-0.16.0 idna-3.22 opentelemetry-api-1.46.2 pydantic-2.14.4 pydantic-core-2.50.5 starlette-1.11.2 typing-extensions-4.16.0 typing-inspection-0.4.5 uvicorn-0.58.0
+13:55:15
+服务
+INFO:     Started server process [527]
+13:55:15
+服务
+INFO:     Waiting for application startup.
+13:55:15
+服务
+INFO:     Application startup complete.
+13:55:15
+服务
+INFO:     Uvicorn running on http://127.0.0.1:33233 (Press CTRL+C to quit)
+13:55:15
+生命周期
+沙箱已就绪（subprocess 驱动，代理端口 :33233）
+13:55:15
+服务
+INFO:     142.91.102.241:0 - "HEAD / HTTP/1.1" 200 OK
+13:55:15
+服务
+INFO:     142.91.102.241:0 - "HEAD / HTTP/1.1" 200 OK
+13:55:16
+服务
+INFO:     142.91.102.241:0 - "GET / HTTP/1.1" 200 OK
+13:55:17
+服务
+INFO:     142.91.102.241:0 - "GET /styles/main.css HTTP/1.1" 200 OK
+13:55:17
+服务
+INFO:     142.91.102.241:0 - "GET /src/app.js HTTP/1.1" 200 OK
+13:55:17
+服务
+INFO:     142.91.102.241:0 - "GET /src/ui.js HTTP/1.1" 200 OK
+13:55:17
+服务
+INFO:     142.91.102.241:0 - "GET /src/api.js HTTP/1.1" 200 OK
+13:55:17
+服务
+INFO:     142.91.102.241:0 - "GET /src/timer.js HTTP/1.1" 200 OK
+13:55:17
+服务
+INFO:     142.91.102.241:0 - "GET /api/settings HTTP/1.1" 200 OK
+13:55:17
+服务
+INFO:     142.91.102.241:0 - "GET /api/tasks?status=all HTTP/1.1" 200 OK
+13:55:17
+服务
+INFO:     142.91.102.241:0 - "GET /api/sessions?date=2026-12-30&limit=100 HTTP/1.1" 200 OK
+13:55:17
+服务
+INFO:     142.91.102.241:0 - "GET /api/stats?days=7 HTTP/1.1" 200 OK
+13:55:17
+服务
+INFO:     142.91.102.241:0 - "GET /api/timer HTTP/1.1" 200 OK

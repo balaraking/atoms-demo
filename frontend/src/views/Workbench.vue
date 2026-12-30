@@ -57,7 +57,10 @@ const userManuallyStopped = ref(false);
 const pendingBuildAutoSync = ref(false);
 let autoSyncInFlight = false;
 
-const sandbox = useSandbox(() => props.pid);
+const sandbox = useSandbox(
+  () => props.pid,
+  () => agui.runActive,
+);
 
 const isDynamicProject = computed(() => isDynamicProjectFiles(detail.value?.files ?? []));
 const showConsoleTab = computed(() =>

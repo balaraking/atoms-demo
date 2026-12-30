@@ -109,6 +109,13 @@ async def stop_sandbox(pid: str) -> dict:
     return await get_sandbox_manager().stop(pid, ws, reason="用户手动停止")
 
 
+@api_router.post("/{pid}/sandbox/keepalive")
+async def keepalive_sandbox(pid: str) -> dict:
+    _require_project(pid)
+    get_sandbox_manager().touch(pid)
+    return {"ok": True}
+
+
 @api_router.post("/{pid}/sandbox/exec")
 async def exec_sandbox_command(pid: str, body: SandboxExecRequest) -> dict:
     _require_project(pid)

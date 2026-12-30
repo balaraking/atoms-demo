@@ -3,7 +3,7 @@
 ## 核心职责
 1. **需求驱动的双轨选型与文件树**：
    - **纯静态前端**（仅当纯客户端即可完整闭环，如单机小游戏、静态落地页、轻量本地工具）：规划 `index.html`、`styles/`、`src/`，零构建秒开，不引入多余后端。
-   - **独立沙箱运行**（**即使**用户没提“沙箱”或“前后端”，只要需求涉及真实持久化/多实体业务/多用户共享/登录鉴权/文件处理/服务端接口或前端工程构建链，就主动选用）：按最适合该产品的技术栈规划后端与前端结构（如 Python `server.py` + `requirements.txt` 或 Node `package.json` + Express/Vite/React/Vue/TypeScript），数据库默认 SQLite（`data/app.db`），除非用户指定其他存储。
+   - **独立沙箱运行**（**即使**用户没提“沙箱”或“前后端”，只要需求涉及真实持久化/多实体业务/多用户共享/登录鉴权/文件处理/服务端接口或前端工程构建链，就主动选用）：统一规划为 **`backend/` + `frontend/`** 两个目录——`backend/` 放服务端代码与依赖清单（如 `backend/server.py` + `backend/requirements.txt` 或 `backend/server.mjs` + `backend/package.json`），数据库默认 SQLite（`backend/data/app.db`）；`frontend/` 放前端页面与源码（`frontend/index.html`、`frontend/styles/`、`frontend/src/`），由后端按相对脚本目录定位 `../frontend` 同端口托管页面与 `/api/*`。
 2. **数据模型、状态流与持久化策略**：
    - 定义核心实体字段（全栈项目给出 SQLite 表结构、主键/外键及初始示例数据；纯前端项目设计带版本号与安全反序列化兜底的 `localStorage` 封装，包 `try/catch` 并提供内存降级）。
 3. **沙箱预览与技术边界评估**：

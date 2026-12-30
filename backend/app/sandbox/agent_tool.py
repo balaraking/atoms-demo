@@ -51,7 +51,7 @@ def build_sandbox_mcp_server(project_id: str, workspace: Path) -> Any | None:
 
     @tool(
         "sandbox_exec",
-        "在当前项目的联网独立执行沙箱内安装依赖（npm/pip）、构建、测试或执行检查命令（工作区隔离、无宿主机密钥）。",
+        "在当前项目的联网独立执行沙箱内安装依赖（npm/pip）、构建、语法检查或一次性冒烟测试（默认工作目录已是项目根目录，无需 cd 绝对路径；工作区隔离、无宿主机密钥）。严禁在命令中使用 kill/pkill/os.kill 或遍历 /proc 结束进程，也不要后台常驻启动/重启服务（工作台会自动拉起与重启沙箱）。",
         {"command": str, "timeout_sec": int},
     )
     async def _sandbox_exec(args: dict[str, Any]) -> dict[str, Any]:
