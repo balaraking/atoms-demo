@@ -6,6 +6,7 @@ import {
   probePreviewReady,
   resolvePreviewPageLabel,
   resolvePreviewPlaceholder,
+  resolveSandboxPreviewState,
   shouldShowPreviewFrame,
 } from "./previewState";
 
@@ -154,5 +155,91 @@ describe("previewState", () => {
         signal: undefined,
       });
     }
+  });
+
+  it("resolveSandboxPreviewState suppresses stopped/unreachable cards while building", () => {
+    const base = {
+      effectiveChannel: "sandbox" as const,
+      isDynamic: true,
+      hasIndex: false,
+      showFrame: false,
+      iframeLoaded: false,
+      loading: false,
+      probing: false,
+      runActive: true,
+      sandboxStatus: "running",
+      sandboxActionBusy: null,
+      previewPreference: "auto" as const,
+      userManuallyStopped: false,
+    };
+
+    // During build, never show "Retry Connection" or "Start Sandbox"
+    expect(resolveSandboxPreviewState(base)).toBe("loading");
+    expect(
+      resolveSandboxPreviewState({
+        ...base,
+        effectiveChannel: "sandbox-stopped",
+        sandboxStatus: "stopped",
+      }),
+    ).toBe("loading");
+    // Already-working preview stays visible during follow-up build
+    expect(
+      resolveSandboxPreviewState({
+        ...base,
+        showFrame: true,
+        iframeLoaded: true,
+      }),
+    ).toBe("frame");
+
+    // After build finishes, dynamic auto-start handoff stays in loading (no manual start flash)
+    expect(
+      resolveSandboxPreviewState({
+        ...base,
+        runActive: false,
+        effectiveChannel: "sandbox-stopped",
+        sandboxStatus: "stopped",
+        userManuallyStopped: false,
+      }),
+    ).toBe("loading");
+
+    // Only manual stop or error shows the stopped/start button card
+    expect(
+      resolveSandboxPreviewState({
+        ...base,
+        runActive: false,
+        effectiveChannel: "sandbox-stopped",
+        sandboxStatus: "stopped",
+        userManuallyStopped: true,
+      }),
+    ).toBe("stopped");
+    expect(
+      resolveSandboxPreviewState({
+        ...base,
+        runActive: false,
+        effectiveChannel: "sandbox-stopped",
+        sandboxStatus: "error",
+      }),
+    ).toBe("stopped");
+
+    // Restarting never flashes unreachable
+    expect(
+      resolveSandboxPreviewState({
+        ...base,
+        runActive: false,
+        effectiveChannel: "sandbox",
+        sandboxActionBusy: "restart",
+      }),
+    ).toBe("loading");
+
+    // Genuinely idle running sandbox with failed probe shows unreachable
+    expect(
+      resolveSandboxPreviewState({
+        ...base,
+        runActive: false,
+        effectiveChannel: "sandbox",
+        sandboxStatus: "running",
+        sandboxActionBusy: null,
+      }),
+    ).toBe("unreachable");
   });
 });

@@ -647,6 +647,7 @@ function fmtDuration(ms: number | null): string {
             :sandbox-status="sandbox.status.value"
             :preview-preference="previewPreference"
             :sandbox-action-busy="sandbox.actionBusy.value"
+            :user-manually-stopped="userManuallyStopped"
             @autofix="onAutofix"
             @start-sandbox="onStartSandbox"
             @switch-static="previewPreference = 'static'"

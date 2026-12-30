@@ -8,6 +8,7 @@ import {
   hasIndexHtml,
   probePreviewReady,
   resolvePreviewPlaceholder,
+  resolveSandboxPreviewState,
   shouldShowPreviewFrame,
   type PreviewPageMeta,
 } from "../previewState";
@@ -37,6 +38,7 @@ const props = withDefaults(
     sandboxStatus?: SandboxStatus | null;
     previewPreference?: PreviewModePreference;
     sandboxActionBusy?: "start" | "restart" | "stop" | null;
+    userManuallyStopped?: boolean;
   }>(),
   {
     files: () => [],
@@ -46,6 +48,7 @@ const props = withDefaults(
     sandboxStatus: null,
     previewPreference: "auto",
     sandboxActionBusy: null,
+    userManuallyStopped: false,
   },
 );
 
@@ -84,17 +87,6 @@ const effectiveChannel = computed(() =>
     isDynamicProject: isDynamic.value,
   }),
 );
-const isSandboxBooting = computed(
-  () =>
-    effectiveChannel.value === "sandbox-stopped" &&
-    (props.sandboxActionBusy === "start" ||
-      props.sandboxActionBusy === "restart" ||
-      props.sandboxStatus?.status === "starting" ||
-      (isDynamic.value && props.sandboxStatus === null)),
-);
-const isSandboxStoppedState = computed(
-  () => effectiveChannel.value === "sandbox-stopped" && !isSandboxBooting.value,
-);
 const previewUrl = computed(() =>
   buildPreviewBaseUrl(props.pid, effectiveChannel.value === "sandbox" ? "sandbox" : "static"),
 );
@@ -109,30 +101,42 @@ const showFrame = computed(() =>
     : effectiveChannel.value === "static" &&
       shouldShowPreviewFrame({ hasIndex: hasIndex.value, probeOk: probeOk.value }),
 );
-const previewBusy = computed(
-  () =>
-    !isSandboxStoppedState.value &&
-    (isSandboxBooting.value ||
-      props.loading ||
-      probing.value ||
-      (showFrame.value && !iframeLoaded.value)),
+const overlayState = computed(() =>
+  resolveSandboxPreviewState({
+    effectiveChannel: effectiveChannel.value,
+    isDynamic: isDynamic.value,
+    hasIndex: hasIndex.value,
+    showFrame: showFrame.value,
+    iframeLoaded: iframeLoaded.value,
+    loading: props.loading,
+    probing: probing.value,
+    runActive: agui.runActive,
+    sandboxStatus: props.sandboxStatus?.status,
+    sandboxActionBusy: props.sandboxActionBusy,
+    previewPreference: props.previewPreference,
+    userManuallyStopped: props.userManuallyStopped,
+  }),
 );
-const isSandboxUnreachableState = computed(
-  () =>
-    effectiveChannel.value === "sandbox" &&
-    !showFrame.value &&
-    !previewBusy.value &&
-    !isSandboxStoppedState.value,
-);
-const loadingLabel = computed(() =>
-  props.loading
-    ? "正在加载项目…"
-    : isSandboxBooting.value
-      ? "正在启动独立沙箱与后端服务…"
-      : effectiveChannel.value === "sandbox"
-        ? "正在连接独立沙箱预览…"
-        : "正在加载预览页面…",
-);
+const isSandboxStoppedState = computed(() => overlayState.value === "stopped");
+const previewBusy = computed(() => overlayState.value === "loading");
+const isSandboxUnreachableState = computed(() => overlayState.value === "unreachable");
+const loadingLabel = computed(() => {
+  if (props.loading) return "正在加载项目…";
+  if (agui.runActive && (effectiveChannel.value === "sandbox" || effectiveChannel.value === "sandbox-stopped")) {
+    return "正在构建应用，完成后将自动启动沙箱预览…";
+  }
+  if (
+    effectiveChannel.value === "sandbox-stopped" ||
+    props.sandboxActionBusy === "start" ||
+    props.sandboxActionBusy === "restart" ||
+    props.sandboxStatus?.status === "starting"
+  ) {
+    return "正在启动独立沙箱与后端服务…";
+  }
+  return effectiveChannel.value === "sandbox"
+    ? "正在连接独立沙箱预览…"
+    : "正在加载预览页面…";
+});
 const placeholder = computed(() =>
   resolvePreviewPlaceholder({
     loading: props.loading,
