@@ -5,7 +5,6 @@ import { useRouter } from "vue-router";
 import { projectPath } from "../projectPath";
 import { computeMenuPosition, computePreviewPosition, type FloatingPosition } from "../sidebarPopover";
 import { useByokStore } from "../stores/byok";
-import { useProjectTitlesStore } from "../stores/projectTitles";
 import { useWorkspaceStore } from "../stores/workspace";
 import type { GatewayStatus, Project } from "../types";
 import ProjectThumbnail from "./ProjectThumbnail.vue";
@@ -33,7 +32,6 @@ const emit = defineEmits<{
 
 const router = useRouter();
 const byok = useByokStore();
-const projectTitles = useProjectTitlesStore();
 const workspace = useWorkspaceStore();
 
 const asideEl = ref<HTMLElement | null>(null);
@@ -517,14 +515,7 @@ onBeforeUnmount(() => {
               class="flex-1 min-w-0 text-left pl-2.5 pr-1 py-1.5 text-[13px] text-[#27272A] group-hover/item:text-[#171717] transition truncate flex items-center gap-1.5"
               @click="openProject(p)"
             >
-              <span
-                v-if="p.auto_title || projectTitles.isGenerating(p.id)"
-                class="inline-flex items-center gap-1.5 min-w-0 text-[#71717A]"
-              >
-                <span class="w-1.5 h-1.5 rounded-full bg-[#6393F8] animate-pulse shrink-0" aria-hidden="true"></span>
-                <span class="truncate">AI 生成标题中…</span>
-              </span>
-              <span v-else class="truncate">{{ p.name }}</span>
+              <span class="truncate">{{ p.name }}</span>
               <svg
                 v-if="p.favorited"
                 class="w-3 h-3 text-[#D97706] shrink-0"

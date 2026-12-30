@@ -1,6 +1,7 @@
 <script setup lang="ts">
 // 工作台顶栏的项目名，纯展示：返回首页由旁边的 HomeBrandButton 负责。
-defineProps<{ title: string; loading: boolean; summarizing?: boolean }>();
+// 项目标题在后台静默生成：生成期间照常显示当前项目名，标题就绪后原位替换，不显示进行中提示。
+defineProps<{ title: string; loading: boolean }>();
 </script>
 
 <template>
@@ -12,20 +13,6 @@ defineProps<{ title: string; loading: boolean; summarizing?: boolean }>();
       ></span>
       <span class="h-3.5 w-24 rounded-md atoms-shimmer" aria-hidden="true"></span>
       <span class="sr-only">加载中…</span>
-    </span>
-    <span
-      v-else-if="summarizing"
-      data-testid="project-title-summarizing"
-      class="inline-flex items-center gap-2 min-w-0"
-      aria-live="polite"
-    >
-      <span
-        class="w-2 h-2 rounded-full bg-[#6393F8] animate-pulse shrink-0"
-        aria-hidden="true"
-      ></span>
-      <span class="text-[13px] font-medium text-[#71717A] truncate max-w-[180px] sm:max-w-[220px]">
-        AI 生成标题中…
-      </span>
     </span>
     <h1
       v-else

@@ -1,4 +1,4 @@
-import { computed, onBeforeUnmount, onMounted, ref, toValue, watch, type ComputedRef, type MaybeRefOrGetter, type Ref } from "vue";
+import { onBeforeUnmount, onMounted, ref, toValue, watch, type MaybeRefOrGetter, type Ref } from "vue";
 
 import { getProject, getRunStatus, listModels, listProjectFiles, stopProject } from "../api";
 import { readByok, type ByokConfig } from "../byok";
@@ -44,7 +44,6 @@ export function useProjectRun(pid: MaybeRefOrGetter<string>, options: UseProject
   detail: Ref<ProjectDetail | null>;
   loading: Ref<boolean>;
   stopping: Ref<boolean>;
-  titleGenerating: ComputedRef<boolean>;
   userEntries: Ref<UserEntry[]>;
   mode: Ref<Mode>;
   model: Ref<string>;
@@ -62,12 +61,6 @@ export function useProjectRun(pid: MaybeRefOrGetter<string>, options: UseProject
   const detail = ref<ProjectDetail | null>(null);
   const loading = ref(true);
   const stopping = ref(false);
-  const titleGenerating = computed(() => {
-    const id = toValue(pid);
-    if (!id) return false;
-    if (projectTitles.isGenerating(id)) return true;
-    return Boolean(detail.value?.project.auto_title) && !projectTitles.titleOf(id);
-  });
   const userEntries = ref<UserEntry[]>([]);
   const mode = ref<Mode>(options.fixedMode ?? "engineer");
   const model = ref("");
@@ -550,7 +543,6 @@ export function useProjectRun(pid: MaybeRefOrGetter<string>, options: UseProject
     detail,
     loading,
     stopping,
-    titleGenerating,
     userEntries,
     mode,
     model,

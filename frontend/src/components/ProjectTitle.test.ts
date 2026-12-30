@@ -23,10 +23,11 @@ describe("ProjectTitle", () => {
     expect(html).not.toContain("<h1");
   });
 
-  it("AI 总结标题中展示轻量提示，不含可点击元素", async () => {
+  it("标题生成期间照常显示项目名，不显示“生成标题中”", async () => {
+    // 标题在后台静默生成：等待期间顶栏照常显示项目名，标题出来后原位替换。
+    // 这里曾显示“AI 生成标题中…”。
     const html = await renderTitle({ title: "新项目", loading: false, summarizing: true });
-    expect(html).toContain("AI 生成标题中…");
-    expect(html).not.toContain("<h1");
-    expect(html).not.toMatch(/<(?:button|a)[\s>]/);
+    expect(html).toMatch(/<h1[^>]*>新项目<\/h1>/);
+    expect(html).not.toContain("生成标题中");
   });
 });

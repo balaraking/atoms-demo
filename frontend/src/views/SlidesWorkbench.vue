@@ -43,7 +43,6 @@ const {
   detail,
   loading,
   stopping,
-  titleGenerating,
   userEntries,
   mode,
   model,
@@ -448,11 +447,7 @@ onBeforeUnmount(() => {
     <header class="relative z-30 h-12 px-3 flex items-center gap-3 shrink-0">
       <div class="flex items-center gap-2 w-full md:w-[30%] md:min-w-[330px] md:max-w-[400px] shrink-0">
         <HomeBrandButton />
-        <ProjectTitle
-          :title="projectTitle"
-          :loading="isProjectLoading"
-          :summarizing="titleGenerating"
-        />
+        <ProjectTitle :title="projectTitle" :loading="isProjectLoading" />
       </div>
 
       <div class="flex-1 min-w-0 flex items-center justify-end gap-2">
