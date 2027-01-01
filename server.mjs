@@ -81,18 +81,66 @@ const CSP_SANDBOX = "sandbox allow-scripts allow-forms allow-pointer-lock";
 const ERROR_HOOK_JS = `<script>
 (function () {
   if (window.parent === window) { return; }
+  var runtimeErrorCount = 0;
+  var failedResources = [];
+  var blankReported = false;
   function post(err) {
     try {
       window.parent.postMessage({ source: "atoms-preview", error: err }, "*");
     } catch (e) {}
   }
   window.onerror = function (message, source, lineno, colno) {
-    post({ message: String(message), file: String(source || ""), line: lineno || 0, col: colno || 0 });
+    runtimeErrorCount += 1;
+    post({ kind: "runtime", message: String(message), file: String(source || ""), line: lineno || 0, col: colno || 0 });
   };
   window.addEventListener("unhandledrejection", function (event) {
+    runtimeErrorCount += 1;
     var reason = event && event.reason;
-    post({ message: reason && reason.message ? String(reason.message) : String(reason), file: "", line: 0 });
+    post({ kind: "runtime", message: reason && reason.message ? String(reason.message) : String(reason), file: "", line: 0 });
   });
+  window.addEventListener("error", function (event) {
+    var target = event && event.target;
+    if (!target || target === window || !target.tagName) { return; }
+    var tag = String(target.tagName).toUpperCase();
+    if (tag !== "SCRIPT" && tag !== "LINK") { return; }
+    var url = String(target.getAttribute("src") || target.getAttribute("href") || target.src || target.href || "");
+    if (!url) { return; }
+    if (failedResources.indexOf(url) === -1) { failedResources.push(url); }
+    post({ kind: "resource", message: "关键资源加载失败（404 或脚本解析错误）：" + url, file: url, line: 0 });
+  }, true);
+  function hasVisibleContent() {
+    var body = document.body;
+    if (!body) { return false; }
+    if (String(body.innerText || "").trim().length > 0) { return true; }
+    var els = body.querySelectorAll("canvas,svg,img,video,iframe,input,button,textarea,select");
+    for (var i = 0; i < els.length; i++) {
+      try {
+        var r = els[i].getBoundingClientRect();
+        if (r && r.width >= 8 && r.height >= 8) { return true; }
+      } catch (e) {}
+    }
+    return false;
+  }
+  function checkBlankScreen(attempt) {
+    if (blankReported || hasVisibleContent()) { return; }
+    if (attempt === 0) {
+      window.setTimeout(function () { checkBlankScreen(1); }, 800);
+      return;
+    }
+    blankReported = true;
+    var msg = "检测到预览页面白屏：页面加载后未渲染任何可见文本、控件或画布内容";
+    if (failedResources.length > 0) {
+      msg = "检测到预览页面白屏：存在关键资源加载失败（" + failedResources.slice(0, 2).join(", ") + "）";
+    } else if (runtimeErrorCount > 0) {
+      msg = "检测到预览页面白屏：页面脚本在初始化阶段抛出运行时异常";
+    }
+    post({ kind: "blank-screen", message: msg, file: failedResources[0] || "", line: 0 });
+  }
+  var blankTimer = null;
+  function scheduleBlankCheck() {
+    if (blankTimer !== null) { return; }
+    blankTimer = window.setTimeout(function () { checkBlankScreen(0); }, 2200);
+  }
   var lastMeta = "";
   function postMeta() {
     try {
@@ -116,11 +164,12 @@ const ERROR_HOOK_JS = `<script>
   }
   postMeta();
   if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", watchTitle);
+    document.addEventListener("DOMContentLoaded", function () { watchTitle(); scheduleBlankCheck(); });
   } else {
     watchTitle();
+    scheduleBlankCheck();
   }
-  window.addEventListener("load", postMeta);
+  window.addEventListener("load", function () { postMeta(); scheduleBlankCheck(); });
   window.addEventListener("hashchange", postMeta);
   window.addEventListener("popstate", postMeta);
 })();
@@ -1488,6 +1537,9 @@ async function handleRequest(req, res) {
             default_model: MODELS[0] || "",
           },
           budget: { used: 0, limit: DAILY_TOKEN_BUDGET, exhausted: false },
+          metrics: {
+            sandbox: sandboxManager.getMetrics(),
+          },
         });
         return;
       }
@@ -1743,6 +1795,13 @@ async function handleRequest(req, res) {
           return;
         }
 
+        if (sub === "/sandbox/verify" && method === "POST") {
+          const live = urlObj.searchParams.get("live") !== "false";
+          const report = await verifyProjectWorkspace(project, { live });
+          sendJson(res, 200, report);
+          return;
+        }
+
         if (sub === "/sandbox/logs" && method === "GET") {
           sendJson(res, 200, { logs: sandboxManager.getLogs(pid) });
           return;
@@ -1960,6 +2019,154 @@ async function handleRequest(req, res) {
 
   // ---- Frontend static SPA ----
   await serveStaticFile(res, method, pathname);
+}
+
+function _httpProbeLocal(host, port, method, reqPath, timeoutMs = 8000) {
+  return new Promise((resolve, reject) => {
+    const req = http.request(
+      { host, port, method, path: reqPath, headers: { Host: `${host}:${port}`, "Accept-Encoding": "identity" }, timeout: timeoutMs },
+      (resp) => {
+        const chunks = [];
+        resp.on("data", (c) => chunks.push(c));
+        resp.on("end", () => {
+          resolve({
+            status: resp.statusCode || 0,
+            headers: resp.headers || {},
+            body: Buffer.concat(chunks).toString("utf-8"),
+          });
+        });
+      },
+    );
+    req.on("timeout", () => {
+      req.destroy(new Error("probe timeout"));
+    });
+    req.on("error", reject);
+    req.end();
+  });
+}
+
+async function verifyProjectWorkspace(project, { live = true } = {}) {
+  const issues = [];
+  const checks = [];
+  const filesMap = project.files || new Map();
+  const hasFile = (rel) => filesMap.has(rel);
+  const entryKey = hasFile("frontend/index.html")
+    ? "frontend/index.html"
+    : hasFile("index.html")
+      ? "index.html"
+      : null;
+
+  const isExternal = (ref) =>
+    !ref || /^(?:https?:|\/\/|data:|blob:|mailto:|tel:|javascript:|#)/i.test(ref.trim());
+
+  if (!entryKey) {
+    issues.push({ severity: "error", code: "missing_entry_html", message: "未找到预览入口页（index.html 或 frontend/index.html）" });
+    checks.push({ name: "entry_html", ok: false, detail: "缺少入口 HTML" });
+  } else {
+    const html = String(filesMap.get(entryKey) || "");
+    if (html.trim().length < 20) {
+      issues.push({ severity: "error", code: "empty_entry_html", file: entryKey, message: "入口 HTML 内容过短或为空" });
+      checks.push({ name: "entry_html", ok: false, detail: `${entryKey} 为空` });
+    } else {
+      checks.push({ name: "entry_html", ok: true, detail: entryKey });
+    }
+    const baseDir = entryKey.includes("/") ? entryKey.slice(0, entryKey.lastIndexOf("/") + 1) : "";
+    const refs = [];
+    for (const m of html.matchAll(/<script\b[^>]*\bsrc\s*=\s*["']([^"']+)["']/gi)) refs.push(["script", m[1].trim()]);
+    for (const m of html.matchAll(/<link\b[^>]*\bhref\s*=\s*["']([^"']+)["'][^>]*>/gi)) {
+      if (/\brel\s*=\s*["'][^"']*stylesheet[^"']*["']/i.test(m[0])) refs.push(["stylesheet", m[1].trim()]);
+    }
+    let refErrs = 0;
+    for (const [kind, ref] of refs) {
+      if (isExternal(ref)) continue;
+      if (ref.startsWith("/")) {
+        refErrs += 1;
+        issues.push({
+          severity: "error",
+          code: "root_absolute_asset",
+          file: entryKey,
+          message: `${kind} 使用了根绝对路径 ${ref}，请改为 ./${ref.replace(/^\/+/, "")}`,
+        });
+        continue;
+      }
+      const clean = ref.split("?")[0].split("#")[0];
+      const joined = path.posix.normalize(baseDir + clean);
+      if (!filesMap.has(joined)) {
+        refErrs += 1;
+        issues.push({
+          severity: "error",
+          code: "missing_html_asset",
+          file: entryKey,
+          message: `${kind} 引用的本地文件 ${ref} 不存在`,
+        });
+      }
+    }
+    checks.push({ name: "html_assets", ok: refErrs === 0, detail: `检查 ${refs.length} 处脚本/样式引用` });
+  }
+
+  for (const [rel, content] of filesMap.entries()) {
+    if (rel.startsWith("backend/") || !/\.(?:js|mjs)$/i.test(rel)) continue;
+    const text = String(content || "");
+    const rootApi = text.match(/\b(?:fetch|EventSource)\s*\(\s*["'`](\/api\/[^"'`\s]*)["'`]/);
+    if (rootApi) {
+      issues.push({
+        severity: "error",
+        code: "root_absolute_api_fetch",
+        file: rel,
+        message: `接口请求使用了根绝对路径 ${rootApi[1]}，请改为 .${rootApi[1]}`,
+      });
+    }
+    if (/\b(?:window\.)?history\.(?:pushState|replaceState)\s*\(/.test(text)) {
+      issues.push({
+        severity: "error",
+        code: "sandbox_history_api",
+        file: rel,
+        message: "沙箱 iframe 禁止调用 history.pushState/replaceState，请改用 location.hash",
+      });
+    }
+  }
+
+  const sbStatus = sandboxManager.statusDto(project);
+  const runtimeKind = sbStatus.runtime_kind || "static";
+  let liveProbed = false;
+  if (live && runtimeKind !== "static") {
+    try {
+      const started = await sandboxManager.start(project, { forceRestart: true });
+      const target = sandboxManager.getProxyTarget(project.id);
+      if (started.status !== "running" || !started.preview_ready || !target) {
+        issues.push({ severity: "error", code: "sandbox_start_failed", message: started.error_message || "沙箱启动失败" });
+        checks.push({ name: "sandbox_boot", ok: false, detail: started.error_message || "启动失败" });
+      } else {
+        liveProbed = true;
+        checks.push({ name: "sandbox_boot", ok: true, detail: `${runtimeKind} 沙箱已就绪 (:${target.port})` });
+        const rootResp = await _httpProbeLocal(target.host, target.port, "GET", "/");
+        if (rootResp.status >= 400 || rootResp.body.trim().length < 20) {
+          issues.push({ severity: "error", code: "http_root_status", message: `GET / 异常 (HTTP ${rootResp.status})` });
+          checks.push({ name: "http_root", ok: false, detail: `HTTP ${rootResp.status}` });
+        } else {
+          checks.push({ name: "http_root", ok: true, detail: `HTTP ${rootResp.status} (${rootResp.body.length}B)` });
+        }
+      }
+    } catch (err) {
+      issues.push({ severity: "error", code: "sandbox_start_failed", message: String(err?.message || err) });
+      checks.push({ name: "sandbox_boot", ok: false, detail: String(err?.message || err) });
+    }
+  }
+
+  const errors = issues.filter((i) => i.severity === "error");
+  const warnings = issues.filter((i) => i.severity === "warning");
+  const passed = errors.length === 0;
+  return {
+    passed,
+    runtime_kind: runtimeKind,
+    live_probed: liveProbed,
+    summary: passed
+      ? `自检通过（${runtimeKind}，${checks.length} 项检查全部通过）`
+      : `自检未通过：发现 ${errors.length} 处阻断错误`,
+    errors,
+    warnings,
+    checks,
+  };
 }
 
 const server = http.createServer((req, res) => {

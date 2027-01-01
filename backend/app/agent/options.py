@@ -55,6 +55,7 @@ def build_options(
     on_deny: Callable[[str, str], None] | None = None,
     publish: Callable[[list[str]], Awaitable[None]] | None = None,
     game_skills: bool = False,
+    pixel_skills: bool | None = None,
     pixel_palette: str | None = None,
     web_design_skills: bool = False,
     slides_skills: bool = False,
@@ -85,14 +86,24 @@ def build_options(
         "ANTHROPIC_AUTH_TOKEN": cred_token,
         "ANTHROPIC_BASE_URL": cred_base,
     }
-    if settings.max_thinking_tokens > 0:
+    thinking_config: dict[str, Any] | None = None
+    effective_thinking_tokens: int | None = None
+    if settings.thinking_mode == "disabled":
+        env["MAX_THINKING_TOKENS"] = "0"
+        thinking_config = {"type": "disabled"}
+    elif settings.thinking_mode == "adaptive":
+        thinking_config = {"type": "adaptive"}
+    elif settings.max_thinking_tokens > 0:
         env["MAX_THINKING_TOKENS"] = str(settings.max_thinking_tokens)
+        effective_thinking_tokens = settings.max_thinking_tokens
+        thinking_config = {"type": "enabled", "budget_tokens": settings.max_thinking_tokens}
 
     allowed_tools = list(_BASE_TOOLS)
     agents: dict | None = None
     system_prompt: str = get_system_prompt(
         mode,
         game_skills=game_skills,
+        pixel_skills=pixel_skills,
         pixel_palette=pixel_palette,
         web_design_skills=web_design_skills,
         slides_skills=slides_skills,
@@ -102,6 +113,7 @@ def build_options(
         allowed_tools.append(_SUBAGENT_TOOL)
         agents = get_team_agents(
             game_skills=game_skills,
+            pixel_skills=pixel_skills,
             pixel_palette=pixel_palette,
             web_design_skills=web_design_skills,
         )
@@ -119,7 +131,7 @@ def build_options(
     mcp_servers: dict[str, Any] | None = None
     if project_id and mode != "slides" and settings.sandbox_agent_tool:
         from ..sandbox.agent_tool import (
-            SANDBOX_EXEC_TOOL_NAME,
+            SANDBOX_AGENT_TOOL_NAMES,
             SANDBOX_MCP_SERVER_NAME,
             build_sandbox_mcp_server,
         )
@@ -127,13 +139,16 @@ def build_options(
         sbx_server = build_sandbox_mcp_server(project_id, workspace)
         if sbx_server is not None:
             mcp_servers = {SANDBOX_MCP_SERVER_NAME: sbx_server}
-            allowed_tools.append(SANDBOX_EXEC_TOOL_NAME)
+            for tool_name in SANDBOX_AGENT_TOOL_NAMES:
+                if tool_name not in allowed_tools:
+                    allowed_tools.append(tool_name)
             if agents and "alex" in agents and hasattr(agents["alex"], "tools"):
                 alex_def = agents["alex"]
-                if SANDBOX_EXEC_TOOL_NAME not in alex_def.tools:
+                extra_tools = [t for t in SANDBOX_AGENT_TOOL_NAMES if t not in alex_def.tools]
+                if extra_tools:
                     agents["alex"] = dataclasses.replace(
                         alex_def,
-                        tools=[*alex_def.tools, SANDBOX_EXEC_TOOL_NAME],
+                        tools=[*alex_def.tools, *extra_tools],
                     )
 
     requested: dict[str, Any] = {
@@ -146,7 +161,8 @@ def build_options(
         "setting_sources": [],
         "max_turns": settings.max_turns,
         "effort": settings.effort,
-        "max_thinking_tokens": settings.max_thinking_tokens if settings.max_thinking_tokens > 0 else None,
+        "thinking": thinking_config,
+        "max_thinking_tokens": effective_thinking_tokens,
         "include_partial_messages": True,
         "forward_subagent_text": True,
         "include_hook_events": True,
@@ -172,8 +188,10 @@ def _format_errors(error_context: dict | None) -> str:
                 location = err.get("file") or "?"
                 line = err.get("line")
                 message = err.get("message") or err.get("error") or ""
+                kind = err.get("kind")
+                prefix = f"[{kind}] " if kind else ""
                 where = f"{location}:{line}" if line else str(location)
-                lines.append(f"- {where} — {message}")
+                lines.append(f"- {prefix}{where} — {message}")
             else:
                 lines.append(f"- {err}")
     if not lines:

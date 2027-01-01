@@ -24,10 +24,12 @@ from typing import Any, Callable
 from .. import db, runs, versions
 from ..config import get_settings
 from ..schemas import ChatRequest
+from ..telemetry import get_metrics, log_event
 from .agui import AguiEncoder
 from .options import build_options, build_prompt
 from .routing import (
     is_game_request,
+    is_pixel_art_request,
     is_web_design_request,
     resolve_effective_mode,
     resolve_pixel_palette,
@@ -282,6 +284,7 @@ async def run_turn(
     canceled = False
     error: dict | None = None
     agen: Any = None
+    first_action_ms: int | None = None
 
     from ..files import list_workspace_files
 
@@ -292,7 +295,7 @@ async def run_turn(
         prompt: str, options: Any, initial_files: list[str], lead_agent: str
     ) -> dict | None:
         """消费一轮 query()。返回错误 dict（已编码前拦截）或 None（成功/未出错）。"""
-        nonlocal agen, final_text, usage, cost
+        nonlocal agen, final_text, usage, cost, first_action_ms
         agent_tools: dict[str, str] = {}
         write_tools: dict[str, str] = {}
         subagent_spoke: set[str] = set()
@@ -319,6 +322,11 @@ async def run_turn(
                         if parent_tid:
                             subagent_spoke.add(parent_tid)
                 for frame in encoder.encode(etype, payload):
+                    if first_action_ms is None and frame.get("type") in (
+                        "TOOL_CALL_START",
+                        "TEXT_MESSAGE_CONTENT",
+                    ):
+                        first_action_ms = int((time.monotonic() - started) * 1000)
                     emit(frame)
                 for extra_type, extra_payload in _extra_semantics(
                     etype,
@@ -371,8 +379,11 @@ async def run_turn(
         game_skills = effective_mode != "slides" and is_game_request(
             req.message, project_name=name, files=files
         )
+        pixel_skills = game_skills and is_pixel_art_request(
+            req.message, project_name=name, files=files
+        )
         pixel_palette = (
-            resolve_pixel_palette(req.message, project_name=name) if game_skills else None
+            resolve_pixel_palette(req.message, project_name=name) if pixel_skills else None
         )
         web_design_skills = (
             effective_mode != "slides"
@@ -393,6 +404,7 @@ async def run_turn(
             project_id=project_id,
             on_deny=_publish_denials(emit),
             game_skills=game_skills,
+            pixel_skills=pixel_skills,
             pixel_palette=pixel_palette,
             web_design_skills=web_design_skills,
             slides_skills=slides_skills,
@@ -530,6 +542,27 @@ async def run_turn(
                     db.add_daily_tokens(db.today(), tokens)
             except Exception as exc:  # noqa: BLE001
                 sys.stderr.write(f"[runner] 预算记账失败: {exc!r}\n")
+
+            # 轻量指标与结构化运行日志（记录首步产出耗时与结果，便于观测思考阻塞）
+            try:
+                outcome = "failed" if error is not None else ("canceled" if canceled else "succeeded")
+                get_metrics().record_agent_run(
+                    outcome=outcome,
+                    duration_ms=duration_ms,
+                    first_action_ms=first_action_ms,
+                )
+                log_event(
+                    "agent.run_finished",
+                    level="warning" if outcome == "failed" else "info",
+                    project_id=project_id,
+                    turn_id=turn_id,
+                    mode=req.mode,
+                    outcome=outcome,
+                    duration_ms=duration_ms,
+                    first_action_ms=first_action_ms,
+                )
+            except Exception:
+                pass
         finally:
             bus.finished.set()
             runs.RUNS.pop(project_id, None)

@@ -148,3 +148,68 @@ test("proxyToSandbox falls back from HEAD to GET when upstream returns 501", asy
     await new Promise((resolve) => upstream.close(resolve));
   }
 });
+
+test("detectRuntimeSpec hashes dependencies so newly added packages reinstall on restart", () => {
+  const specA = detectRuntimeSpec(
+    new Map([
+      [
+        "package.json",
+        JSON.stringify({
+          name: "a",
+          dependencies: { express: "^4.21.0" },
+          scripts: { start: "node server.js" },
+        }),
+      ],
+    ]),
+  );
+  const specB = detectRuntimeSpec(
+    new Map([
+      [
+        "package.json",
+        JSON.stringify({
+          name: "a",
+          dependencies: { express: "^4.21.0", cors: "^2.8.5" },
+          scripts: { start: "node server.js" },
+        }),
+      ],
+    ]),
+  );
+  assert.ok(specA.startCommand.includes(".atoms-deps-hash"));
+  assert.notEqual(specA.startCommand, specB.startCommand);
+  assert.equal(validateSandboxCommand(specB.startCommand).ok, true);
+});
+
+test("NodeSandboxManager enforces maxConcurrent via LRU eviction and tracks metrics", async () => {
+  const mgr = new NodeSandboxManager({ maxConcurrent: 2, idleTimeoutSec: 600 });
+  const makeProj = (id) => ({
+    id,
+    mode: "engineer",
+    files: new Map([["index.html", `<!doctype html><html><body><h1>${id}</h1></body></html>`]]),
+    previewStorage: { data: {}, updated_at: 0 },
+  });
+  const p1 = makeProj("lru-p1");
+  const p2 = makeProj("lru-p2");
+  const p3 = makeProj("lru-p3");
+  try {
+    await mgr.start(p1);
+    await new Promise((r) => setTimeout(r, 30));
+    await mgr.start(p2);
+    await new Promise((r) => setTimeout(r, 30));
+    mgr.touch(p1.id);
+    await new Promise((r) => setTimeout(r, 30));
+    await mgr.start(p3);
+
+    assert.equal(mgr.statusDto(p1).status, "running");
+    assert.equal(mgr.statusDto(p2).status, "stopped");
+    assert.equal(mgr.statusDto(p3).status, "running");
+
+    const metrics = mgr.getMetrics();
+    assert.equal(metrics.active, 2);
+    assert.equal(metrics.max_concurrent, 2);
+    assert.equal(metrics.lru_evictions, 1);
+    assert.equal(metrics.starts_total, 3);
+    assert.equal(metrics.ready_total, 3);
+  } finally {
+    mgr.shutdownAll();
+  }
+});

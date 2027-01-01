@@ -13,6 +13,10 @@ const DEFAULT_IDLE_TIMEOUT_SEC = Math.max(
   60,
   Number(process.env.ATOMS_SANDBOX_IDLE_TIMEOUT_SEC || 600),
 );
+const DEFAULT_MAX_CONCURRENT = Math.max(
+  1,
+  Number(process.env.ATOMS_SANDBOX_MAX_CONCURRENT || 4),
+);
 const DEFAULT_EXEC_TIMEOUT_SEC = Math.max(
   5,
   Number(process.env.ATOMS_SANDBOX_EXEC_TIMEOUT_SEC || 30),
@@ -154,21 +158,59 @@ export function scrubOutput(text, wsDir) {
   return { text: out, truncated: false };
 }
 
+function canonicalizeJson(value) {
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => canonicalizeJson(item)).join(",")}]`;
+  }
+  if (value && typeof value === "object") {
+    const keys = Object.keys(value).sort();
+    return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalizeJson(value[k])}`).join(",")}}`;
+  }
+  return JSON.stringify(value);
+}
+
+export function computeNodeDepsHash(pkg) {
+  const payload = {};
+  for (const key of ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"]) {
+    if (pkg && typeof pkg === "object" && pkg[key] && typeof pkg[key] === "object" && Object.keys(pkg[key]).length > 0) {
+      payload[key] = pkg[key];
+    }
+  }
+  return crypto.createHash("sha256").update(canonicalizeJson(payload)).digest("hex").slice(0, 12);
+}
+
+export function computePythonReqsHash(reqsText) {
+  const lines = String(reqsText || "")
+    .split(/\r?\n/)
+    .map((ln) => ln.trim())
+    .filter((ln) => ln && !ln.startsWith("#"));
+  return crypto.createHash("sha256").update(lines.join("\n")).digest("hex").slice(0, 12);
+}
+
+function buildNodeInstallPrefix(pkg) {
+  const hasDeps = Boolean(
+    pkg &&
+      typeof pkg === "object" &&
+      ((pkg.dependencies && Object.keys(pkg.dependencies).length > 0) ||
+        (pkg.devDependencies && Object.keys(pkg.devDependencies).length > 0)),
+  );
+  if (!hasDeps) return "";
+  const hash = computeNodeDepsHash(pkg);
+  return `([ -d node_modules ] && [ "$(cat node_modules/.atoms-deps-hash 2>/dev/null)" = "${hash}" ] || (npm install --no-audit --no-fund && mkdir -p node_modules && printf '%s' '${hash}' > node_modules/.atoms-deps-hash)) && `;
+}
+
+function buildPythonInstallPrefix(reqFile, reqsText) {
+  const hash = computePythonReqsHash(reqsText);
+  return `([ -d .pylibs ] && [ "$(cat .pylibs/.atoms-deps-hash 2>/dev/null)" = "${hash}" ] || (python3 -m pip install --no-cache-dir --target ./.pylibs -r ${reqFile} && mkdir -p .pylibs && printf '%s' '${hash}' > .pylibs/.atoms-deps-hash)) && `;
+}
+
 export function detectRuntimeSpec(filesMap, port = 4173) {
   const has = (name) => filesMap.has(name);
   if (has("package.json")) {
     try {
       const pkg = JSON.parse(filesMap.get("package.json") || "{}");
       const scripts = pkg && typeof pkg === "object" ? pkg.scripts || {} : {};
-      const hasDeps = Boolean(
-        pkg &&
-          typeof pkg === "object" &&
-          ((pkg.dependencies && Object.keys(pkg.dependencies).length > 0) ||
-            (pkg.devDependencies && Object.keys(pkg.devDependencies).length > 0)),
-      );
-      const installPrefix = hasDeps
-        ? "([ -d node_modules ] || npm install --no-audit --no-fund) && "
-        : "";
+      const installPrefix = buildNodeInstallPrefix(pkg);
       if (scripts.dev) {
         const devScript = String(scripts.dev || "").toLowerCase();
         const isBundler = ["vite", "next", "nuxt", "astro", "svelte-kit"].some((tok) =>
@@ -211,15 +253,7 @@ export function detectRuntimeSpec(filesMap, port = 4173) {
     try {
       const bpkg = JSON.parse(filesMap.get("backend/package.json") || "{}");
       const bscripts = bpkg && typeof bpkg === "object" ? bpkg.scripts || {} : {};
-      const hasBDeps = Boolean(
-        bpkg &&
-          typeof bpkg === "object" &&
-          ((bpkg.dependencies && Object.keys(bpkg.dependencies).length > 0) ||
-            (bpkg.devDependencies && Object.keys(bpkg.devDependencies).length > 0)),
-      );
-      const bInstall = hasBDeps
-        ? "([ -d node_modules ] || npm install --no-audit --no-fund) && "
-        : "";
+      const bInstall = buildNodeInstallPrefix(bpkg);
       if (bscripts.start) {
         return {
           kind: "node",
@@ -275,7 +309,7 @@ export function detectRuntimeSpec(filesMap, port = 4173) {
   ]) {
     if (has(entry)) {
       const startCommand = reqFile
-        ? `([ -d .pylibs ] || python3 -m pip install --no-cache-dir --target ./.pylibs -r ${reqFile}) && PYTHONPATH=./.pylibs PORT=${port} HOST=127.0.0.1 python3 ${entry}`
+        ? `${buildPythonInstallPrefix(reqFile, filesMap.get(reqFile) || "")}PYTHONPATH=./.pylibs PORT=${port} HOST=127.0.0.1 python3 ${entry}`
         : `PORT=${port} HOST=127.0.0.1 python3 ${entry}`;
       const quickCommands = reqFile
         ? [
@@ -462,15 +496,77 @@ function killProcessGroup(child) {
 }
 
 export class NodeSandboxManager {
-  constructor() {
+  constructor({ idleTimeoutSec = DEFAULT_IDLE_TIMEOUT_SEC, maxConcurrent = DEFAULT_MAX_CONCURRENT } = {}) {
     this.states = new Map();
-    this.idleTimeoutSec = DEFAULT_IDLE_TIMEOUT_SEC;
+    this.idleTimeoutSec = Math.max(1, Number(idleTimeoutSec || DEFAULT_IDLE_TIMEOUT_SEC));
+    this.maxConcurrent = Math.max(1, Number(maxConcurrent || DEFAULT_MAX_CONCURRENT));
     this.execTimeoutSec = DEFAULT_EXEC_TIMEOUT_SEC;
     this.dockerAvailable = false;
+    this.metrics = {
+      starts_total: 0,
+      starts_failed: 0,
+      ready_total: 0,
+      crashes_detected: 0,
+      lru_evictions: 0,
+      idle_reaps: 0,
+      _start_ms_sum: 0,
+      _start_ms_count: 0,
+      last_start_ms: null,
+    };
     this._reaper = setInterval(() => {
       void this.reapIdleOnce();
     }, 15000);
     this._reaper.unref();
+  }
+
+  getMetrics() {
+    let active = 0;
+    for (const s of this.states.values()) {
+      if (s.status === "starting" || s.status === "running") active += 1;
+    }
+    return {
+      starts_total: this.metrics.starts_total,
+      starts_failed: this.metrics.starts_failed,
+      ready_total: this.metrics.ready_total,
+      crashes_detected: this.metrics.crashes_detected,
+      lru_evictions: this.metrics.lru_evictions,
+      idle_reaps: this.metrics.idle_reaps,
+      avg_start_ms:
+        this.metrics._start_ms_count > 0
+          ? Math.round(this.metrics._start_ms_sum / this.metrics._start_ms_count)
+          : null,
+      last_start_ms: this.metrics.last_start_ms,
+      active,
+      max_concurrent: this.maxConcurrent,
+    };
+  }
+
+  _withLock(state, fn) {
+    const prev = state.lockChain || Promise.resolve();
+    const next = prev.then(fn, fn);
+    state.lockChain = next.catch(() => {});
+    return next;
+  }
+
+  _evictLruIfNeeded(excludePid) {
+    const evicted = [];
+    while (true) {
+      const activeOthers = [];
+      for (const [pid, st] of this.states.entries()) {
+        if (pid !== excludePid && (st.status === "starting" || st.status === "running")) {
+          activeOthers.push([pid, st]);
+        }
+      }
+      if (activeOthers.length < this.maxConcurrent) break;
+      const candidates = activeOthers.filter(([, st]) => st.status === "running" && st.activeExecs === 0);
+      if (candidates.length === 0) break;
+      candidates.sort((a, b) => (a[1].lastActiveMs || 0) - (b[1].lastActiveMs || 0));
+      const [victimPid, victimState] = candidates[0];
+      this._stopInternal(victimState, `超出最大并发沙箱上限（${this.maxConcurrent}），LRU 自动休眠`);
+      this.metrics.lru_evictions += 1;
+      evicted.push(victimPid);
+    }
+    return evicted;
   }
 
   _stateOf(pid) {
@@ -495,6 +591,7 @@ export class NodeSandboxManager {
         nextSeq: 1,
         subscribers: new Set(),
         wsDir: safeProjectDir(pid),
+        lockChain: Promise.resolve(),
       };
       this.states.set(pid, state);
     }
@@ -587,8 +684,12 @@ export class NodeSandboxManager {
     };
   }
 
-  async start(project, { command = null, forceRestart = false } = {}) {
+  start(project, { command = null, forceRestart = false } = {}) {
     const state = this._stateOf(project.id);
+    return this._withLock(state, () => this._startLocked(state, project, { command, forceRestart }));
+  }
+
+  async _startLocked(state, project, { command = null, forceRestart = false } = {}) {
     if (
       state.status === "running" &&
       state.child &&
@@ -604,10 +705,13 @@ export class NodeSandboxManager {
       this._stopInternal(state, "重启前清理旧实例");
     }
 
+    this._evictLruIfNeeded(project.id);
+
     state.status = "starting";
     state.previewReady = false;
     state.errorMessage = null;
     this._publish(state, "status", this.statusDto(project));
+    const startedMs = Date.now();
 
     try {
       syncProjectFilesToDisk(project, state.wsDir);
@@ -694,6 +798,9 @@ export class NodeSandboxManager {
         state.previewReady = false;
         state.proxyPort = null;
         if (state.status === "running" || state.status === "starting") {
+          if (code !== 0 && sig !== "SIGTERM") {
+            this.metrics.crashes_detected += 1;
+          }
           state.status = "stopped";
           state.startedAt = null;
           state.lastActiveAt = null;
@@ -718,6 +825,12 @@ export class NodeSandboxManager {
       state.status = "running";
       state.startedAt = nowIso();
       this._touch(state);
+      const durationMs = Math.max(0, Date.now() - startedMs);
+      this.metrics.starts_total += 1;
+      this.metrics._start_ms_sum += durationMs;
+      this.metrics._start_ms_count += 1;
+      this.metrics.last_start_ms = durationMs;
+      if (ready) this.metrics.ready_total += 1;
       this._appendLog(
         state,
         "system",
@@ -727,6 +840,8 @@ export class NodeSandboxManager {
           : `沙箱已启动（subprocess 驱动），等待应用监听端口 :${port}`,
       );
     } catch (err) {
+      this.metrics.starts_total += 1;
+      this.metrics.starts_failed += 1;
       state.status = "error";
       state.previewReady = false;
       state.errorMessage = err.message || "启动沙箱失败";
@@ -932,6 +1047,7 @@ export class NodeSandboxManager {
       if (state.status !== "running" || state.activeExecs > 0) continue;
       if (state.lastActiveMs > 0 && now - state.lastActiveMs >= limitMs) {
         this._stopInternal(state, `空闲超时 ${this.idleTimeoutSec}s 自动休眠`);
+        this.metrics.idle_reaps += 1;
       }
     }
   }

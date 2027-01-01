@@ -7,6 +7,7 @@ requires-python = ">=3.11"
 dependencies = [
     "fastapi>=0.115",
     "uvicorn[standard]>=0.30",
+    "httpx>=0.27",
     # 钉版：0.2.205 经真机验证（网关 headless / PreToolUse deny 新格式 /
     # CLAUDE_CONFIG_DIR 隔离 / 完整一轮生成）。下限由来：forward_subagent_text
     # (≥0.2.140)、hooks+后台子代理修复(≥0.2.160)、取消后僵尸CLI修复(≥0.2.111)、

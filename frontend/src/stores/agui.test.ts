@@ -61,7 +61,23 @@ describe("useAguiStore.dispatch", () => {
       versionSeq: 1,
     });
     s.reportPreviewError({ message: "x is not defined", file: "src/app.js", line: 12 });
+    s.reportPreviewError({ message: "x is not defined", file: "src/app.js", line: 12 });
     expect(s.errors).toEqual([{ message: "x is not defined", file: "src/app.js", line: 12 }]);
+  });
+
+  it("空项目静止态调用 enableErrorCollection 可收集白屏与资源 404 错误", () => {
+    const s = useAguiStore();
+    expect(s.collectErrors).toBe(false);
+    s.enableErrorCollection();
+    expect(s.collectErrors).toBe(true);
+    s.reportPreviewError({
+      kind: "blank-screen",
+      message: "检测到预览页面白屏",
+      file: "",
+      line: 0,
+    });
+    expect(s.errors).toHaveLength(1);
+    expect(s.errors[0].kind).toBe("blank-screen");
   });
 
   it("RUN_ERROR 退出运行态并保留错误文案", () => {

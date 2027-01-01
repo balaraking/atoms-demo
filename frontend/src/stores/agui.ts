@@ -370,7 +370,19 @@ export const useAguiStore = defineStore("agui", {
     /** 预览错误上报（PreviewPane 调用；runActive 期间静音不收集） */
     reportPreviewError(err: PreviewError) {
       if (!this.collectErrors) return;
+      const dup = this.errors.some(
+        (existing) =>
+          existing.message === err.message &&
+          existing.file === err.file &&
+          existing.line === err.line,
+      );
+      if (dup) return;
       this.errors.push(err);
+    },
+    enableErrorCollection() {
+      if (!this.runActive) {
+        this.collectErrors = true;
+      }
     },
     clearErrors() {
       this.errors = [];

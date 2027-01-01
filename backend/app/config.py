@@ -26,13 +26,15 @@ class Settings:
     daily_token_budget: int = 20_000_000
     data_dir: Path = Path(_DEFAULT_DATA_DIR)
     semaphore: int = 2
-    # 推理深度与单步思考上限：避免推理模型在首个工具调用前把整份代码在思考里起草完
+    # 推理深度与思考模式：budget（默认小预算）/ disabled（彻底关闭思考，适合忽略预算的网关）/ adaptive
     effort: str = "low"
+    thinking_mode: str = "budget"
     max_thinking_tokens: int = 1024
     # 前端构建产物目录；None = 不托管（开发期由 Vite dev server 提供页面）
     static_dir: Path | None = None
     # 安全与资源上限
     allow_private_gateway_probe: bool = False
+    trust_proxy_headers: bool = False
     rate_limit_rpm: int = 120
     max_file_bytes: int = 512 * 1024
     max_snapshots_per_project: int = 30
@@ -42,8 +44,10 @@ class Settings:
     sandbox_image: str = "node:22-alpine"
     sandbox_network: str = ""
     sandbox_data_volume: str = ""
+    sandbox_volume_subpath: bool = True
     sandbox_host_data_dir: str = ""
     sandbox_idle_timeout_sec: int = 600
+    sandbox_max_concurrent: int = 4
     sandbox_exec_timeout_sec: int = 30
     sandbox_memory_mb: int = 512
     sandbox_cpus: float = 1.0
@@ -116,9 +120,12 @@ def get_settings() -> Settings:
         data_dir=Path(os.environ.get("ATOMS_DATA_DIR", _DEFAULT_DATA_DIR)).resolve(),
         semaphore=int(os.environ.get("ATOMS_SEMAPHORE", "2")),
         effort=os.environ.get("ATOMS_EFFORT", "low").strip() or "low",
-        max_thinking_tokens=int(os.environ.get("ATOMS_MAX_THINKING_TOKENS", "1024")),
+        thinking_mode=_resolve_thinking_mode(os.environ.get("ATOMS_THINKING_MODE", "budget")),
+        max_thinking_tokens=max(0, int(os.environ.get("ATOMS_MAX_THINKING_TOKENS", "1024"))),
         static_dir=_resolve_static_dir(os.environ.get("ATOMS_STATIC_DIR", "")),
         allow_private_gateway_probe=os.environ.get("ATOMS_ALLOW_PRIVATE_GATEWAY_PROBE", "").strip().lower()
+        in ("1", "true", "yes", "on"),
+        trust_proxy_headers=os.environ.get("ATOMS_TRUST_PROXY_HEADERS", "").strip().lower()
         in ("1", "true", "yes", "on"),
         rate_limit_rpm=max(0, int(os.environ.get("ATOMS_RATE_LIMIT_RPM", "120"))),
         max_file_bytes=max(1024, int(os.environ.get("ATOMS_MAX_FILE_BYTES", str(512 * 1024)))),
@@ -128,8 +135,11 @@ def get_settings() -> Settings:
         sandbox_image=os.environ.get("ATOMS_SANDBOX_IMAGE", "node:22-alpine").strip() or "node:22-alpine",
         sandbox_network=os.environ.get("ATOMS_SANDBOX_NETWORK", "").strip(),
         sandbox_data_volume=os.environ.get("ATOMS_SANDBOX_DATA_VOLUME", "").strip(),
+        sandbox_volume_subpath=os.environ.get("ATOMS_SANDBOX_VOLUME_SUBPATH", "1").strip().lower()
+        not in ("0", "false", "no", "off"),
         sandbox_host_data_dir=os.environ.get("ATOMS_SANDBOX_HOST_DATA_DIR", "").strip(),
         sandbox_idle_timeout_sec=max(60, int(os.environ.get("ATOMS_SANDBOX_IDLE_TIMEOUT_SEC", "600"))),
+        sandbox_max_concurrent=max(1, int(os.environ.get("ATOMS_SANDBOX_MAX_CONCURRENT", "4"))),
         sandbox_exec_timeout_sec=max(5, int(os.environ.get("ATOMS_SANDBOX_EXEC_TIMEOUT_SEC", "30"))),
         sandbox_memory_mb=max(128, int(os.environ.get("ATOMS_SANDBOX_MEMORY_MB", "512"))),
         sandbox_cpus=max(0.25, float(os.environ.get("ATOMS_SANDBOX_CPUS", "1.0"))),
@@ -137,6 +147,15 @@ def get_settings() -> Settings:
         sandbox_agent_tool=os.environ.get("ATOMS_SANDBOX_AGENT_TOOL", "1").strip().lower()
         not in ("0", "false", "no", "off"),
     )
+
+
+def _resolve_thinking_mode(configured: str) -> str:
+    mode = (configured or "").strip().lower()
+    if mode in ("disabled", "off", "none", "0", "false"):
+        return "disabled"
+    if mode == "adaptive":
+        return "adaptive"
+    return "budget"
 
 
 def _resolve_static_dir(configured: str) -> Path | None:

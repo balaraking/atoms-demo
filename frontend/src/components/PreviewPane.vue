@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, toRef, watch } from "vue";
 
 import { getPreviewStorage, savePreviewStorage } from "../api";
+import { MAX_AUTO_FIX_ATTEMPTS, type AutoFixStatus } from "../autoFixState";
 import { usePreviewReload } from "../composables/usePreviewReload";
 import {
   PREVIEW_META_SOURCE,
@@ -39,6 +40,12 @@ const props = withDefaults(
     previewPreference?: PreviewModePreference;
     sandboxActionBusy?: "start" | "restart" | "stop" | null;
     userManuallyStopped?: boolean;
+    autoFixStatus?: AutoFixStatus;
+    autoFixAttempt?: number;
+    maxAutoFixAttempts?: number;
+    autoFixReason?: string;
+    autoFixIsBlank?: boolean;
+    gatewayReady?: boolean;
   }>(),
   {
     files: () => [],
@@ -49,11 +56,20 @@ const props = withDefaults(
     previewPreference: "auto",
     sandboxActionBusy: null,
     userManuallyStopped: false,
+    autoFixStatus: "idle",
+    autoFixAttempt: 0,
+    maxAutoFixAttempts: MAX_AUTO_FIX_ATTEMPTS,
+    autoFixReason: "",
+    autoFixIsBlank: false,
+    gatewayReady: true,
   },
 );
 
 const emit = defineEmits<{
   autofix: [errors: PreviewError[]];
+  cancelAutofix: [];
+  openApiConfig: [];
+  previewUnreachable: [];
   startSandbox: [];
   switchStatic: [];
   openConsole: [];
@@ -67,8 +83,36 @@ const iframeEl = ref<HTMLIFrameElement | null>(null);
 const probeOk = ref(false);
 const probing = ref(false);
 const iframeLoaded = ref(false);
+const blankOverlayDismissed = ref(false);
 const frameKey = ref(0);
 let probeController: AbortController | null = null;
+
+const blankScreenError = computed(
+  () => agui.errors.find((e) => e.kind === "blank-screen") ?? null,
+);
+const isAutoFixing = computed(
+  () => props.autoFixStatus === "scheduled" || props.autoFixStatus === "fixing",
+);
+const displayAutoFixAttempt = computed(() => {
+  const next = props.autoFixStatus === "scheduled" ? props.autoFixAttempt + 1 : props.autoFixAttempt;
+  return Math.min(props.maxAutoFixAttempts, Math.max(1, next));
+});
+const showAutoFixBlankOverlay = computed(
+  () =>
+    isAutoFixing.value &&
+    (props.autoFixIsBlank || Boolean(blankScreenError.value) || isSandboxUnreachableState.value),
+);
+const showAutoFixTopBar = computed(
+  () => isAutoFixing.value && !showAutoFixBlankOverlay.value && showFrame.value,
+);
+const showBlankScreenCard = computed(
+  () =>
+    !isAutoFixing.value &&
+    showFrame.value &&
+    iframeLoaded.value &&
+    Boolean(blankScreenError.value) &&
+    !blankOverlayDismissed.value,
+);
 
 // Per-project sandboxed storage state mirrored to host localStorage + server
 let storageData: Record<string, string> = Object.create(null);
@@ -120,6 +164,11 @@ const overlayState = computed(() =>
 const isSandboxStoppedState = computed(() => overlayState.value === "stopped");
 const previewBusy = computed(() => overlayState.value === "loading");
 const isSandboxUnreachableState = computed(() => overlayState.value === "unreachable");
+watch(isSandboxUnreachableState, (unreachable, prev) => {
+  if (unreachable && !prev) {
+    emit("previewUnreachable");
+  }
+});
 const loadingLabel = computed(() => {
   if (props.loading) return "正在加载项目…";
   if (agui.runActive && (effectiveChannel.value === "sandbox" || effectiveChannel.value === "sandbox-stopped")) {
@@ -269,6 +318,7 @@ watch(
     probeOk.value = false;
     probing.value = false;
     iframeLoaded.value = false;
+    blankOverlayDismissed.value = false;
     frameKey.value = 0;
     emit("pageMeta", { title: "", path: "", hash: "" });
     void verifyPreview(reloadTick.value);
@@ -324,11 +374,26 @@ function onPreviewMessage(event: MessageEvent) {
   }
 
   if (data.source !== "atoms-preview") return;
-  agui.reportPreviewError({
+  if (!agui.runActive && showFrame.value) {
+    agui.enableErrorCollection();
+  }
+  const rawKind = data.error?.kind;
+  const kind: PreviewError["kind"] =
+    rawKind === "blank-screen" || rawKind === "resource" || rawKind === "runtime"
+      ? rawKind
+      : undefined;
+  const payload: PreviewError = {
     message: String(data.error?.message || "未知错误"),
     file: String(data.error?.file || ""),
     line: Number(data.error?.line || 0),
-  });
+  };
+  if (kind) {
+    payload.kind = kind;
+  }
+  if (kind === "blank-screen") {
+    blankOverlayDismissed.value = false;
+  }
+  agui.reportPreviewError(payload);
 }
 
 function onPageHide() {
@@ -355,22 +420,62 @@ const frameClasses = computed(() =>
 
 <template>
   <div class="h-full flex flex-col bg-white">
-    <!-- Runtime Error / AI Auto-Fix Banner -->
+    <!-- Active Automatic Repair Top Bar (for non-blank runtime errors) -->
     <div
-      v-if="showFrame && agui.errors.length > 0"
+      v-if="showAutoFixTopBar"
+      role="status"
+      aria-live="polite"
+      class="flex items-center justify-between gap-2 px-4 py-2 bg-[#EFF6FF] border-b border-[#BFDBFE] shrink-0"
+    >
+      <div class="flex items-center gap-2 min-w-0 text-[13px] text-[#1D4ED8]">
+        <span
+          class="w-3.5 h-3.5 rounded-full border-2 border-[#BFDBFE] border-t-[#2563EB] animate-spin shrink-0"
+          aria-hidden="true"
+        ></span>
+        <span class="truncate">
+          检测到预览报错，正在自动交给 Alex 修复（第 {{ displayAutoFixAttempt }}/{{ maxAutoFixAttempts }} 次）…
+        </span>
+      </div>
+      <button
+        type="button"
+        class="text-[12px] font-medium px-2.5 py-1 rounded-lg border border-[#BFDBFE] bg-white text-[#1D4ED8] hover:bg-[#DBEAFE] transition shrink-0"
+        @click="emit('cancelAutofix')"
+      >
+        停止修复
+      </button>
+    </div>
+
+    <!-- Runtime Error / Fallback Banner (shown only when NOT auto-fixing) -->
+    <div
+      v-else-if="!isAutoFixing && showFrame && agui.errors.length > 0 && !showBlankScreenCard"
       class="flex items-center justify-between gap-2 px-4 py-2 bg-[#FEF2F2] border-b border-[#FECACA] shrink-0"
     >
       <span class="text-[13px] text-[#B91C1C] truncate">
-        {{ agui.errors.length }} 个运行时错误：
-        <span class="text-[12px] opacity-80">{{ agui.errors[0]?.message }}</span>
+        {{
+          autoFixStatus === "exhausted"
+            ? `已自动修复 ${maxAutoFixAttempts} 次，仍存在异常：`
+            : blankScreenError
+              ? "预览异常（白屏）："
+              : `${agui.errors.length} 个运行时错误：`
+        }}
+        <span class="text-[12px] opacity-85">{{ (blankScreenError || agui.errors[0])?.message }}</span>
       </span>
       <div class="flex items-center gap-2 shrink-0">
         <button
+          v-if="!gatewayReady"
+          type="button"
+          class="text-[12px] font-semibold px-3 py-1.5 rounded-lg bg-[#2563EB] text-white hover:bg-[#1D4ED8] transition"
+          @click="emit('openApiConfig')"
+        >
+          配置 API Key
+        </button>
+        <button
+          v-else
           type="button"
           class="text-[12px] font-semibold px-3 py-1.5 rounded-lg bg-[#DC2626] text-white hover:bg-[#B91C1C] transition"
           @click="emit('autofix', agui.errors)"
         >
-          AI Auto-Fix
+          {{ autoFixStatus === "exhausted" ? "再次修复" : "交给 Alex 修复" }}
         </button>
         <button
           type="button"
@@ -397,8 +502,110 @@ const frameClasses = computed(() =>
         :class="[frameClasses, iframeLoaded ? 'opacity-100' : 'opacity-0']"
         class="h-full bg-white transition-opacity duration-300"
         title="应用实时预览"
-        @load="iframeLoaded = true"
+        @load="iframeLoaded = true; blankOverlayDismissed = false"
       ></iframe>
+
+      <!-- Active Automatic Repair Overlay (triggered automatically, zero user click needed) -->
+      <div
+        v-if="showAutoFixBlankOverlay"
+        role="status"
+        aria-live="polite"
+        class="absolute inset-0 z-20 flex items-center justify-center bg-white/94 backdrop-blur-[2px] px-6"
+      >
+        <div class="w-full max-w-[430px] rounded-2xl border border-[#BFDBFE] bg-white p-6 shadow-sm text-center space-y-3">
+          <div class="flex justify-center">
+            <span
+              class="w-7 h-7 rounded-full border-2 border-[#DBEAFE] border-t-[#2563EB] animate-spin"
+              aria-hidden="true"
+            ></span>
+          </div>
+          <p class="text-[14.5px] font-semibold text-[#171717]">
+            检测到预览未正常显示，正在自动修复
+          </p>
+          <p class="text-[12.5px] text-[#2563EB] font-medium">
+            已自动交给 Alex 排查并修复（第 {{ displayAutoFixAttempt }}/{{ maxAutoFixAttempts }} 次），无需手动操作…
+          </p>
+          <p
+            v-if="autoFixReason || blankScreenError?.message"
+            class="text-[12.5px] text-[#52525B] leading-relaxed break-words"
+          >
+            {{ autoFixReason || blankScreenError?.message }}
+          </p>
+          <div class="flex items-center justify-center gap-2 pt-1">
+            <button
+              type="button"
+              class="px-3.5 py-1.5 rounded-lg border border-[#E4E4E7] bg-white text-[#52525B] text-[12.5px] hover:bg-[#F4F4F5] transition"
+              @click="emit('cancelAutofix')"
+            >
+              停止自动修复
+            </button>
+            <button
+              v-if="isDynamic || sandboxStatus?.status"
+              type="button"
+              class="px-3.5 py-1.5 rounded-lg border border-[#E4E4E7] bg-white text-[#27272A] text-[12.5px] hover:bg-[#F4F4F5] transition"
+              @click="emit('openConsole')"
+            >
+              查看控制台
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Blank-Screen Fallback Card (only when auto-fix exhausted, stopped, or API unconfigured) -->
+      <div
+        v-else-if="showBlankScreenCard && blankScreenError"
+        role="alert"
+        class="absolute inset-0 z-20 flex items-center justify-center bg-white/92 backdrop-blur-[2px] px-6"
+      >
+        <div class="relative w-full max-w-[420px] rounded-2xl border border-[#FECACA] bg-white p-6 shadow-sm text-center space-y-3">
+          <button
+            type="button"
+            aria-label="忽略白屏提示"
+            class="absolute top-3 right-3 h-7 w-7 rounded-lg text-[#71717A] hover:text-[#171717] hover:bg-[#F4F4F5] transition flex items-center justify-center"
+            @click="blankOverlayDismissed = true"
+          >
+            ×
+          </button>
+          <p class="text-[14.5px] font-semibold text-[#171717]">
+            {{
+              autoFixStatus === "exhausted"
+                ? `自动修复未完全恢复预览（已尝试 ${maxAutoFixAttempts} 次）`
+                : "检测到预览页面白屏"
+            }}
+          </p>
+          <p class="text-[13px] text-[#52525B] leading-relaxed break-words">
+            {{ blankScreenError.message }}
+          </p>
+          <p v-if="!gatewayReady" class="text-[12px] text-[#71717A]">
+            配置 API Key 后，系统将在检测到预览异常时自动交给 Alex 修复。
+          </p>
+          <div class="flex items-center justify-center gap-2 pt-1.5">
+            <button
+              v-if="!gatewayReady"
+              type="button"
+              class="px-4 py-2 rounded-lg bg-[#2563EB] text-white text-[12.5px] font-medium hover:bg-[#1D4ED8] transition"
+              @click="emit('openApiConfig')"
+            >
+              配置 API Key
+            </button>
+            <button
+              v-else
+              type="button"
+              class="px-4 py-2 rounded-lg bg-[#DC2626] text-white text-[12.5px] font-medium hover:bg-[#B91C1C] transition"
+              @click="emit('autofix', agui.errors)"
+            >
+              {{ autoFixStatus === "exhausted" ? "再次交给 Alex 修复" : "交给 Alex 修复" }}
+            </button>
+            <button
+              type="button"
+              class="px-3.5 py-2 rounded-lg border border-[#E4E4E7] bg-white text-[#27272A] text-[12.5px] hover:bg-[#F4F4F5] transition"
+              @click="emit('openConsole')"
+            >
+              查看控制台
+            </button>
+          </div>
+        </div>
+      </div>
 
       <!-- Sandbox Stopped State when user explicitly chose sandbox preview -->
       <div

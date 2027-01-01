@@ -1,6 +1,14 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 
+import {
+  AUTO_FIX_DEBOUNCE_MS,
+  MAX_AUTO_FIX_ATTEMPTS,
+  buildSandboxUnreachableError,
+  evaluateAutoFixDecision,
+  summarizeAutoFixReason,
+  type AutoFixStatus,
+} from "../autoFixState";
 import { buildAutofixBody, readByok, type ByokConfig } from "../byok";
 import ApiConfigModal from "../components/ApiConfigModal.vue";
 import ChatPanel from "../components/ChatPanel.vue";
@@ -55,7 +63,35 @@ const previewReloadTick = ref(0);
 const previewPreference = ref<PreviewModePreference>("auto");
 const userManuallyStopped = ref(false);
 const pendingBuildAutoSync = ref(false);
-let autoSyncInFlight = false;
+const autoSyncInFlight = ref(false);
+
+const gatewayReady = computed(() => hasByok.value || byok.envConfigured);
+const autoFixArmed = ref(false);
+const autoFixStatus = ref<AutoFixStatus>("idle");
+const autoFixAttempts = ref(0);
+const autoFixReason = ref("");
+const autoFixIsBlank = ref(false);
+const userStoppedRun = ref(false);
+const sandboxUnreachableReported = ref(false);
+let autoFixTimer: ReturnType<typeof setTimeout> | null = null;
+
+function clearAutoFixTimer() {
+  if (autoFixTimer) {
+    clearTimeout(autoFixTimer);
+    autoFixTimer = null;
+  }
+}
+
+function resetAutoFixCycle() {
+  clearAutoFixTimer();
+  autoFixArmed.value = false;
+  autoFixStatus.value = "idle";
+  autoFixAttempts.value = 0;
+  autoFixReason.value = "";
+  autoFixIsBlank.value = false;
+  userStoppedRun.value = false;
+  sandboxUnreachableReported.value = false;
+}
 
 const sandbox = useSandbox(
   () => props.pid,
@@ -157,7 +193,7 @@ async function onExecSandbox(command: string) {
 }
 
 async function syncDynamicSandbox(trigger: SandboxAutoTrigger) {
-  if (autoSyncInFlight) return;
+  if (autoSyncInFlight.value) return;
   const files = detail.value?.files ?? [];
   const action = resolveSandboxAutoAction({
     files,
@@ -171,14 +207,14 @@ async function syncDynamicSandbox(trigger: SandboxAutoTrigger) {
   });
   if (action === "none") return;
   pendingBuildAutoSync.value = false;
-  autoSyncInFlight = true;
+  autoSyncInFlight.value = true;
   try {
     const res = action === "restart" ? await sandbox.restart() : await sandbox.start();
     if (res?.preview_ready) {
       previewReloadTick.value++;
     }
   } finally {
-    autoSyncInFlight = false;
+    autoSyncInFlight.value = false;
   }
 }
 
@@ -187,6 +223,7 @@ watch(
   () => {
     userManuallyStopped.value = false;
     pendingBuildAutoSync.value = false;
+    resetAutoFixCycle();
     previewPageMeta.value = { title: "", path: "", hash: "" };
     hintedForSession = false;
     hideConsoleHint();
@@ -227,15 +264,31 @@ watch(
 
 onBeforeUnmount(() => {
   hideConsoleHint();
+  clearAutoFixTimer();
 });
 
 watch(
   () => agui.runActive,
   (active, prevActive) => {
+    if (active && !prevActive) {
+      clearAutoFixTimer();
+      sandboxUnreachableReported.value = false;
+      return;
+    }
     if (prevActive && !active) {
       userManuallyStopped.value = false;
-      pendingBuildAutoSync.value = true;
-      void syncDynamicSandbox("build-finished");
+      const files = detail.value?.files ?? [];
+      pendingBuildAutoSync.value = !detail.value || isDynamicProjectFiles(files);
+      if (pendingBuildAutoSync.value) {
+        void syncDynamicSandbox("build-finished");
+      }
+      if (!userStoppedRun.value && !agui.lastRunError) {
+        autoFixArmed.value = true;
+        autoFixStatus.value = "idle";
+      } else {
+        autoFixArmed.value = false;
+        autoFixStatus.value = "idle";
+      }
     }
   },
 );
@@ -264,22 +317,188 @@ watch(
   { flush: "post" },
 );
 
+const isSandboxBusyForAutoFix = computed(
+  () =>
+    autoSyncInFlight.value ||
+    pendingBuildAutoSync.value ||
+    sandbox.actionBusy.value !== null ||
+    sandbox.status.value?.status === "starting",
+);
+
+async function runScheduledAutoFix() {
+  clearAutoFixTimer();
+  const decision = evaluateAutoFixDecision({
+    armed: autoFixArmed.value,
+    runActive: agui.runActive,
+    loading: loading.value,
+    stopping: stopping.value,
+    sandboxBusy: isSandboxBusyForAutoFix.value,
+    userStopped: userStoppedRun.value,
+    gatewayReady: gatewayReady.value,
+    attemptsUsed: autoFixAttempts.value,
+    maxAttempts: MAX_AUTO_FIX_ATTEMPTS,
+    errors: agui.errors,
+  });
+  if (decision !== "trigger") {
+    if (decision === "exhausted") {
+      autoFixStatus.value = "exhausted";
+    } else if (autoFixStatus.value === "scheduled") {
+      autoFixStatus.value = "idle";
+    }
+    return;
+  }
+  const errorsSnapshot = [...agui.errors];
+  const nextAttempt = autoFixAttempts.value + 1;
+  autoFixAttempts.value = nextAttempt;
+  autoFixArmed.value = false;
+  autoFixStatus.value = "fixing";
+  autoFixReason.value = summarizeAutoFixReason(errorsSnapshot);
+  autoFixIsBlank.value = errorsSnapshot.some((e) => e.kind === "blank-screen");
+  try {
+    await sendChat(
+      buildAutofixBody(mode.value, model.value || null, errorsSnapshot, readByok(), {
+        auto: true,
+        attempt: nextAttempt,
+        maxAttempts: MAX_AUTO_FIX_ATTEMPTS,
+      }),
+    );
+  } finally {
+    if (!agui.runActive && autoFixStatus.value === "fixing") {
+      autoFixStatus.value = "idle";
+    }
+  }
+}
+
+watch(
+  () =>
+    [
+      agui.errors.length,
+      autoFixArmed.value,
+      agui.runActive,
+      loading.value,
+      stopping.value,
+      isSandboxBusyForAutoFix.value,
+      userStoppedRun.value,
+      gatewayReady.value,
+      autoFixAttempts.value,
+    ] as const,
+  () => {
+    const decision = evaluateAutoFixDecision({
+      armed: autoFixArmed.value,
+      runActive: agui.runActive,
+      loading: loading.value,
+      stopping: stopping.value,
+      sandboxBusy: isSandboxBusyForAutoFix.value,
+      userStopped: userStoppedRun.value,
+      gatewayReady: gatewayReady.value,
+      attemptsUsed: autoFixAttempts.value,
+      maxAttempts: MAX_AUTO_FIX_ATTEMPTS,
+      errors: agui.errors,
+    });
+    if (decision === "trigger") {
+      autoFixReason.value = summarizeAutoFixReason(agui.errors);
+      autoFixIsBlank.value = agui.errors.some((e) => e.kind === "blank-screen");
+      if (!autoFixTimer && autoFixStatus.value !== "fixing") {
+        autoFixStatus.value = "scheduled";
+        autoFixTimer = setTimeout(() => {
+          void runScheduledAutoFix();
+        }, AUTO_FIX_DEBOUNCE_MS);
+      }
+      return;
+    }
+    if (decision === "exhausted") {
+      clearAutoFixTimer();
+      autoFixStatus.value = "exhausted";
+      return;
+    }
+    if (autoFixStatus.value === "scheduled" && (agui.errors.length === 0 || userStoppedRun.value || agui.runActive)) {
+      clearAutoFixTimer();
+      autoFixStatus.value = "idle";
+    }
+  },
+);
+
+watch(
+  () =>
+    [
+      sandbox.status.value?.status ?? null,
+      autoFixArmed.value,
+      agui.runActive,
+      isSandboxBusyForAutoFix.value,
+    ] as const,
+  ([sbStatus, armed, runActive, sbBusy]) => {
+    if (!armed || runActive || sbBusy || sandboxUnreachableReported.value) return;
+    if (sbStatus === "error") {
+      sandboxUnreachableReported.value = true;
+      agui.enableErrorCollection();
+      agui.reportPreviewError(
+        buildSandboxUnreachableError({
+          sandboxStatus: sbStatus,
+          recentLogs: sandbox.logs.value.map((entry) => entry.text),
+        }),
+      );
+    }
+  },
+);
+
+function onPreviewUnreachable() {
+  if (!autoFixArmed.value || agui.runActive || isSandboxBusyForAutoFix.value || sandboxUnreachableReported.value) {
+    return;
+  }
+  sandboxUnreachableReported.value = true;
+  agui.enableErrorCollection();
+  agui.reportPreviewError(
+    buildSandboxUnreachableError({
+      sandboxStatus: sandbox.status.value?.status,
+      recentLogs: sandbox.logs.value.map((entry) => entry.text),
+    }),
+  );
+}
+
 async function onSend(payload: {
   message: string;
   mode: Mode;
   model: string | null;
   byok?: ByokConfig;
 }) {
+  resetAutoFixCycle();
   mode.value = payload.mode;
   await sendChat(payload);
 }
 
 async function onStop() {
+  clearAutoFixTimer();
+  userStoppedRun.value = true;
+  autoFixArmed.value = false;
+  autoFixStatus.value = "idle";
   await stop();
 }
 
+async function onCancelAutofix() {
+  clearAutoFixTimer();
+  userStoppedRun.value = true;
+  autoFixArmed.value = false;
+  autoFixStatus.value = "idle";
+  if (agui.runActive) {
+    await stop();
+  }
+}
+
 async function onAutofix(errors: PreviewError[]) {
-  await sendChat(buildAutofixBody(mode.value, model.value || null, errors, readByok()));
+  clearAutoFixTimer();
+  userStoppedRun.value = false;
+  autoFixAttempts.value = 0;
+  autoFixArmed.value = false;
+  autoFixStatus.value = "fixing";
+  autoFixReason.value = summarizeAutoFixReason(errors);
+  autoFixIsBlank.value = errors.some((e) => e.kind === "blank-screen");
+  try {
+    await sendChat(buildAutofixBody(mode.value, model.value || null, errors, readByok()));
+  } finally {
+    if (!agui.runActive && autoFixStatus.value === "fixing") {
+      autoFixStatus.value = "idle";
+    }
+  }
 }
 
 async function onWorkspaceChanged() {
@@ -648,7 +867,16 @@ function fmtDuration(ms: number | null): string {
             :preview-preference="previewPreference"
             :sandbox-action-busy="sandbox.actionBusy.value"
             :user-manually-stopped="userManuallyStopped"
+            :auto-fix-status="autoFixStatus"
+            :auto-fix-attempt="autoFixAttempts"
+            :max-auto-fix-attempts="MAX_AUTO_FIX_ATTEMPTS"
+            :auto-fix-reason="autoFixReason"
+            :auto-fix-is-blank="autoFixIsBlank"
+            :gateway-ready="gatewayReady"
             @autofix="onAutofix"
+            @cancel-autofix="onCancelAutofix"
+            @open-api-config="byok.openModal()"
+            @preview-unreachable="onPreviewUnreachable"
             @start-sandbox="onStartSandbox"
             @switch-static="previewPreference = 'static'"
             @open-console="tab = 'terminal'"

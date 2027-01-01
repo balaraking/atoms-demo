@@ -28,18 +28,66 @@ CSP_SANDBOX = "sandbox allow-scripts allow-forms allow-pointer-lock"
 ERROR_HOOK_JS = """<script>
 (function () {
   if (window.parent === window) { return; }
+  var runtimeErrorCount = 0;
+  var failedResources = [];
+  var blankReported = false;
   function post(err) {
     try {
       window.parent.postMessage({ source: "atoms-preview", error: err }, "*");
     } catch (e) { /* 沙箱限制下的最后防线 */ }
   }
   window.onerror = function (message, source, lineno, colno) {
-    post({ message: String(message), file: String(source || ""), line: lineno || 0, col: colno || 0 });
+    runtimeErrorCount += 1;
+    post({ kind: "runtime", message: String(message), file: String(source || ""), line: lineno || 0, col: colno || 0 });
   };
   window.addEventListener("unhandledrejection", function (event) {
+    runtimeErrorCount += 1;
     var reason = event && event.reason;
-    post({ message: reason && reason.message ? String(reason.message) : String(reason), file: "", line: 0 });
+    post({ kind: "runtime", message: reason && reason.message ? String(reason.message) : String(reason), file: "", line: 0 });
   });
+  window.addEventListener("error", function (event) {
+    var target = event && event.target;
+    if (!target || target === window || !target.tagName) { return; }
+    var tag = String(target.tagName).toUpperCase();
+    if (tag !== "SCRIPT" && tag !== "LINK") { return; }
+    var url = String(target.getAttribute("src") || target.getAttribute("href") || target.src || target.href || "");
+    if (!url) { return; }
+    if (failedResources.indexOf(url) === -1) { failedResources.push(url); }
+    post({ kind: "resource", message: "关键资源加载失败（404 或脚本解析错误）：" + url, file: url, line: 0 });
+  }, true);
+  function hasVisibleContent() {
+    var body = document.body;
+    if (!body) { return false; }
+    if (String(body.innerText || "").trim().length > 0) { return true; }
+    var els = body.querySelectorAll("canvas,svg,img,video,iframe,input,button,textarea,select");
+    for (var i = 0; i < els.length; i++) {
+      try {
+        var r = els[i].getBoundingClientRect();
+        if (r && r.width >= 8 && r.height >= 8) { return true; }
+      } catch (e) {}
+    }
+    return false;
+  }
+  function checkBlankScreen(attempt) {
+    if (blankReported || hasVisibleContent()) { return; }
+    if (attempt === 0) {
+      window.setTimeout(function () { checkBlankScreen(1); }, 800);
+      return;
+    }
+    blankReported = true;
+    var msg = "检测到预览页面白屏：页面加载后未渲染任何可见文本、控件或画布内容";
+    if (failedResources.length > 0) {
+      msg = "检测到预览页面白屏：存在关键资源加载失败（" + failedResources.slice(0, 2).join(", ") + "）";
+    } else if (runtimeErrorCount > 0) {
+      msg = "检测到预览页面白屏：页面脚本在初始化阶段抛出运行时异常";
+    }
+    post({ kind: "blank-screen", message: msg, file: failedResources[0] || "", line: 0 });
+  }
+  var blankTimer = null;
+  function scheduleBlankCheck() {
+    if (blankTimer !== null) { return; }
+    blankTimer = window.setTimeout(function () { checkBlankScreen(0); }, 2200);
+  }
   var lastMeta = "";
   function postMeta() {
     try {
@@ -63,11 +111,12 @@ ERROR_HOOK_JS = """<script>
   }
   postMeta();
   if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", watchTitle);
+    document.addEventListener("DOMContentLoaded", function () { watchTitle(); scheduleBlankCheck(); });
   } else {
     watchTitle();
+    scheduleBlankCheck();
   }
-  window.addEventListener("load", postMeta);
+  window.addEventListener("load", function () { postMeta(); scheduleBlankCheck(); });
   window.addEventListener("hashchange", postMeta);
   window.addEventListener("popstate", postMeta);
 })();

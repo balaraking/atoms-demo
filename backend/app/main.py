@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import time
 from collections import defaultdict, deque
 from contextlib import asynccontextmanager, suppress
@@ -18,6 +19,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from .config import get_settings
 from .schemas import GatewayProbeRequest
+from .telemetry import get_metrics, log_event
 
 
 def _app_version() -> str:
@@ -33,6 +35,10 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     from . import db
 
     db.init()
+    recovered = db.reconcile_dangling_turns()
+    if recovered:
+        get_metrics().record_dangling_turns_recovered(recovered)
+        log_event("startup.dangling_turns_recovered", count=recovered)
     # 首次启动且库为空：导入预置演示项目（之后绝不打扰）
     from . import seed
 
@@ -41,16 +47,20 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     from . import presets
 
     presets.sync()
-    from .sandbox import get_sandbox_manager
+    from .sandbox import get_sandbox_manager, router as sandbox_router
 
     sandbox_mgr = get_sandbox_manager()
+    with suppress(Exception):
+        await sandbox_mgr.cleanup_orphans()
     sandbox_mgr.start_reaper()
     try:
         yield
     finally:
-        # 优雅停机：先回收全部独立沙箱，再取消仍在运行中的后台 agent 任务
+        # 优雅停机：先回收全部独立沙箱与反代连接池，再取消仍在运行中的后台 agent 任务
         with suppress(Exception):
             await sandbox_mgr.shutdown_all()
+        with suppress(Exception):
+            await sandbox_router.close_proxy_client()
         from . import runs
 
         active_tasks = [
@@ -83,11 +93,13 @@ def create_app() -> FastAPI:
     @app.get("/api/health")
     def health() -> dict:
         from . import db, gateway
+        from .sandbox import get_sandbox_manager
 
-        # ok 只表示应用自身存活；gateway / budget 另报，供运维与首页横幅使用
+        # ok 只表示应用自身存活；gateway / budget / metrics 另报，供运维与首页横幅使用
         settings = get_settings()
         used = db.daily_tokens(db.today())
         limit = settings.daily_token_budget
+        sandbox_mgr = get_sandbox_manager()
         return {
             "ok": True,
             "version": _app_version(),
@@ -98,6 +110,10 @@ def create_app() -> FastAPI:
                 "default_model": settings.models[0] if settings.models else "",
             },
             "budget": {"used": used, "limit": limit, "exhausted": used >= limit},
+            "metrics": get_metrics().snapshot(
+                active_sandboxes=sandbox_mgr.active_count(),
+                max_sandboxes=settings.sandbox_max_concurrent,
+            ),
         }
 
     @app.post("/api/gateway/probe")
@@ -130,6 +146,38 @@ def create_app() -> FastAPI:
     return app
 
 
+def extract_client_ip(scope: Scope, *, trust_proxy_headers: bool = False) -> str:
+    """提取用于限流的客户端 IP；仅在显式开启可信反代开关时读取合法转发头，防伪造绕过限流。"""
+    client = scope.get("client")
+    direct_ip = str(client[0]) if client and client[0] else "unknown"
+    if not trust_proxy_headers:
+        return direct_ip
+    raw_headers = scope.get("headers") or ()
+    header_map: dict[bytes, bytes] = {}
+    for k, v in raw_headers:
+        lk = k.lower()
+        if lk not in header_map:
+            header_map[lk] = v
+    candidates: list[str] = []
+    xff = header_map.get(b"x-forwarded-for")
+    if xff:
+        for part in xff.decode("latin-1", errors="ignore").split(","):
+            token = part.strip()
+            if token:
+                candidates.append(token)
+    xri = header_map.get(b"x-real-ip")
+    if xri:
+        token = xri.decode("latin-1", errors="ignore").strip()
+        if token:
+            candidates.append(token)
+    for cand in candidates:
+        try:
+            return str(ipaddress.ip_address(cand))
+        except ValueError:
+            continue
+    return direct_ip
+
+
 class _RateLimitMiddleware:
     """轻量按客户端 IP 滑动窗口限流（仅作用于 /api/*，跳过健康检查与静态预览）。"""
 
@@ -144,13 +192,13 @@ class _RateLimitMiddleware:
             await self.app(scope, receive, send)
             return
         path = scope.get("path", "")
-        limit = get_settings().rate_limit_rpm
+        settings = get_settings()
+        limit = settings.rate_limit_rpm
         if limit <= 0 or not path.startswith("/api/") or path == "/api/health":
             await self.app(scope, receive, send)
             return
 
-        client = scope.get("client")
-        ip = client[0] if client else "unknown"
+        ip = extract_client_ip(scope, trust_proxy_headers=settings.trust_proxy_headers)
         now = time.monotonic()
         cutoff = now - self.WINDOW_SECONDS
         bucket = self._hits[ip]

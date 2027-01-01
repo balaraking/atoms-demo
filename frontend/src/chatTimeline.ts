@@ -92,6 +92,10 @@ const TOOL_LABELS: Record<string, { action: string; activeVerb: string; icon: St
   Grep: { action: "搜索内容", activeVerb: "正在搜索", icon: "search" },
   Agent: { action: "委派成员", activeVerb: "正在指派", icon: "agent" },
   Task: { action: "委派成员", activeVerb: "正在指派", icon: "agent" },
+  mcp__atoms_sandbox__sandbox_exec: { action: "沙箱执行", activeVerb: "正在沙箱执行", icon: "tool" },
+  sandbox_exec: { action: "沙箱执行", activeVerb: "正在沙箱执行", icon: "tool" },
+  mcp__atoms_sandbox__sandbox_verify: { action: "交付自检", activeVerb: "正在校验代码与预览", icon: "search" },
+  sandbox_verify: { action: "交付自检", activeVerb: "正在校验代码与预览", icon: "search" },
 };
 
 export function cleanTargetPath(raw: string | undefined): string {

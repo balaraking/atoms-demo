@@ -304,8 +304,8 @@ TEAM_AGENTS: dict[str, AgentDefinition] = {
 
 _GAME_TEAM_ADDONS: dict[str, tuple[str, ...]] = {
     "emma": (GAME_DESIGN_OS_PROMPT,),
-    "bob": (GAME_CRAFT_PROMPT, PIXEL_ASSET_MASTER_PROMPT),
-    "alex": (GAME_DESIGN_OS_PROMPT, GAME_CRAFT_PROMPT, PIXEL_ASSET_MASTER_PROMPT),
+    "bob": (GAME_CRAFT_PROMPT,),
+    "alex": (GAME_DESIGN_OS_PROMPT, GAME_CRAFT_PROMPT),
     "iris": (_IRIS_GAME_LENS,),
     "david": (_DAVID_GAME_LENS,),
 }
@@ -321,12 +321,18 @@ def get_system_prompt(
     mode: str,
     *,
     game_skills: bool = False,
+    pixel_skills: bool | None = None,
     pixel_palette: str | None = None,
     web_design_skills: bool = False,
     slides_skills: bool = False,
     slides_style: str | None = None,
 ) -> str:
     """按运行模式返回系统提示词；按需挂载 GameDesignOS / Pixel Asset Master / UI Design / Codex PPT 专项 Skill。"""
+    include_pixel = (
+        bool(game_skills and pixel_palette is not None)
+        if pixel_skills is None
+        else bool(game_skills and pixel_skills)
+    )
     if mode == "slides":
         parts = [SLIDES_PROMPT]
         if slides_skills:
@@ -348,14 +354,14 @@ def get_system_prompt(
         return "\n\n".join(parts)
     parts = [ALEX_PROMPT]
     if game_skills:
-        parts.extend(
-            (
-                GAME_DESIGN_OS_PROMPT,
-                GAME_CRAFT_PROMPT,
-                PIXEL_ASSET_MASTER_PROMPT,
-                format_pixel_palette_prompt(pixel_palette),
+        parts.extend((GAME_DESIGN_OS_PROMPT, GAME_CRAFT_PROMPT))
+        if include_pixel:
+            parts.extend(
+                (
+                    PIXEL_ASSET_MASTER_PROMPT,
+                    format_pixel_palette_prompt(pixel_palette),
+                )
             )
-        )
     elif web_design_skills:
         parts.append(UI_DESIGN_PROMPT)
     parts.append(EXECUTION_RHYTHM_SUFFIX)
@@ -365,10 +371,16 @@ def get_system_prompt(
 def get_team_agents(
     *,
     game_skills: bool = False,
+    pixel_skills: bool | None = None,
     pixel_palette: str | None = None,
     web_design_skills: bool = False,
 ) -> dict[str, AgentDefinition]:
     """返回 Team 模式子代理映射；按需为对应专家拼装游戏、像素素材或网页设计专项 Skill。"""
+    include_pixel = (
+        bool(game_skills and pixel_palette is not None)
+        if pixel_skills is None
+        else bool(game_skills and pixel_skills)
+    )
     addon_map = (
         _GAME_TEAM_ADDONS
         if game_skills
@@ -376,7 +388,7 @@ def get_team_agents(
     )
     if not addon_map:
         return dict(TEAM_AGENTS)
-    palette_addon = format_pixel_palette_prompt(pixel_palette) if game_skills else None
+    palette_addon = format_pixel_palette_prompt(pixel_palette) if include_pixel else None
     augmented: dict[str, AgentDefinition] = {}
     for agent_id, base in TEAM_AGENTS.items():
         addons = addon_map.get(agent_id)
@@ -384,8 +396,10 @@ def get_team_agents(
             augmented[agent_id] = base
             continue
         extra_parts = list(addons)
-        if palette_addon and agent_id in ("bob", "alex"):
-            extra_parts.append(palette_addon)
+        if include_pixel and agent_id in ("bob", "alex"):
+            extra_parts.append(PIXEL_ASSET_MASTER_PROMPT)
+            if palette_addon:
+                extra_parts.append(palette_addon)
         if agent_id == "alex":
             extra_parts.append(EXECUTION_RHYTHM_SUFFIX)
         augmented[agent_id] = AgentDefinition(
@@ -397,14 +411,15 @@ def get_team_agents(
 
 
 EXECUTION_RHYTHM_SUFFIX = """\
-## 执行节奏（最高优先级，必须严格遵守）
-- 必须按「简短思考 → 立刻调用工具生成/修改 1 个文件 → 简短思考 → 下一个文件」循环推进，禁止先想完全局再动手。
-- 单步思考控制在 3 句以内，只确定紧接着这一步要做的那一件事。
-- **严禁在思考中起草代码、函数体、HTML/CSS 片段、伪代码或逐行推演实现**；代码只允许出现在 `Write`/`Edit` 工具参数里。"""
+## 执行节奏、小文件拆分与交付自检（最高优先级，必须严格遵守）
+- **首步动作锚点**：收到需求后，思考不超过 3 句，**第一步必须立刻写入一个 ≤60 行的小型骨架/入口文件**（如 `frontend/index.html`、`backend/db.py` 或 `index.html`），严禁在动笔前长时间通盘推演。
+- **边思考边输出**：保持「极短思考（≤3 句）→ 立刻 `Write`/`Edit` 1 个文件 → 极短思考 → 下一个文件」循环；**严禁在思考中起草代码、函数体、HTML/CSS 片段、伪代码或逐行推演实现**，代码只允许出现在工具参数里。
+- **单文件体积上限（防 JSON 截断报错）**：单次 `Write` 务必控制在 **180 行（约 6KB）以内**；大模块必须拆分（后端拆 `backend/db.py` + `backend/server.py`，前端拆 `styles/main.css` + `src/engine.js` + `src/app.js`），禁止把整个前后端塞进单个 10KB+ 超大文件。
+- **交付前强制自检（防预览白屏）**：所有关键文件写完后、输出最终总结前，**必须调用一次 `sandbox_verify`**（若工具可用）；若报告存在语法错误、断链路径、根绝对路径 `/...` 或启动/接口异常，必须当场修复并重新调用 `sandbox_verify` 直到全部通过后再回复用户。"""
 
 BUGFIX_PROMPT_SUFFIX = """\
 ## 修复模式
 现在进入最小改动修复流程：
 - 只修复报告的运行时错误，不重写整个应用、不动无关文件。
 - 优先定位报错文件与行号，做最小补丁。
-- 修完用 Read 复查改动处的上下文与引用是否自洽。"""
+- 修完用 Read 复查改动处的上下文与引用是否自洽，并在工具可用时调用一次 `sandbox_verify` 确认已无白屏或启动异常。"""

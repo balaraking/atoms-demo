@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 import uuid
 from collections import deque
 from dataclasses import dataclass, field
@@ -11,6 +12,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from ..config import Settings, get_settings
+from ..telemetry import get_metrics, log_event
 from .drivers import (
     DockerSiblingDriver,
     DriverName,
@@ -100,6 +102,7 @@ class SandboxManager:
                 image=s.sandbox_image,
                 network=s.sandbox_network,
                 data_volume=s.sandbox_data_volume,
+                volume_subpath=s.sandbox_volume_subpath,
                 host_data_dir=s.sandbox_host_data_dir,
                 data_dir=s.data_dir,
                 memory_mb=s.sandbox_memory_mb,
@@ -112,6 +115,28 @@ class SandboxManager:
         if self._subprocess_driver is None:
             self._subprocess_driver = SubprocessSandboxDriver(data_dir=self.settings.data_dir)
         return self._subprocess_driver
+
+    def _driver_for_handle(self, handle: RunningHandle) -> SandboxDriver:
+        return self._get_docker_driver() if handle.driver == "docker" else self._get_subprocess_driver()
+
+    def active_count(self) -> int:
+        return sum(1 for s in self._states.values() if s.status in ("starting", "running"))
+
+    async def cleanup_orphans(self) -> list[str]:
+        """启动阶段清理主服务重启前遗留的 Docker 孤儿沙箱容器。"""
+        mode = (self.settings.sandbox_mode or "auto").strip().lower()
+        if mode == "subprocess":
+            return []
+        docker_drv = self._get_docker_driver()
+        if not hasattr(docker_drv, "cleanup_orphans"):
+            return []
+        if not await docker_drv.is_available():
+            return []
+        cleaned = await docker_drv.cleanup_orphans()  # type: ignore[attr-defined]
+        if cleaned:
+            get_metrics().record_sandbox_orphans_cleaned(len(cleaned))
+            log_event("sandbox.orphans_cleaned", count=len(cleaned), containers=cleaned)
+        return cleaned
 
     async def resolve_driver(self) -> tuple[SandboxDriver, bool]:
         """按配置模式探测驱动：auto 优先 Docker，不可用则自动降级 subprocess。"""
@@ -214,6 +239,145 @@ class SandboxManager:
             return None
         return state.handle.proxy_host, state.handle.proxy_port
 
+    async def _evict_lru_if_needed(self, exclude_project_id: str) -> list[str]:
+        """超出最大并发运行沙箱数时，按最近活跃时间淘汰最久未活跃且无执行中命令的沙箱。"""
+        limit = max(1, int(self.settings.sandbox_max_concurrent))
+        evicted: list[str] = []
+        while True:
+            active_others = [
+                (pid, st)
+                for pid, st in list(self._states.items())
+                if pid != exclude_project_id and st.status in ("starting", "running")
+            ]
+            if len(active_others) < limit:
+                break
+            candidates = [
+                (pid, st)
+                for pid, st in active_others
+                if st.status == "running" and st.active_execs == 0
+            ]
+            if not candidates:
+                break
+            candidates.sort(key=lambda item: item[1].last_active_mono or 0.0)
+            victim_pid, _ = candidates[0]
+            ws = self.settings.workspace_of(victim_pid)
+            await self.stop(
+                victim_pid,
+                ws,
+                reason=f"超出最大并发沙箱上限（{limit}），LRU 自动休眠",
+            )
+            evicted.append(victim_pid)
+            get_metrics().record_sandbox_lru_eviction()
+            log_event("sandbox.lru_evicted", victim_project_id=victim_pid, trigger_project_id=exclude_project_id, limit=limit)
+        return evicted
+
+    async def _start_locked(
+        self,
+        state: ProjectSandboxState,
+        project_id: str,
+        workspace: Path,
+        *,
+        command_override: str | None = None,
+        force_restart: bool = False,
+    ) -> dict[str, Any]:
+        if state.status == "running" and state.handle is not None and not force_restart:
+            drv = self._driver_for_handle(state.handle)
+            alive = await drv.is_handle_alive(state.handle)
+            if alive:
+                self._touch(state)
+                return await self.status_dict(project_id, workspace)
+            # 检测到容器或子进程已意外退出，清理状态后自动拉起新实例
+            get_metrics().record_sandbox_crash()
+            log_event("sandbox.crash_detected", project_id=project_id, driver=state.handle.driver, phase="reuse")
+            self._append_log(state, stream="stderr", source="lifecycle", text="检测到原沙箱主进程已意外退出，正在重新启动")
+            await self._stop_locked(state, workspace, reason="主进程异常退出后自动重建")
+
+        if state.handle is not None:
+            await self._stop_locked(state, workspace, reason="重启前清理旧实例")
+
+        # 并发上限控制（在获取驱动/拉起容器前淘汰最久未活跃实例，避免宿主机内存膨胀）
+        await self._evict_lru_if_needed(project_id)
+
+        driver, _ = await self.resolve_driver()
+        state.driver = driver.name
+        state.status = "starting"
+        state.preview_ready = False
+        state.error_message = None
+        self._publish(state, "status", await self.status_dict(project_id, workspace))
+
+        async def _on_log(stream: str, line: str) -> None:
+            s: LogStreamName = "stderr" if stream == "stderr" else ("system" if stream == "system" else "stdout")
+            src: LogSourceName = "lifecycle" if s == "system" else "preview"
+            self._append_log(state, stream=s, source=src, text=line)
+
+        started_t = time.monotonic()
+        try:
+            handle = await driver.start(
+                project_id,
+                workspace,
+                command_override=command_override,
+                on_log=_on_log,
+            )
+            state.handle = handle
+            state.runtime_kind = handle.runtime_kind
+            state.start_command = handle.start_command
+            wait_sec = (
+                45.0
+                if ("npm install" in handle.start_command or "pip install" in handle.start_command)
+                else 10.0
+            )
+            ready = await wait_port_ready(handle.proxy_host, handle.proxy_port, timeout_sec=wait_sec)
+            if not await driver.is_handle_alive(handle):
+                await driver.stop(handle)
+                state.handle = None
+                raise RuntimeError("沙箱主进程启动后提前退出，请查看控制台日志")
+            state.preview_ready = ready
+            state.status = "running"
+            now_iso = _now_iso()
+            now_m = asyncio.get_running_loop().time()
+            state.started_at = now_iso
+            state.started_mono = now_m
+            state.last_active_at = now_iso
+            state.last_active_mono = now_m
+            duration_ms = int((time.monotonic() - started_t) * 1000)
+            get_metrics().record_sandbox_start(duration_ms=duration_ms, ready=ready, ok=True)
+            log_event(
+                "sandbox.started",
+                project_id=project_id,
+                driver=driver.name,
+                runtime_kind=handle.runtime_kind,
+                ready=ready,
+                duration_ms=duration_ms,
+            )
+            self._append_log(
+                state,
+                stream="system",
+                source="lifecycle",
+                text=(
+                    f"沙箱已就绪（{driver.name} 驱动，代理端口 :{handle.proxy_port}）"
+                    if ready
+                    else f"沙箱已启动（{driver.name} 驱动），等待应用监听端口 :{handle.proxy_port}"
+                ),
+            )
+        except Exception as exc:
+            duration_ms = int((time.monotonic() - started_t) * 1000)
+            state.status = "error"
+            state.preview_ready = False
+            state.error_message = str(exc)
+            get_metrics().record_sandbox_start(duration_ms=duration_ms, ready=False, ok=False)
+            log_event(
+                "sandbox.start_failed",
+                level="error",
+                project_id=project_id,
+                driver=state.driver,
+                duration_ms=duration_ms,
+                error=str(exc),
+            )
+            self._append_log(state, stream="stderr", source="lifecycle", text=f"沙箱启动失败：{exc}")
+        snap = await self.status_dict(project_id, workspace)
+        self._publish(state, "status", snap)
+        return snap
+
     async def start(
         self,
         project_id: str,
@@ -224,70 +388,13 @@ class SandboxManager:
     ) -> dict[str, Any]:
         state = self._state_of(project_id)
         async with state.lock:
-            if state.status == "running" and state.handle is not None and not force_restart:
-                # 确认子进程没有意外退出
-                proc = state.handle.process
-                if proc is None or proc.returncode is None:
-                    self._touch(state)
-                    return await self.status_dict(project_id, workspace)
-
-            if state.handle is not None:
-                await self._stop_locked(state, workspace, reason="重启前清理旧实例")
-
-            driver, _ = await self.resolve_driver()
-            state.driver = driver.name
-            state.status = "starting"
-            state.preview_ready = False
-            state.error_message = None
-            self._publish(state, "status", await self.status_dict(project_id, workspace))
-
-            async def _on_log(stream: str, line: str) -> None:
-                s: LogStreamName = "stderr" if stream == "stderr" else ("system" if stream == "system" else "stdout")
-                src: LogSourceName = "lifecycle" if s == "system" else "preview"
-                self._append_log(state, stream=s, source=src, text=line)
-
-            try:
-                handle = await driver.start(
-                    project_id,
-                    workspace,
-                    command_override=command_override,
-                    on_log=_on_log,
-                )
-                state.handle = handle
-                state.runtime_kind = handle.runtime_kind
-                state.start_command = handle.start_command
-                wait_sec = (
-                    45.0
-                    if ("npm install" in handle.start_command or "pip install" in handle.start_command)
-                    else 10.0
-                )
-                ready = await wait_port_ready(handle.proxy_host, handle.proxy_port, timeout_sec=wait_sec)
-                state.preview_ready = ready
-                state.status = "running"
-                now_iso = _now_iso()
-                now_m = asyncio.get_running_loop().time()
-                state.started_at = now_iso
-                state.started_mono = now_m
-                state.last_active_at = now_iso
-                state.last_active_mono = now_m
-                self._append_log(
-                    state,
-                    stream="system",
-                    source="lifecycle",
-                    text=(
-                        f"沙箱已就绪（{driver.name} 驱动，代理端口 :{handle.proxy_port}）"
-                        if ready
-                        else f"沙箱已启动（{driver.name} 驱动），等待应用监听端口 :{handle.proxy_port}"
-                    ),
-                )
-            except Exception as exc:
-                state.status = "error"
-                state.preview_ready = False
-                state.error_message = str(exc)
-                self._append_log(state, stream="stderr", source="lifecycle", text=f"沙箱启动失败：{exc}")
-            snap = await self.status_dict(project_id, workspace)
-            self._publish(state, "status", snap)
-            return snap
+            return await self._start_locked(
+                state,
+                project_id,
+                workspace,
+                command_override=command_override,
+                force_restart=force_restart,
+            )
 
     async def stop(self, project_id: str, workspace: Path, *, reason: str = "用户手动停止") -> dict[str, Any]:
         state = self._state_of(project_id)
@@ -305,7 +412,7 @@ class SandboxManager:
         state.handle = None
         state.preview_ready = False
         if handle is not None:
-            drv = self._get_docker_driver() if handle.driver == "docker" else self._get_subprocess_driver()
+            drv = self._driver_for_handle(handle)
             try:
                 await drv.stop(handle)
             except Exception as exc:
@@ -327,14 +434,23 @@ class SandboxManager:
         source: Literal["terminal", "agent"] = "terminal",
     ) -> dict[str, Any]:
         state = self._state_of(project_id)
-        # 按需自动启动沙箱
-        if state.status != "running" or state.handle is None:
-            await self.start(project_id, workspace)
-            if state.status != "running":
-                raise RuntimeError(state.error_message or "沙箱启动失败，无法执行命令")
+        # 在项目锁内原子校验/按需唤醒并快照 handle，避免与 stop/restart 并发竞态
+        async with state.lock:
+            if state.status != "running" or state.handle is None:
+                await self._start_locked(state, project_id, workspace)
+                if state.status != "running" or state.handle is None:
+                    raise RuntimeError(state.error_message or "沙箱启动失败，无法执行命令")
+            else:
+                drv_check = self._driver_for_handle(state.handle)
+                if not await drv_check.is_handle_alive(state.handle):
+                    await self._start_locked(state, project_id, workspace)
+                    if state.status != "running" or state.handle is None:
+                        raise RuntimeError(state.error_message or "沙箱重启失败，无法执行命令")
+            handle = state.handle
+            drv = self._driver_for_handle(handle)
+            state.active_execs += 1
+            self._touch(state)
 
-        state.active_execs += 1
-        self._touch(state)
         exec_id = uuid.uuid4().hex[:10]
         log_source: LogSourceName = "agent" if source == "agent" else "exec"
         prefix = "[agent $]" if source == "agent" else "$"
@@ -345,12 +461,6 @@ class SandboxManager:
             self._append_log(state, stream=s, source=log_source, text=line)
 
         try:
-            handle = state.handle
-            drv = (
-                self._get_docker_driver()
-                if (handle and handle.driver == "docker")
-                else self._get_subprocess_driver()
-            )
             effective_timeout = max(
                 2,
                 min(120, int(timeout_sec or self.settings.sandbox_exec_timeout_sec)),
@@ -408,18 +518,29 @@ class SandboxManager:
             pass
 
     async def reap_idle_once(self) -> list[str]:
-        """巡检并回收超过空闲阈值的运行中沙箱（工作区文件完好保留）。"""
+        """巡检运行中沙箱：检测主进程崩溃并回收超过空闲阈值的实例（工作区文件完好保留）。"""
         now_m = asyncio.get_running_loop().time()
         timeout = float(self.settings.sandbox_idle_timeout_sec)
         reaped: list[str] = []
         for pid, state in list(self._states.items()):
-            if state.status != "running" or state.active_execs > 0:
+            if state.status != "running":
                 continue
-            if state.last_active_mono is None:
+            ws = self.settings.workspace_of(pid)
+            handle = state.handle
+            if handle is not None:
+                drv = self._driver_for_handle(handle)
+                if not await drv.is_handle_alive(handle):
+                    get_metrics().record_sandbox_crash()
+                    log_event("sandbox.crash_detected", level="warning", project_id=pid, driver=handle.driver, phase="reaper")
+                    await self.stop(pid, ws, reason="主进程意外退出")
+                    reaped.append(pid)
+                    continue
+            if state.active_execs > 0 or state.last_active_mono is None:
                 continue
             if now_m - state.last_active_mono >= timeout:
-                ws = self.settings.workspace_of(pid)
                 await self.stop(pid, ws, reason=f"空闲超时 {int(timeout)}s 自动休眠")
+                get_metrics().record_sandbox_idle_reap()
+                log_event("sandbox.idle_reaped", project_id=pid, idle_timeout_sec=int(timeout))
                 reaped.append(pid)
         return reaped
 

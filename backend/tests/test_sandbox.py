@@ -94,10 +94,34 @@ class SandboxPolicyTests(unittest.TestCase):
             node_spec = detect_runtime_spec(ws, port=4173)
             self.assertEqual(node_spec.kind, "node")
             self.assertIn("npm install --no-audit --no-fund", node_spec.start_command)
+            self.assertIn(".atoms-deps-hash", node_spec.start_command)
             self.assertIn("npm run dev -- --host 127.0.0.1 --port 4173", node_spec.start_command)
             self.assertTrue(requires_sandbox(ws))
+            # 确保生成的哈希重装命令也能通过受限子进程安全校验
+            ok_node, reason_node = validate_sandbox_command(node_spec.start_command, strict_subprocess=True)
+            self.assertTrue(ok_node, reason_node)
+            ok_py, reason_py = validate_sandbox_command(py_spec.start_command, strict_subprocess=True)
+            self.assertTrue(ok_py, reason_py)
+
+    def test_dependency_hash_changes_on_dep_update_only(self) -> None:
+        from app.sandbox.policy import compute_node_deps_hash, compute_python_reqs_hash
+
+        h1 = compute_node_deps_hash({"name": "a", "scripts": {"start": "node a.js"}, "dependencies": {"express": "4.21.0"}})
+        h2 = compute_node_deps_hash({"name": "b", "scripts": {"start": "node b.js"}, "dependencies": {"express": "4.21.0"}})
+        h3 = compute_node_deps_hash({"name": "b", "scripts": {"start": "node b.js"}, "dependencies": {"express": "4.21.0", "cors": "2.8.5"}})
+        self.assertEqual(h1, h2)
+        self.assertNotEqual(h1, h3)
+
+        p1 = compute_python_reqs_hash("# comment\nflask==3.1.0\n\n")
+        p2 = compute_python_reqs_hash("flask==3.1.0\n")
+        p3 = compute_python_reqs_hash("flask==3.1.0\nrequests==2.32.0\n")
+        self.assertEqual(p1, p2)
+        self.assertNotEqual(p1, p3)
 
     def test_docker_mount_strategy_and_stream_demux(self) -> None:
+        import io
+        from app.sandbox.drivers import _iter_docker_stream_frames
+
         drv = DockerSiblingDriver(
             docker_host="http://docker-proxy:2375",
             image="node:22-alpine",
@@ -106,10 +130,20 @@ class SandboxPolicyTests(unittest.TestCase):
             host_data_dir="",
             data_dir=Path("/data"),
         )
+        # 默认使用 VolumeOptions.Subpath 仅挂载当前项目工作区到 /workspace
         mounts, workdir = drv._build_mounts("proj-1", Path("/data/workspaces/proj-1"))
         self.assertEqual(mounts[0]["Type"], "volume")
         self.assertEqual(mounts[0]["Source"], "atoms-data")
-        self.assertEqual(workdir, "/data/workspaces/proj-1")
+        self.assertEqual(mounts[0]["Target"], "/workspace")
+        self.assertEqual(mounts[0]["VolumeOptions"]["Subpath"], "workspaces/proj-1")
+        self.assertEqual(workdir, "/workspace")
+
+        # 显式关闭 subpath 回退旧版共享卷挂载
+        legacy_mounts, legacy_workdir = drv._build_mounts(
+            "proj-1", Path("/data/workspaces/proj-1"), use_subpath=False
+        )
+        self.assertEqual(legacy_mounts[0]["Target"], "/data")
+        self.assertEqual(legacy_workdir, "/data/workspaces/proj-1")
 
         # Docker multiplexed stdout(1) + stderr(2)
         payload = (
@@ -118,6 +152,9 @@ class SandboxPolicyTests(unittest.TestCase):
         out, err = _demux_docker_stream(payload)
         self.assertEqual(out, "hello")
         self.assertEqual(err, "oops")
+
+        frames = list(_iter_docker_stream_frames(io.BytesIO(payload)))
+        self.assertEqual(frames, [("stdout", "hello"), ("stderr", "oops")])
 
     def test_scrub_output_redacts_workspace_path(self) -> None:
         cleaned, trunc = scrub_output(
@@ -181,6 +218,111 @@ class SandboxManagerLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue((ws / "index.html").is_file())
             finally:
                 await mgr.shutdown_all()
+
+    async def test_lru_eviction_enforces_max_concurrent_sandboxes(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            data_dir = Path(td)
+            settings = Settings(
+                data_dir=data_dir,
+                sandbox_mode="subprocess",
+                sandbox_idle_timeout_sec=600,
+                sandbox_max_concurrent=2,
+            )
+            settings.ensure_dirs()
+            mgr = SandboxManager(
+                settings=settings,
+                docker_driver=_UnavailableDockerDriver(),  # type: ignore[arg-type]
+            )
+            try:
+                for pid in ("p1", "p2", "p3"):
+                    ws = settings.workspace_of(pid)
+                    ws.mkdir(parents=True, exist_ok=True)
+                    (ws / "index.html").write_text(f"<h1>{pid}</h1>", encoding="utf-8")
+
+                await mgr.start("p1", settings.workspace_of("p1"))
+                await asyncio.sleep(0.05)
+                await mgr.start("p2", settings.workspace_of("p2"))
+                await asyncio.sleep(0.05)
+                # 触摸 p1 使 p2 成为最久未活跃实例
+                mgr.touch("p1")
+                await asyncio.sleep(0.05)
+                await mgr.start("p3", settings.workspace_of("p3"))
+
+                s1 = await mgr.status_dict("p1", settings.workspace_of("p1"))
+                s2 = await mgr.status_dict("p2", settings.workspace_of("p2"))
+                s3 = await mgr.status_dict("p3", settings.workspace_of("p3"))
+                self.assertEqual(s1["status"], "running")
+                self.assertEqual(s2["status"], "stopped")
+                self.assertEqual(s3["status"], "running")
+                self.assertEqual(mgr.active_count(), 2)
+                self.assertTrue((settings.workspace_of("p2") / "index.html").is_file())
+            finally:
+                await mgr.shutdown_all()
+
+    async def test_docker_orphan_cleanup_and_crash_detection(self) -> None:
+        import json
+        from app.sandbox.drivers import RunningHandle
+
+        calls: list[tuple[str, str]] = []
+
+        class _FakeDockerClient:
+            def __init__(self) -> None:
+                self.running = True
+
+            def ping(self) -> bool:
+                return True
+
+            def request(self, method: str, path: str, *, body=None, timeout=None):
+                calls.append((method, path))
+                if method == "GET" and path.startswith("/containers/json"):
+                    payload = [
+                        {"Id": "aaaa111122223333", "Names": ["/atoms-sbx-orphan1"]},
+                        {"Id": "bbbb444455556666", "Names": ["/atoms-sbx-orphan2"]},
+                    ]
+                    return 200, json.dumps(payload).encode("utf-8")
+                if method == "GET" and path.endswith("/json"):
+                    return 200, json.dumps({"State": {"Running": self.running}}).encode("utf-8")
+                return 204, b""
+
+        with tempfile.TemporaryDirectory() as td:
+            data_dir = Path(td)
+            settings = Settings(data_dir=data_dir, sandbox_mode="auto", sandbox_idle_timeout_sec=600)
+            settings.ensure_dirs()
+            drv = DockerSiblingDriver(
+                docker_host="http://docker-proxy:2375",
+                image="atoms-sandbox:local",
+                network="atoms-sandbox-net",
+                data_volume="atoms-data",
+                host_data_dir="",
+                data_dir=data_dir,
+            )
+            fake_client = _FakeDockerClient()
+            drv.client = fake_client  # type: ignore[assignment]
+            mgr = SandboxManager(settings=settings, docker_driver=drv)
+
+            cleaned = await mgr.cleanup_orphans()
+            self.assertEqual(cleaned, ["atoms-sbx-orphan1", "atoms-sbx-orphan2"])
+
+            # 模拟运行中的 Docker 容器意外退出，reap_idle_once 应立即检测并标为 stopped
+            st = mgr._state_of("p-crash")
+            st.driver = "docker"
+            st.status = "running"
+            st.preview_ready = True
+            st.last_active_mono = asyncio.get_running_loop().time()
+            st.handle = RunningHandle(
+                project_id="p-crash",
+                driver="docker",
+                runtime_kind="python",
+                start_command="python3 backend/server.py",
+                proxy_host="atoms-sbx-p-crash",
+                proxy_port=4173,
+                container_id="deadbeef1234",
+            )
+            fake_client.running = False
+            reaped = await mgr.reap_idle_once()
+            self.assertEqual(reaped, ["p-crash"])
+            self.assertEqual(st.status, "stopped")
+            self.assertIsNone(st.handle)
 
     def test_proxy_head_falls_back_to_get_on_501(self) -> None:
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer

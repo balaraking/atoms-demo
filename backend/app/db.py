@@ -6,7 +6,9 @@ WAL + busy_timeout=5000 防 `database is locked`。
 
 from __future__ import annotations
 
+import json
 import sqlite3
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
@@ -262,3 +264,54 @@ def add_daily_tokens(day: str, tokens: int) -> None:
         conn.commit()
     finally:
         conn.close()
+
+
+def reconcile_dangling_turns() -> int:
+    """启动自愈：为因服务重启意外中断、末尾悬空 user 消息的项目补齐一条 assistant 中断说明。
+
+    幂等：只有最后一条消息仍为 role='user' 的项目会被收尾，重复调用返回 0。
+    """
+    conn = get_conn()
+    recovered = 0
+    try:
+        rows = conn.execute(
+            """
+            SELECT m.project_id
+            FROM messages m
+            INNER JOIN (
+                SELECT project_id, MAX(id) AS max_id
+                FROM messages
+                GROUP BY project_id
+            ) latest ON m.id = latest.max_id
+            WHERE m.role = 'user'
+            """
+        ).fetchall()
+        if not rows:
+            return 0
+        now = now_iso()
+        ts_ms = int(time.time() * 1000)
+        msg_text = "服务重启导致上一轮构建意外中断，工作区中已写入的文件已保留，可继续发送消息恢复或重试。"
+        events_json = json.dumps(
+            [
+                {
+                    "type": "RUN_ERROR",
+                    "message": msg_text,
+                    "code": "server_restarted",
+                    "timestamp": ts_ms,
+                }
+            ],
+            ensure_ascii=False,
+        )
+        for row in rows:
+            pid = str(row["project_id"])
+            conn.execute(
+                "INSERT INTO messages(project_id, role, content, events_json, created_at)"
+                " VALUES (?, 'assistant', ?, ?, ?)",
+                (pid, msg_text, events_json, now),
+            )
+            conn.execute("UPDATE projects SET updated_at = ? WHERE id = ?", (now, pid))
+            recovered += 1
+        conn.commit()
+    finally:
+        conn.close()
+    return recovered

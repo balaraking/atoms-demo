@@ -18,11 +18,12 @@ import os
 import signal
 import socket
 import struct
+import threading
 import time
 import urllib.parse
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Awaitable, Callable, Literal, Protocol
+from typing import Awaitable, Callable, Iterator, Literal, Protocol
 
 from .policy import build_safe_env, detect_runtime_spec, scrub_output, validate_sandbox_command
 
@@ -38,10 +39,14 @@ class RunningHandle:
     start_command: str
     proxy_host: str
     proxy_port: int
+    workdir: str = "/workspace"
     container_id: str | None = None
     pid: int | None = None
     process: asyncio.subprocess.Process | None = None
     reader_tasks: list[asyncio.Task] | None = None
+    log_stop_event: threading.Event | None = None
+    log_thread: threading.Thread | None = None
+    log_conn: http.client.HTTPConnection | None = None
 
 
 @dataclass
@@ -78,6 +83,8 @@ class SandboxDriver(Protocol):
         timeout_sec: int,
         on_log: LogCallback,
     ) -> ExecOutcome: ...
+
+    async def is_handle_alive(self, handle: RunningHandle) -> bool: ...
 
     async def stop(self, handle: RunningHandle) -> None: ...
 
@@ -191,6 +198,49 @@ def _demux_docker_stream(raw: bytes) -> tuple[str, str]:
     )
 
 
+def _read_exact(stream, size: int) -> bytes:
+    """从阻塞字节流精确读取 size 字节；遇 EOF 返回已读字节。"""
+    chunks: list[bytes] = []
+    remaining = size
+    while remaining > 0:
+        piece = stream.read(remaining)
+        if not piece:
+            break
+        chunks.append(piece)
+        remaining -= len(piece)
+    return b"".join(chunks)
+
+
+def _iter_docker_stream_frames(stream) -> Iterator[tuple[str, str]]:
+    """逐帧解析 Docker non-TTY multiplexed log stream，持续产出 (stdout|stderr, text)。"""
+    while True:
+        header = _read_exact(stream, 8)
+        if not header:
+            return
+        if len(header) < 8:
+            text = header.decode("utf-8", errors="replace")
+            if text:
+                yield "stdout", text
+            return
+        stream_type = header[0]
+        frame_len = struct.unpack(">I", header[4:8])[0]
+        if stream_type not in (1, 2) or frame_len > 8 * 1024 * 1024:
+            # 非多路复用流（例如 TTY 模式）降级按行/块读取
+            rest = header + (stream.read(4096) or b"")
+            yield "stdout", rest.decode("utf-8", errors="replace")
+            while True:
+                chunk = stream.read(4096)
+                if not chunk:
+                    return
+                yield "stdout", chunk.decode("utf-8", errors="replace")
+        if frame_len == 0:
+            continue
+        payload = _read_exact(stream, frame_len)
+        if not payload:
+            return
+        yield ("stderr" if stream_type == 2 else "stdout"), payload.decode("utf-8", errors="replace")
+
+
 class DockerSiblingDriver:
     """Docker 兄弟容器驱动：通过 Socket Proxy 或宿主 Docker 引擎拉起隔离容器。"""
 
@@ -205,6 +255,7 @@ class DockerSiblingDriver:
         data_volume: str,
         host_data_dir: str,
         data_dir: Path,
+        volume_subpath: bool = True,
         memory_mb: int = 512,
         cpus: float = 1.0,
         pids_limit: int = 128,
@@ -214,6 +265,7 @@ class DockerSiblingDriver:
         self.image = image
         self.network = network.strip()
         self.data_volume = data_volume.strip()
+        self.volume_subpath = bool(volume_subpath)
         self.host_data_dir = host_data_dir.strip()
         self.data_dir = data_dir.resolve()
         self.memory_bytes = max(64, memory_mb) * 1024 * 1024
@@ -234,9 +286,27 @@ class DockerSiblingDriver:
         safe = "".join(ch if ch.isalnum() or ch in ("-", "_") else "-" for ch in project_id)[:40]
         return f"atoms-sbx-{safe}"
 
-    def _build_mounts(self, project_id: str, workspace: Path) -> tuple[list[dict], str]:
-        """根据部署形态选择共享命名卷或宿主路径挂载，规避容器内路径映射陷阱。"""
+    def _build_mounts(
+        self,
+        project_id: str,
+        workspace: Path,
+        *,
+        use_subpath: bool | None = None,
+    ) -> tuple[list[dict], str]:
+        """根据部署形态选择仅限当前项目工作区的挂载方式，防止跨项目或主库访问。"""
         if self.data_volume:
+            subpath_enabled = self.volume_subpath if use_subpath is None else use_subpath
+            if subpath_enabled:
+                mounts = [
+                    {
+                        "Type": "volume",
+                        "Source": self.data_volume,
+                        "Target": "/workspace",
+                        "ReadOnly": False,
+                        "VolumeOptions": {"Subpath": f"workspaces/{project_id}"},
+                    }
+                ]
+                return mounts, "/workspace"
             mounts = [
                 {
                     "Type": "volume",
@@ -267,22 +337,80 @@ class DockerSiblingDriver:
         ]
         return mounts, "/workspace"
 
-    async def start(
+    def _start_log_stream(
+        self,
+        cid: str,
+        workspace: Path,
+        on_log: LogCallback,
+        loop: asyncio.AbstractEventLoop,
+    ) -> tuple[threading.Event, threading.Thread, list[http.client.HTTPConnection | None]]:
+        """在后台守护线程持续拉取 Docker 容器主进程 stdout/stderr 并推送到控制台。"""
+        stop_event = threading.Event()
+        conn_holder: list[http.client.HTTPConnection | None] = [None]
+
+        def _dispatch(stream_name: str, line: str) -> None:
+            cleaned, _ = scrub_output(line, workspace=workspace, data_dir=self.data_dir)
+            if not cleaned or stop_event.is_set():
+                return
+            try:
+                asyncio.run_coroutine_threadsafe(on_log(stream_name, cleaned), loop)
+            except RuntimeError:
+                pass
+
+        def _reader() -> None:
+            conn: http.client.HTTPConnection | None = None
+            try:
+                conn = self.client._open(timeout=None)
+                conn_holder[0] = conn
+                conn.request(
+                    "GET",
+                    f"/containers/{cid}/logs?stdout=true&stderr=true&follow=true&tail=100",
+                )
+                resp = conn.getresponse()
+                if resp.status != 200:
+                    return
+                carries = {"stdout": "", "stderr": ""}
+                for stream_name, chunk in _iter_docker_stream_frames(resp):
+                    if stop_event.is_set():
+                        break
+                    text = carries[stream_name] + chunk
+                    lines = text.splitlines(keepends=False)
+                    if text.endswith(("\n", "\r")):
+                        carries[stream_name] = ""
+                    else:
+                        carries[stream_name] = lines.pop() if lines else text
+                    for ln in lines:
+                        _dispatch(stream_name, ln)
+                for stream_name, tail in carries.items():
+                    if tail.strip() and not stop_event.is_set():
+                        _dispatch(stream_name, tail)
+            except OSError:
+                return
+            except Exception:
+                return
+            finally:
+                if conn is not None:
+                    try:
+                        conn.close()
+                    except OSError:
+                        pass
+                conn_holder[0] = None
+
+        thread = threading.Thread(
+            target=_reader,
+            name=f"docker-logs-{cid[:8]}",
+            daemon=True,
+        )
+        thread.start()
+        return stop_event, thread, conn_holder
+
+    def _build_container_body(
         self,
         project_id: str,
-        workspace: Path,
-        *,
-        command_override: str | None,
-        on_log: LogCallback,
-    ) -> RunningHandle:
-        cname = self._container_name(project_id)
-        spec = detect_runtime_spec(workspace, port=self.internal_port, bind_host="0.0.0.0")
-        start_cmd = (command_override or "").strip() or spec.start_command
-        mounts, workdir = self._build_mounts(project_id, workspace)
-
-        # 清理同名残留容器（不碰工作区卷文件）
-        await asyncio.to_thread(self.client.request, "DELETE", f"/containers/{cname}?force=true")
-
+        start_cmd: str,
+        mounts: list[dict],
+        workdir: str,
+    ) -> dict:
         env_map = build_safe_env({"PORT": str(self.internal_port), "HOST": "0.0.0.0"})
         env_list = [f"{k}={v}" for k, v in env_map.items()]
         host_config: dict = {
@@ -301,7 +429,7 @@ class DockerSiblingDriver:
         else:
             host_config["PortBindings"] = {f"{self.internal_port}/tcp": [{"HostIp": "127.0.0.1", "HostPort": ""}]}
 
-        body = {
+        return {
             "Image": self.image,
             "WorkingDir": workdir,
             "Cmd": ["sh", "-lc", start_cmd],
@@ -311,10 +439,37 @@ class DockerSiblingDriver:
             "HostConfig": host_config,
         }
 
+    async def start(
+        self,
+        project_id: str,
+        workspace: Path,
+        *,
+        command_override: str | None,
+        on_log: LogCallback,
+    ) -> RunningHandle:
+        workspace.mkdir(parents=True, exist_ok=True)
+        cname = self._container_name(project_id)
+        spec = detect_runtime_spec(workspace, port=self.internal_port, bind_host="0.0.0.0")
+        start_cmd = (command_override or "").strip() or spec.start_command
+        use_subpath = bool(self.data_volume and self.volume_subpath)
+        mounts, workdir = self._build_mounts(project_id, workspace, use_subpath=use_subpath)
+
+        # 清理同名残留容器（不碰工作区卷文件）
+        await asyncio.to_thread(self.client.request, "DELETE", f"/containers/{cname}?force=true")
+
+        body = self._build_container_body(project_id, start_cmd, mounts, workdir)
         await on_log("system", f"[docker] 创建兄弟容器 {cname}（镜像 {self.image}）")
         status, raw = await asyncio.to_thread(
             self.client.request, "POST", f"/containers/create?name={urllib.parse.quote(cname)}", body=body
         )
+        if status in (400, 500) and use_subpath:
+            # 兼容较老的 Docker Engine（< 26.0 不支持 VolumeOptions.Subpath）
+            await on_log("system", "[docker] 当前 Docker 引擎不支持命名卷 Subpath 挂载，自动回退共享卷挂载模式")
+            mounts, workdir = self._build_mounts(project_id, workspace, use_subpath=False)
+            body = self._build_container_body(project_id, start_cmd, mounts, workdir)
+            status, raw = await asyncio.to_thread(
+                self.client.request, "POST", f"/containers/create?name={urllib.parse.quote(cname)}", body=body
+            )
         if status not in (200, 201):
             raise RuntimeError(f"创建沙箱容器失败（HTTP {status}）：{raw.decode('utf-8', errors='replace')[:240]}")
         cid = str(json.loads(raw.decode("utf-8")).get("Id") or cname)[:12]
@@ -339,16 +494,93 @@ class DockerSiblingDriver:
                     proxy_host = "127.0.0.1"
                     proxy_port = int(bindings[0]["HostPort"])
 
+        loop = asyncio.get_running_loop()
+        stop_ev, log_thread, conn_holder = self._start_log_stream(cid, workspace, on_log, loop)
         await on_log("system", f"[docker] 容器 {cid} 已启动，服务入口 {proxy_host}:{proxy_port}")
-        return RunningHandle(
+        handle = RunningHandle(
             project_id=project_id,
             driver="docker",
             runtime_kind=spec.kind,
             start_command=start_cmd,
             proxy_host=proxy_host,
             proxy_port=proxy_port,
+            workdir=workdir,
             container_id=cid,
+            log_stop_event=stop_ev,
+            log_thread=log_thread,
+            log_conn=conn_holder[0],
         )
+        # 保留对最新连接容器的引用，供 stop() 立即中断阻塞读取
+        handle._log_conn_holder = conn_holder  # type: ignore[attr-defined]
+        return handle
+
+    async def is_handle_alive(self, handle: RunningHandle) -> bool:
+        if not handle.container_id:
+            return False
+        try:
+            status, raw = await asyncio.to_thread(
+                self.client.request,
+                "GET",
+                f"/containers/{handle.container_id}/json",
+                timeout=3.0,
+            )
+        except OSError:
+            # 短暂网络抖动不误杀运行中沙箱
+            return True
+        if status == 404:
+            return False
+        if status != 200:
+            return True
+        try:
+            info = json.loads(raw.decode("utf-8", errors="replace"))
+        except ValueError:
+            return True
+        state = info.get("State") or {}
+        return bool(state.get("Running"))
+
+    async def cleanup_orphans(self) -> list[str]:
+        """清理主服务重启后遗留的带 atoms.sandbox=true 标签的孤儿容器（不触碰工作区卷文件）。"""
+        filters = urllib.parse.quote(json.dumps({"label": ["atoms.sandbox=true"]}))
+        try:
+            status, raw = await asyncio.to_thread(
+                self.client.request,
+                "GET",
+                f"/containers/json?all=true&filters={filters}",
+                timeout=5.0,
+            )
+        except OSError:
+            return []
+        if status != 200:
+            return []
+        try:
+            containers = json.loads(raw.decode("utf-8", errors="replace"))
+        except ValueError:
+            return []
+        if not isinstance(containers, list):
+            return []
+        cleaned: list[str] = []
+        for item in containers:
+            if not isinstance(item, dict):
+                continue
+            cid = str(item.get("Id") or "")[:12]
+            if not cid:
+                continue
+            names = item.get("Names") or []
+            label = str(names[0]).lstrip("/") if names else cid
+            try:
+                await asyncio.to_thread(
+                    self.client.request, "POST", f"/containers/{cid}/stop?t=2", timeout=5.0
+                )
+            except OSError:
+                pass
+            try:
+                await asyncio.to_thread(
+                    self.client.request, "DELETE", f"/containers/{cid}?force=true", timeout=5.0
+                )
+                cleaned.append(label)
+            except OSError:
+                pass
+        return cleaned
 
     async def exec_command(
         self,
@@ -367,7 +599,7 @@ class DockerSiblingDriver:
             raise ValueError(reason)
 
         started = time.monotonic()
-        _, workdir = self._build_mounts(project_id, workspace)
+        workdir = handle.workdir or self._build_mounts(project_id, workspace)[1]
         exec_body = {
             "AttachStdout": True,
             "AttachStderr": True,
@@ -423,6 +655,15 @@ class DockerSiblingDriver:
         )
 
     async def stop(self, handle: RunningHandle) -> None:
+        if handle.log_stop_event is not None:
+            handle.log_stop_event.set()
+        holder = getattr(handle, "_log_conn_holder", None)
+        conn = holder[0] if isinstance(holder, list) and holder else handle.log_conn
+        if conn is not None:
+            try:
+                conn.close()
+            except OSError:
+                pass
         if not handle.container_id:
             return
         try:
@@ -621,6 +862,10 @@ class SubprocessSandboxDriver:
             timed_out=timed_out,
             truncated=out_trunc or err_trunc,
         )
+
+    async def is_handle_alive(self, handle: RunningHandle) -> bool:
+        proc = handle.process
+        return proc is not None and proc.returncode is None
 
     async def stop(self, handle: RunningHandle) -> None:
         proc = handle.process

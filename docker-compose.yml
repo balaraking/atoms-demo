@@ -43,13 +43,19 @@ services:
     env_file:
       - backend/.env
     environment:
+      # 推理与思考控制：budget（默认小预算）/ disabled（彻底关闭思考，适合忽略预算的国产网关）/ adaptive
+      ATOMS_EFFORT: ${ATOMS_EFFORT:-low}
+      ATOMS_THINKING_MODE: ${ATOMS_THINKING_MODE:-budget}
+      ATOMS_MAX_THINKING_TOKENS: ${ATOMS_MAX_THINKING_TOKENS:-1024}
       # 启用 docker-proxy profile 时自动通过兄弟容器隔离运行沙箱；未启动时自动降级受限子进程
       ATOMS_SANDBOX_MODE: auto
       ATOMS_SANDBOX_DOCKER_HOST: http://docker-proxy:2375
       ATOMS_SANDBOX_NETWORK: atoms-sandbox-net
       ATOMS_SANDBOX_DATA_VOLUME: atoms-data
+      ATOMS_SANDBOX_VOLUME_SUBPATH: "1"
       ATOMS_SANDBOX_IMAGE: atoms-sandbox:local
       ATOMS_SANDBOX_IDLE_TIMEOUT_SEC: "600"
+      ATOMS_SANDBOX_MAX_CONCURRENT: "4"
     volumes:
       - atoms-data:/data
     networks:

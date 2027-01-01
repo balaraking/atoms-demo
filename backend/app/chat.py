@@ -108,40 +108,52 @@ async def chat(pid: str, req: ChatRequest):
                 }
             )
 
-    # ② 单项目锁
+    # ② 单项目锁 + ③ 全局并发闸（原子占位：先同步登记 RUNS[pid] 再 await semaphore，
+    # 防止并发双击穿透单项目锁检查并覆盖运行态）
     if pid in runs.RUNS:
         raise HTTPException(409, "该项目已有进行中的任务，请等待完成或先停止")
 
-    # ③ 全局并发闸
     semaphore = _get_semaphore()
     if semaphore.locked():
         return _sse_single(
             {"type": "RUN_ERROR", "message": "忙碌：并发已达上限，请稍后再试", "code": "busy"}
         )
-    await semaphore.acquire()
-
-    # ④ user 消息行：请求时即落库（刷新也可见）
-    conn = get_conn()
-    try:
-        cur = conn.execute(
-            "INSERT INTO messages(project_id, role, content, created_at)"
-            " VALUES (?, 'user', ?, ?)",
-            (pid, req.message, db.now_iso()),
-        )
-        user_message_id = int(cur.lastrowid)
-        conn.execute(
-            "UPDATE projects SET updated_at=? WHERE id=?", (db.now_iso(), pid)
-        )
-        conn.commit()
-    finally:
-        conn.close()
 
     turn_id = uuid4().hex[:8]
     bus = EventBus()
-    task = asyncio.create_task(
-        run_turn(pid, turn_id, req, bus, user_message_id=user_message_id, semaphore=semaphore)
-    )
-    runs.RUNS[pid] = runs.RunState(project_id=pid, turn_id=turn_id, task=task, bus=bus)
+    run_state = runs.RunState(project_id=pid, turn_id=turn_id, bus=bus)
+    runs.RUNS[pid] = run_state
+    acquired = False
+    try:
+        await semaphore.acquire()
+        acquired = True
+
+        # ④ user 消息行：请求时即落库（刷新也可见）
+        conn = get_conn()
+        try:
+            cur = conn.execute(
+                "INSERT INTO messages(project_id, role, content, created_at)"
+                " VALUES (?, 'user', ?, ?)",
+                (pid, req.message, db.now_iso()),
+            )
+            user_message_id = int(cur.lastrowid)
+            conn.execute(
+                "UPDATE projects SET updated_at=? WHERE id=?", (db.now_iso(), pid)
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        task = asyncio.create_task(
+            run_turn(pid, turn_id, req, bus, user_message_id=user_message_id, semaphore=semaphore)
+        )
+        run_state.task = task
+    except BaseException:
+        if runs.RUNS.get(pid) is run_state:
+            runs.RUNS.pop(pid, None)
+        if acquired:
+            semaphore.release()
+        raise
 
     # ⑤ 若项目仍待 AI 命名，与主 Agent 并发异步提炼标题并推到本轮 SSE 流（同 pid 自动去重）
     if not req.bugfix:

@@ -17,16 +17,23 @@ from __future__ import annotations
 import asyncio
 import http.client
 import json
+from concurrent.futures import ThreadPoolExecutor
 from typing import AsyncIterator
 
 from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import RedirectResponse, StreamingResponse
+
+try:
+    import httpx
+except ImportError:  # pragma: no cover — 极简无 httpx 环境降级独立有界线程池
+    httpx = None  # type: ignore[assignment]
 
 from ..config import get_settings
 from ..db import get_conn
 from ..preview import CSP_SANDBOX, _inject_probe, _project_mode, _project_preview_storage
 from ..schemas import SandboxExecRequest, SandboxStartRequest
 from .manager import get_sandbox_manager
+from .verifier import verify_workspace
 
 api_router = APIRouter(prefix="/api/projects", tags=["sandbox"])
 preview_router = APIRouter(prefix="/sandbox-preview", tags=["sandbox-preview"])
@@ -134,6 +141,14 @@ async def exec_sandbox_command(pid: str, body: SandboxExecRequest) -> dict:
         raise HTTPException(503, str(exc)) from exc
 
 
+@api_router.post("/{pid}/sandbox/verify")
+async def verify_sandbox_project(pid: str, live: bool = True) -> dict:
+    """执行交付前静态审计 +（动态项目）真实启动与 HTTP/API 探活自检。"""
+    _require_project(pid)
+    ws = get_settings().workspace_of(pid)
+    return await verify_workspace(pid, ws, run_live=live)
+
+
 @api_router.get("/{pid}/sandbox/logs")
 async def list_sandbox_logs(pid: str) -> dict:
     _require_project(pid)
@@ -187,6 +202,46 @@ async def stream_sandbox_logs(pid: str, request: Request) -> StreamingResponse:
 # ---- 沙箱预览安全反向代理 ----
 
 
+_PROXY_CLIENT: object | None = None
+_PROXY_EXECUTOR: ThreadPoolExecutor | None = None
+
+
+def _get_proxy_client():
+    global _PROXY_CLIENT
+    if httpx is None:
+        return None
+    if _PROXY_CLIENT is None:
+        _PROXY_CLIENT = httpx.AsyncClient(
+            follow_redirects=False,
+            limits=httpx.Limits(max_connections=100, max_keepalive_connections=20),
+            timeout=httpx.Timeout(15.0, connect=5.0),
+        )
+    return _PROXY_CLIENT
+
+
+def _get_proxy_executor() -> ThreadPoolExecutor:
+    global _PROXY_EXECUTOR
+    if _PROXY_EXECUTOR is None:
+        _PROXY_EXECUTOR = ThreadPoolExecutor(max_workers=16, thread_name_prefix="sandbox-proxy")
+    return _PROXY_EXECUTOR
+
+
+async def close_proxy_client() -> None:
+    """优雅停机时释放异步代理连接池与降级线程池。"""
+    global _PROXY_CLIENT, _PROXY_EXECUTOR
+    client = _PROXY_CLIENT
+    _PROXY_CLIENT = None
+    if client is not None and hasattr(client, "aclose"):
+        try:
+            await client.aclose()  # type: ignore[union-attr]
+        except Exception:
+            pass
+    executor = _PROXY_EXECUTOR
+    _PROXY_EXECUTOR = None
+    if executor is not None:
+        executor.shutdown(wait=False)
+
+
 def _forward_http(
     host: str,
     port: int,
@@ -217,6 +272,41 @@ def _forward_http_with_head_fallback(
     if method == "HEAD" and status in (405, 501):
         status, resp_headers, content = _forward_http(host, port, "GET", target_path, headers, b"")
     return status, resp_headers, content
+
+
+async def _forward_async_with_head_fallback(
+    host: str,
+    port: int,
+    method: str,
+    target_path: str,
+    headers: dict[str, str],
+    body: bytes,
+) -> tuple[int, list[tuple[str, str]], bytes]:
+    """优先走复用连接池的 httpx.AsyncClient 异步转发；无 httpx 时走独立有界线程池避免饿死默认池。"""
+    client = _get_proxy_client()
+    if client is not None and httpx is not None:
+        url = f"http://{host}:{port}{target_path}"
+        resp = await client.request(  # type: ignore[union-attr]
+            method,
+            url,
+            headers=headers,
+            content=body if body else None,
+        )
+        if method == "HEAD" and resp.status_code in (405, 501):
+            resp = await client.request("GET", url, headers=headers)  # type: ignore[union-attr]
+        return resp.status_code, list(resp.headers.items()), resp.content
+
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(
+        _get_proxy_executor(),
+        _forward_http_with_head_fallback,
+        host,
+        port,
+        method,
+        target_path,
+        headers,
+        body,
+    )
 
 
 @preview_router.get("/{pid}")
@@ -255,11 +345,15 @@ async def proxy_sandbox_preview(pid: str, path: str, request: Request) -> Respon
 
     body = await request.body() if request.method not in ("GET", "HEAD") else b""
     try:
-        status, resp_headers, content = await asyncio.to_thread(
-            _forward_http_with_head_fallback, host, port, request.method, upstream_path, fwd_headers, body
+        status, resp_headers, content = await _forward_async_with_head_fallback(
+            host, port, request.method, upstream_path, fwd_headers, body
         )
-    except OSError as exc:
-        raise HTTPException(502, f"无法连接到沙箱预览服务：{exc}") from exc
+    except Exception as exc:
+        if httpx is not None and isinstance(exc, httpx.HTTPError):
+            raise HTTPException(502, f"无法连接到沙箱预览服务：{exc}") from exc
+        if isinstance(exc, OSError):
+            raise HTTPException(502, f"无法连接到沙箱预览服务：{exc}") from exc
+        raise
 
     out_headers: dict[str, str] = {}
     content_type = "application/octet-stream"

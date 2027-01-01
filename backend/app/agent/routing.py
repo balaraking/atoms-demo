@@ -211,6 +211,80 @@ def is_game_request(
     return False
 
 
+# 像素美术 / 精灵图 / 瓦片集专项技能识别（仅在明确像素风或复古精灵类游戏时注入，避免普通 2048/益智/卡牌游戏被无关规则拖慢思考）
+_PIXEL_ART_ZH_KEYWORDS: tuple[str, ...] = (
+    "像素",
+    "像素风",
+    "像素画",
+    "像素画风",
+    "像素素材",
+    "像素角色",
+    "像素人物",
+    "精灵图",
+    "精灵表",
+    "图集",
+    "帧动画",
+    "瓦片",
+    "瓷砖贴图",
+    "红白机",
+    "fc风",
+    "nes风",
+    "魂斗罗",
+    "马里奥",
+    "超级玛丽",
+    "合金弹头",
+    "星露谷",
+    "水墨像素",
+)
+
+_PIXEL_ART_EN_RE = re.compile(
+    r"\b(?:"
+    r"pixel[-_\s]*art|pixel[-_\s]*asset|pixel-asset-master|pixelated|"
+    r"8-?bit|16-?bit|nes|snes|retro\s+sprite|"
+    r"sprite|sprites|spritesheet|sprite\s*sheet|tilemap|tileset|autotile|"
+    r"contra|mario|pico-?8|db32|dawnbringer|endesga|resurrect\s*64|sweetie\s*16|ink\s*5|nuclear\s*blaze|mushi\s*8"
+    r")\b",
+    re.IGNORECASE,
+)
+
+_PIXEL_ART_FILE_NAMES: frozenset[str] = frozenset(
+    {
+        "sprites.js",
+        "sprite.js",
+        "sprites.ts",
+        "tiles.js",
+        "tiles.ts",
+        "tileset.js",
+        "tileset.ts",
+        "tilemap.js",
+        "tilemap.ts",
+    }
+)
+
+
+def is_pixel_art_request(
+    message: str,
+    *,
+    project_name: str = "",
+    files: list[str] | None = None,
+) -> bool:
+    """判断本轮游戏任务是否需要像素美术 / 精灵图 / 瓦片集专项技能（Pixel Asset Master）。"""
+    combined = f"{project_name or ''}\n{message or ''}".strip()
+    if combined:
+        lower = combined.lower()
+        if any(kw in lower for kw in _PIXEL_ART_ZH_KEYWORDS):
+            return True
+        if _PIXEL_ART_EN_RE.search(combined):
+            return True
+
+    if files:
+        for path in files:
+            base = path.rsplit("/", 1)[-1].lower()
+            if base in _PIXEL_ART_FILE_NAMES:
+                return True
+    return False
+
+
 # 网页与界面设计专项技能识别（仅在非游戏任务中按需挂载 UI Design Skill）
 _WEB_DESIGN_ZH_KEYWORDS: tuple[str, ...] = (
     "网页",

@@ -6,9 +6,12 @@ from pathlib import Path
 from typing import Any
 
 from .manager import get_sandbox_manager
+from .verifier import format_verify_for_agent, verify_workspace
 
 SANDBOX_MCP_SERVER_NAME = "atoms_sandbox"
 SANDBOX_EXEC_TOOL_NAME = f"mcp__{SANDBOX_MCP_SERVER_NAME}__sandbox_exec"
+SANDBOX_VERIFY_TOOL_NAME = f"mcp__{SANDBOX_MCP_SERVER_NAME}__sandbox_verify"
+SANDBOX_AGENT_TOOL_NAMES = (SANDBOX_EXEC_TOOL_NAME, SANDBOX_VERIFY_TOOL_NAME)
 
 
 async def run_agent_sandbox_command(
@@ -74,8 +77,26 @@ def build_sandbox_mcp_server(project_id: str, workspace: Path) -> Any | None:
                 "is_error": True,
             }
 
+    @tool(
+        "sandbox_verify",
+        "交付前必跑的一站式防白屏自检工具：自动执行 Python/JS 语法校验、HTML/ES Module 断链与根绝对路径 /... 扫描、沙箱雷区检查；对动态/全栈项目自动重启沙箱并真实请求 GET /、本地静态资源与 /api/* 探活，并回收容器 stderr 报错。写完代码后、回复用户前务必调用一次。",
+        {},
+    )
+    async def _sandbox_verify(_args: dict[str, Any]) -> dict[str, Any]:
+        try:
+            report = await verify_workspace(project_id, workspace, run_live=True)
+            return {
+                "content": [{"type": "text", "text": format_verify_for_agent(report)}],
+                "is_error": not report["passed"],
+            }
+        except Exception as exc:
+            return {
+                "content": [{"type": "text", "text": f"交付自检执行异常：{exc}"}],
+                "is_error": True,
+            }
+
     return create_sdk_mcp_server(
         name=SANDBOX_MCP_SERVER_NAME,
         version="1.0.0",
-        tools=[_sandbox_exec],
+        tools=[_sandbox_exec, _sandbox_verify],
     )

@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
 import shlex
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 RuntimeKind = Literal["static", "node", "python", "custom"]
 
@@ -133,8 +134,50 @@ def validate_sandbox_command(command: str, *, strict_subprocess: bool = True) ->
     return True, ""
 
 
+def compute_node_deps_hash(pkg: dict[str, Any]) -> str:
+    """对 package.json 中的依赖字段生成短哈希；修改脚本/名称不触发重装，增改依赖必触发重装。"""
+    payload = {
+        key: pkg.get(key)
+        for key in ("dependencies", "devDependencies", "optionalDependencies", "peerDependencies")
+        if isinstance(pkg.get(key), dict) and pkg.get(key)
+    }
+    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:12]
+
+
+def compute_python_reqs_hash(reqs_text: str) -> str:
+    """对 requirements.txt 的有效依赖行生成短哈希（忽略空行与注释）。"""
+    lines = [
+        ln.strip()
+        for ln in (reqs_text or "").splitlines()
+        if ln.strip() and not ln.strip().startswith("#")
+    ]
+    canonical = "\n".join(lines)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:12]
+
+
+def _node_install_prefix(pkg: dict[str, Any]) -> str:
+    has_deps = isinstance(pkg, dict) and bool(pkg.get("dependencies") or pkg.get("devDependencies"))
+    if not has_deps:
+        return ""
+    dep_hash = compute_node_deps_hash(pkg)
+    return (
+        f"([ -d node_modules ] && [ \"$(cat node_modules/.atoms-deps-hash 2>/dev/null)\" = \"{dep_hash}\" ]"
+        f" || (npm install --no-audit --no-fund && mkdir -p node_modules && printf '%s' '{dep_hash}' > node_modules/.atoms-deps-hash)) && "
+    )
+
+
+def _python_install_prefix(req_file: str, reqs_text: str) -> str:
+    dep_hash = compute_python_reqs_hash(reqs_text)
+    return (
+        f"([ -d .pylibs ] && [ \"$(cat .pylibs/.atoms-deps-hash 2>/dev/null)\" = \"{dep_hash}\" ]"
+        f" || (python3 -m pip install --no-cache-dir --target ./.pylibs -r {req_file}"
+        f" && mkdir -p .pylibs && printf '%s' '{dep_hash}' > .pylibs/.atoms-deps-hash)) && "
+    )
+
+
 def detect_runtime_spec(workspace: Path, *, port: int = 4173, bind_host: str = "127.0.0.1") -> RuntimeSpec:
-    """根据项目工作区文件自动识别运行时形态与默认启动命令（含按需自动安装缺失依赖）。"""
+    """根据项目工作区文件自动识别运行时形态与默认启动命令（含按依赖哈希自动安装/更新依赖）。"""
     pkg_json = workspace / "package.json"
     if pkg_json.is_file():
         try:
@@ -142,8 +185,7 @@ def detect_runtime_spec(workspace: Path, *, port: int = 4173, bind_host: str = "
         except ValueError:
             pkg = {}
         scripts = pkg.get("scripts") if isinstance(pkg, dict) else {}
-        has_deps = isinstance(pkg, dict) and bool(pkg.get("dependencies") or pkg.get("devDependencies"))
-        install_prefix = "([ -d node_modules ] || npm install --no-audit --no-fund) && " if has_deps else ""
+        install_prefix = _node_install_prefix(pkg) if isinstance(pkg, dict) else ""
         if isinstance(scripts, dict):
             if "dev" in scripts:
                 dev_script = str(scripts.get("dev") or "")
@@ -173,8 +215,7 @@ def detect_runtime_spec(workspace: Path, *, port: int = 4173, bind_host: str = "
         except ValueError:
             bpkg = {}
         bscripts = bpkg.get("scripts") if isinstance(bpkg, dict) else {}
-        has_bdeps = isinstance(bpkg, dict) and bool(bpkg.get("dependencies") or bpkg.get("devDependencies"))
-        binstall = "([ -d node_modules ] || npm install --no-audit --no-fund) && " if has_bdeps else ""
+        binstall = _node_install_prefix(bpkg) if isinstance(bpkg, dict) else ""
         if isinstance(bscripts, dict):
             if "start" in bscripts:
                 cmd = f"cd backend && {binstall}PORT={port} HOST={bind_host} npm start"
@@ -219,10 +260,12 @@ def detect_runtime_spec(workspace: Path, *, port: int = 4173, bind_host: str = "
     for py_entry in ("server.py", "app.py", "main.py", "backend/server.py", "backend/app.py", "backend/main.py"):
         if (workspace / py_entry).is_file():
             if req_file:
-                start_cmd = (
-                    f"([ -d .pylibs ] || python3 -m pip install --no-cache-dir --target ./.pylibs -r {req_file}) && "
-                    f"PYTHONPATH=./.pylibs PORT={port} HOST={bind_host} python3 {py_entry}"
-                )
+                try:
+                    reqs_text = (workspace / req_file).read_text(encoding="utf-8", errors="replace")
+                except OSError:
+                    reqs_text = ""
+                py_install = _python_install_prefix(req_file, reqs_text)
+                start_cmd = f"{py_install}PYTHONPATH=./.pylibs PORT={port} HOST={bind_host} python3 {py_entry}"
                 quick = (
                     QuickCommand("查看文件", "ls -la"),
                     QuickCommand("安装依赖", f"python3 -m pip install --no-cache-dir --target ./.pylibs -r {req_file}"),

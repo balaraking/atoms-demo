@@ -190,6 +190,7 @@ StreamAssembler ──▶ 语义事件 ──▶ AguiEncoder ──▶ AG-UI 帧
 | `ATOMS_MAX_THINKING_TOKENS` | `1024` | 单步思考 token 上限（`0` 表示不限制），促使模型「思考→写文件」交替推进 |
 | `ATOMS_SEMAPHORE` | `2` | 全局并发运行数 |
 | `ATOMS_RATE_LIMIT_RPM` | `120` | 按客户端 IP 每分钟 `/api/*` 限流阈值（`<=0` 关闭） |
+| `ATOMS_TRUST_PROXY_HEADERS` | `false` | 设为 `1` 信任反代传入的 `X-Forwarded-For` / `X-Real-IP`（Tailscale Funnel / FRP / Nginx 场景按需开启） |
 | `ATOMS_MAX_FILE_BYTES` | `524288` | 单文件读写大小上限（字节，默认 512KB） |
 | `ATOMS_MAX_SNAPSHOTS` | `30` | 单项目保留快照上限（超限自动 GC） |
 | `ATOMS_ALLOW_PRIVATE_GATEWAY_PROBE` | `false` | 设为 `1` 允许 BYOK 探测私网/回环地址（仅限自托管调试） |
@@ -205,8 +206,10 @@ StreamAssembler ──▶ 语义事件 ──▶ AguiEncoder ──▶ AG-UI 帧
 | `ATOMS_SANDBOX_IMAGE` | `atoms-sandbox:local` | 兄弟容器使用的双运行时镜像（由 `Dockerfile.sandbox` 构建） |
 | `ATOMS_SANDBOX_NETWORK` | 空 | 兄弟容器接入的共享桥接网络（Compose 默认 `atoms-sandbox-net`） |
 | `ATOMS_SANDBOX_DATA_VOLUME` | 空 | 共享数据命名卷（Compose 默认 `atoms-data`，规避容器内路径映射陷阱） |
+| `ATOMS_SANDBOX_VOLUME_SUBPATH` | `1` | 仅挂载当前项目工作区子路径 `workspaces/{pid}` 到 `/workspace`（旧版 Docker 自动回退） |
 | `ATOMS_SANDBOX_HOST_DATA_DIR` | 空 | 使用宿主机 bind mount 时的宿主数据目录路径 |
 | `ATOMS_SANDBOX_IDLE_TIMEOUT_SEC` | `600` | 沙箱空闲自动休眠秒数（保留全部工作区文件） |
+| `ATOMS_SANDBOX_MAX_CONCURRENT` | `4` | 允许同时运行的最大沙箱数（超限按 LRU 自动休眠最久未活跃实例） |
 | `ATOMS_SANDBOX_EXEC_TIMEOUT_SEC` | `30` | 单次终端/工具命令默认超时秒数 |
 | `ATOMS_SANDBOX_MEMORY_MB` / `CPUS` / `PIDS_LIMIT` | `512` / `1.0` / `128` | Docker 兄弟容器内存、CPU 与进程数限额 |
 

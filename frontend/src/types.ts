@@ -75,6 +75,7 @@ export interface PreviewError {
   file: string;
   line: number;
   col?: number;
+  kind?: "runtime" | "resource" | "blank-screen";
 }
 
 export interface PreviewErrorContext {

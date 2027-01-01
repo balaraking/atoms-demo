@@ -1,3 +1,4 @@
+import { buildAutoFixMessage } from "./autoFixState";
 import type { Mode, PreviewError } from "./types";
 
 const BYOK_KEY = "atoms:byok";
@@ -127,9 +128,10 @@ export function buildAutofixBody(
   model: string | null,
   errors: PreviewError[],
   byok: ByokConfig | undefined,
+  opts?: { auto?: boolean; attempt?: number; maxAttempts?: number },
 ): ChatBody {
   const body: ChatBody = {
-    message: "请修复预览中报告的运行时错误（见错误上下文），做最小改动。",
+    message: buildAutoFixMessage(errors, opts),
     mode,
     model,
     bugfix: true,
